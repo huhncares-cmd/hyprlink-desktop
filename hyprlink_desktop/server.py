@@ -1255,8 +1255,14 @@ def start_daemon(force: bool = False) -> dict:
         sec.save_config(cfg)
     port = int(cfg.get("port", sec.DEFAULT_PORT))
     if cfg.get("enabled", True) and not is_running(port):
+        pkg_root = str(PKG_DIR.parent)
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH", "")
+        if pkg_root not in existing_pp.split(os.pathsep):
+            env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
         subprocess.Popen(
             [sys.executable, "-m", "hyprlink_desktop", "--serve"],
+            env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
