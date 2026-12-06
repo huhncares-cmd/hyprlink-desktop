@@ -168,12 +168,13 @@ def _handle_action(body: dict) -> dict:
         res = desk.phone_share_file(raw_path)
         return {"ok": True, "message": res.get("action_message") or "File queued"}
     if act == "scrcpy":
-        res = desk.phone_scrcpy()
-        return {"ok": True, "message": res.get("action_message") or "Opening phone screen"}
+        res = desk.launch_scrcpy()
+        return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or res.get("error") or "Opening phone screen"}
     if act == "scrcpy_app":
         pkg = str(body.get("package") or "").strip()
-        res = desk.phone_scrcpy(package=pkg)
-        return {"ok": True, "message": res.get("action_message") or f"Opening {pkg or 'phone'}"}
+        app_name = str(body.get("app_name") or "").strip()
+        res = desk.launch_scrcpy(package=pkg, app_name=app_name)
+        return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or res.get("error") or f"Opening {app_name or pkg or 'phone'}"}
     if act == "ring_phone":
         res = desk.phone_ping()
         return {"ok": True, "message": res.get("action_message") or "Ringing phone…"}
@@ -194,22 +195,22 @@ def _handle_action(body: dict) -> dict:
         return {"ok": True, "message": "Sent to phone"}
     if act == "pair_approve":
         rid = str(body.get("id") or "")
-        res = sec.approve_pair_request(rid)
+        res = sec.decide_pair_request(rid, approve=True)
         if res.get("ok"):
             sec.audit("desktop-gui", "PAIR_APPROVED", rid)
         return {"ok": bool(res.get("ok")), "message": "Device paired!" if res.get("ok") else str(res.get("error") or "Failed")}
     if act == "pair_deny":
         rid = str(body.get("id") or "")
-        res = sec.deny_pair_request(rid)
+        res = sec.decide_pair_request(rid, approve=False)
         if res.get("ok"):
             sec.audit("desktop-gui", "PAIR_DENIED", rid)
         return {"ok": bool(res.get("ok")), "message": "Pairing denied"}
     if act == "device_revoke":
         did = str(body.get("id") or "")
-        ok = sec.revoke_device(did)
-        if ok:
+        removed = sec.revoke_devices(did)
+        if removed:
             sec.audit("desktop-gui", "DEVICE_REVOKED", did)
-        return {"ok": bool(ok), "message": "Device revoked" if ok else "Device not found"}
+        return {"ok": bool(removed), "message": "Device revoked" if removed else "Device not found"}
     if act == "set_tray":
         enabled = bool(body.get("enabled"))
         config.save_user_config({"tray_icon": enabled})

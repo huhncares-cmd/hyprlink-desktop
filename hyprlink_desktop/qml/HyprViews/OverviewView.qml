@@ -399,7 +399,7 @@ Flickable {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: Api.runAction("scrcpy_app", { package: nCard.modelData.package || "" })
+                                onClicked: Api.runAction("scrcpy_app", { package: nCard.modelData.package || "", app_name: nCard.modelData.app_name || "" })
                             }
                         }
                     }

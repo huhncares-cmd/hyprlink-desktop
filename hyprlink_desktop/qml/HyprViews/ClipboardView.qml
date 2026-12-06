@@ -31,10 +31,12 @@ ColumnLayout {
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: 12
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
                     Text {
+                        Layout.fillWidth: true
                         text: "Clipboard"
                         font.family: Theme.fontSans
                         font.pixelSize: 20
@@ -42,13 +44,16 @@ ColumnLayout {
                         color: Theme.textPrimary
                     }
                     Text {
+                        Layout.fillWidth: true
                         text: "Shared clipboard history between your desktop and phone"
                         font.family: Theme.fontSans
                         font.pixelSize: 12
                         color: Theme.textMuted
+                        elide: Text.ElideRight
                     }
                 }
                 StudioButton {
+                    Layout.alignment: Qt.AlignVCenter
                     text: "Send Current to Phone"
                     icon: "󰅍"
                     primary: true
