@@ -16,7 +16,7 @@
 
 Connect your Android phone directly to your Hyprland Linux desktop over your local network — no cloud relay, no trackers, no third-party servers. Includes a background `systemd --user` service, a native Qt6/QML desktop app (`hyprlink gui`) that automatically adapts to your desktop theme, a built-in standalone AI Assistant (OpenAI OAuth, OpenAI API, Gemini, Ollama/OpenRouter), interactive desktop notifications, and a full CLI.
 
-> **Looking for the most seamless desktop experience?** Pair `hyprlink-desktop` with [`huhncares-cmd/dotfiles`](https://github.com/huhncares-cmd/dotfiles) for native Quickshell top-bar integration, inline notification replies, dynamic wallpaper palette sync across phone & desktop, calendar sync, and the local AI assistant sidebar. You can install just the Quickshell bar via `./stow_all.sh quickshell hyprlink`.
+> **Looking for the most seamless desktop experience?** Pair `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) for native Quickshell top-bar integration, inline notification replies, dynamic wallpaper palette sync across phone & desktop, calendar sync, and the docked AI Assistant sidebar.
 
 ## Desktop & Mobile Preview
 
@@ -72,8 +72,8 @@ flowchart LR
         Daemon --> PhoneOps["Phone Notifications, 2FA OTP,\nQuick Actions, Wireless ADB & scrcpy"]
     end
 
-    subgraph Dotfiles ["Dotfiles Hooks (~/.config/hyprlink/config.json)"]
-        Daemon -.->|"connected via dotfiles"| Ext["Quickshell Bar · AI Sidebar\nCalendar · Wallpaper Palette"]
+    subgraph Shell ["hyprlink-shell Hooks (~/.config/hyprlink/config.json)"]
+        Daemon -.->|"connected via hyprlink-shell"| Ext["Quickshell Bar · AI Sidebar\nCalendar · Wallpaper Palette"]
     end
 ```
 
@@ -141,7 +141,7 @@ hyprlink clipboard list           # Desktop clipboard history
 
 ## Dotfiles integration hooks (`~/.config/hyprlink/config.json`)
 
-Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant tab hidden by default. The hooks below connect `hyprlink-desktop` with [`huhncares-cmd/dotfiles`](https://github.com/huhncares-cmd/dotfiles) (stowed via `./stow_all.sh quickshell hyprlink`) to integrate the Quickshell bar, live wallpaper palette sync, calendar, and local AI sidebar:
+Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant disabled until toggled on in Settings. The hooks below connect `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) (`./stow_all.sh quickshell hyprlink`) to integrate the Quickshell bar, live wallpaper palette sync, calendar, and docked AI sidebar:
 
 ```json
 {
@@ -159,9 +159,9 @@ Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant ta
 }
 ```
 
-## Seamless Hyprland + Quickshell integration (`dotfiles`)
+## Seamless Hyprland + Quickshell integration (`hyprlink-shell`)
 
-Pair `hyprlink-desktop` with [`huhncares-cmd/dotfiles`](https://github.com/huhncares-cmd/dotfiles) (install just the bar via `./stow_all.sh quickshell hyprlink`) to embed HyprLink directly into your top bar, reply to phone messages inline on desktop toasts, sync wallpaper Material-You themes across phone & desktop, and unlock the docked AI Assistant sidebar:
+Pair `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) (`./stow_all.sh quickshell hyprlink`) to embed HyprLink directly into your top bar, reply to phone messages inline on desktop toasts, sync wallpaper Material-You themes across phone & desktop, and unlock the docked AI Assistant sidebar:
 
 <table>
   <tr>
