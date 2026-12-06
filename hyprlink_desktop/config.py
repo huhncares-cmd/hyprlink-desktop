@@ -126,16 +126,40 @@ def ai_available() -> bool:
     return ai_agent_cmd() is not None
 
 
+def _runtime_overrides_path() -> Path:
+    return data_dir() / "hyprlink-state.json"
+
+
+def _load_state_overrides() -> dict:
+    try:
+        data = json.loads(_runtime_overrides_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def ai_enabled() -> bool:
     """Returns True only when an AI backend is configured AND enabled by the user."""
     if not ai_available():
         return False
+    overrides = _load_state_overrides()
+    if "ai_enabled" in overrides:
+        return bool(overrides["ai_enabled"])
     cfg = load_user_config()
     return bool(cfg.get("ai_enabled", True))
 
 
 def set_ai_enabled(enabled: bool) -> dict:
-    save_user_config({"ai_enabled": bool(enabled)})
+    path = _runtime_overrides_path()
+    with _LOCK:
+        st = _load_state_overrides()
+        st["ai_enabled"] = bool(enabled)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(st, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
     return {"ai_available": ai_available(), "ai_enabled": ai_enabled()}
 
 
