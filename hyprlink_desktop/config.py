@@ -1,0 +1,208 @@
+"""XDG paths, user configuration (~/.config/hyprlink/config.json), and optional hook settings.
+
+Standalone users need zero configuration: defaults use standard XDG directories
+(~/.local/share/hyprlink, $XDG_RUNTIME_DIR/hyprlink) and disable optional external
+hooks (AI assistant, calendar, custom desktop shell actions).
+
+Custom setups (such as personal Quickshell dotfiles) can point `data_dir` at an
+existing data directory to preserve TLS certificates and paired devices, and wire
+optional hooks cleanly in `~/.config/hyprlink/config.json`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+
+HOME = Path.home()
+XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or (HOME / ".config"))
+XDG_DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or (HOME / ".local" / "share"))
+XDG_RUNTIME_BASE = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+
+DEFAULT_CONFIG_PATH = XDG_CONFIG_HOME / "hyprlink" / "config.json"
+
+DEFAULT_PALETTE = {
+    "mode": "default",
+    "bgBase": "#101216",
+    "bgSurface": "#191d24",
+    "bgElevated": "#222731",
+    "bgHover": "#2b3240",
+    "bgActive": "#343c4d",
+    "borderSubtle": "#2b3240",
+    "borderFocus": "#414b5f",
+    "textPrimary": "#f2f4f8",
+    "textSecondary": "#c4cad6",
+    "textMuted": "#858e9e",
+    "accent": "#7aa2f7",
+    "accentSoft": "#233252",
+    "accentCyan": "#7dcfff",
+    "success": "#73daca",
+    "warning": "#e0af68",
+    "danger": "#f7768e",
+}
+
+_LOCK = threading.Lock()
+
+
+def config_file_path() -> Path:
+    override = os.environ.get("HYPRLINK_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return DEFAULT_CONFIG_PATH
+
+
+def _expand_path(raw: str | None) -> Path | None:
+    if not raw or not str(raw).strip():
+        return None
+    expanded = os.path.expandvars(str(raw).strip())
+    return Path(expanded).expanduser()
+
+
+def load_user_config() -> dict:
+    path = config_file_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_user_config(patch: dict) -> dict:
+    """Merges `patch` into ~/.config/hyprlink/config.json atomically."""
+    path = config_file_path()
+    if str(path) == "/dev/null":
+        return {**load_user_config(), **patch}
+    with _LOCK:
+        cfg = load_user_config()
+        cfg.update(patch)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return cfg
+
+
+def data_dir() -> Path:
+    env_override = _expand_path(os.environ.get("HYPRLINK_DATA_DIR"))
+    if env_override:
+        return env_override
+    cfg_dir = _expand_path(load_user_config().get("data_dir"))
+    if cfg_dir:
+        return cfg_dir
+    return XDG_DATA_HOME / "hyprlink"
+
+
+def runtime_dir() -> Path:
+    env_override = _expand_path(os.environ.get("HYPRLINK_RUNTIME_DIR"))
+    if env_override:
+        return env_override
+    cfg_dir = _expand_path(load_user_config().get("runtime_dir"))
+    if cfg_dir:
+        return cfg_dir
+    return XDG_RUNTIME_BASE / "hyprlink"
+
+
+def shared_dir() -> Path:
+    cfg_dir = _expand_path(load_user_config().get("shared_dir"))
+    return cfg_dir or (HOME / "Downloads" / "HyprLink")
+
+
+def ai_agent_cmd() -> list[str] | None:
+    cfg = load_user_config()
+    cmd = cfg.get("ai_agent_cmd")
+    if isinstance(cmd, list) and cmd:
+        return [os.path.expandvars(str(x)) for x in cmd]
+    agent = _expand_path(cfg.get("ai_agent"))
+    if agent and agent.is_file():
+        return ["python3", str(agent)]
+    return None
+
+
+def ai_available() -> bool:
+    return ai_agent_cmd() is not None
+
+
+def ai_enabled() -> bool:
+    """Returns True only when an AI backend is configured AND enabled by the user."""
+    if not ai_available():
+        return False
+    cfg = load_user_config()
+    return bool(cfg.get("ai_enabled", True))
+
+
+def set_ai_enabled(enabled: bool) -> dict:
+    save_user_config({"ai_enabled": bool(enabled)})
+    return {"ai_available": ai_available(), "ai_enabled": ai_enabled()}
+
+
+def calendar_agent_cmd() -> list[str] | None:
+    cfg = load_user_config()
+    cmd = cfg.get("calendar_agent_cmd")
+    if isinstance(cmd, list) and cmd:
+        return [os.path.expandvars(str(x)) for x in cmd]
+    agent = _expand_path(cfg.get("calendar_agent"))
+    if agent and agent.is_file():
+        return ["python3", str(agent)]
+    return None
+
+
+def palette_path() -> Path | None:
+    p = _expand_path(load_user_config().get("palette_path"))
+    return p if (p and p.is_file()) else None
+
+
+def pair_ui_cmd() -> list[str] | None:
+    cmd = load_user_config().get("pair_ui_cmd")
+    if isinstance(cmd, list) and cmd:
+        return [os.path.expandvars(str(x)) for x in cmd]
+    return None
+
+
+def clipboard_get_hook() -> list[str] | None:
+    cmd = load_user_config().get("clipboard_get_cmd")
+    if isinstance(cmd, list) and cmd:
+        return [os.path.expandvars(str(x)) for x in cmd]
+    return None
+
+
+def clipboard_set_hook() -> list[str] | None:
+    cmd = load_user_config().get("clipboard_set_cmd")
+    if isinstance(cmd, list) and cmd:
+        return [os.path.expandvars(str(x)) for x in cmd]
+    return None
+
+
+def desktop_actions_map() -> dict[str, list[str]]:
+    """Built-in safe desktop actions merged with optional user-configured shell actions."""
+    actions: dict[str, list[str]] = {
+        "lock_screen": ["sh", "-c", "pidof hyprlock >/dev/null || setsid -f hyprlock >/dev/null 2>&1"],
+    }
+    cfg = load_user_config()
+    custom = cfg.get("desktop_actions")
+    if isinstance(custom, dict):
+        for name, cmd in custom.items():
+            if isinstance(name, str) and isinstance(cmd, list) and cmd:
+                actions[name.strip()] = [os.path.expandvars(str(x)) for x in cmd]
+    theme_toggle = cfg.get("theme_toggle")
+    if isinstance(theme_toggle, list) and theme_toggle:
+        actions["toggle_theme"] = [os.path.expandvars(str(x)) for x in theme_toggle]
+    return actions
+
+
+def hyprland_mode() -> str:
+    """Returns 'lua', 'classic', or 'auto' (default)."""
+    mode = str(load_user_config().get("hyprland_mode") or "auto").strip().lower()
+    return mode if mode in ("lua", "classic", "auto") else "auto"
+
+
+def capabilities() -> dict[str, bool]:
+    return {
+        "ai": ai_enabled(),
+        "ai_available": ai_available(),
+        "calendar": calendar_agent_cmd() is not None,
+        "theme_sync": "toggle_theme" in desktop_actions_map() or palette_path() is not None,
+    }

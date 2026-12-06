@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HyprLink</title>
+<style>
+  :root { --bg:#111318; --surface:#1a1d24; --line:#272b35; --text:#e8eaf0; --muted:#8a91a0; --accent:#7aa2f7; --err:#f7768e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; height:100dvh; }
+  header { padding:14px 18px; display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; flex:1; font-weight:600; }
+  select, input, button { font:inherit; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:8px 12px; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--bg); border:none; font-weight:600; }
+  #chat { flex:1; overflow-y:auto; padding:18px; display:flex; flex-direction:column; gap:14px; }
+  .msg { max-width:88%; white-space:pre-wrap; word-break:break-word; }
+  .msg.user { align-self:flex-end; background:var(--surface); padding:10px 14px; border-radius:14px; }
+  .act { margin-top:6px; color:var(--muted); font:12px ui-monospace, monospace; }
+  #live { padding:0 18px 8px; color:var(--muted); font-size:13px; min-height:20px; }
+  footer { padding:12px; display:flex; gap:8px; border-top:1px solid var(--line); }
+  footer input { flex:1; }
+  #login { position:fixed; inset:0; background:var(--bg); display:none; align-items:center; justify-content:center; padding:24px; }
+  #login form { width:100%; max-width:340px; display:flex; flex-direction:column; gap:10px; }
+  #err { color:var(--err); font-size:13px; min-height:18px; }
+</style>
+</head>
+<body>
+<div id="login">
+  <form onsubmit="doLogin(event)">
+    <h2 style="margin:0 0 6px;font-weight:600">Anmelden</h2>
+    <input id="user" value="__USER__" autocomplete="username" placeholder="Linux-Benutzer">
+    <input id="pass" type="password" autocomplete="current-password" placeholder="Linux-Passwort">
+    <button class="primary">Anmelden</button>
+    <div id="err"></div>
+  </form>
+</div>
+<header>
+  <h1>HyprLink</h1>
+  <select id="model" onchange="api('/api/v1/config',{method:'POST',body:JSON.stringify({model:this.value})})"></select>
+  <button id="btn-new" onclick="newChat()" title="Neuer Chat">Neu</button>
+  <button onclick="logout()" title="Abmelden">Abmelden</button>
+</header>
+<div id="chat"></div>
+<div id="live"></div>
+<footer id="composer">
+  <input id="prompt" placeholder="Nachricht an den Desktop-Assistenten" onkeydown="if(event.key==='Enter')send()">
+  <button class="primary" onclick="send()">Senden</button>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+const token = () => localStorage.getItem("hyprlink_token") || "";
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token()}});
+  if (r.status === 401) { $("login").style.display = "flex"; throw new Error("unauthorized"); }
+  return r.json();
+}
+async function doLogin(ev) {
+  ev.preventDefault();
+  const r = await fetch("/api/v1/auth/login", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({username: $("user").value.trim(), password: $("pass").value})});
+  const d = await r.json();
+  if (!d.ok) { $("err").textContent = d.error || "Anmeldung fehlgeschlagen"; return; }
+  localStorage.setItem("hyprlink_token", d.token);
+  $("pass").value = ""; $("login").style.display = "none";
+  load();
+}
+function logout() { localStorage.removeItem("hyprlink_token"); $("login").style.display = "flex"; }
+function render(history) {
+  const box = $("chat"); box.replaceChildren();
+  for (const m of history || []) {
+    const el = document.createElement("div");
+    el.className = "msg " + (m.role === "user" ? "user" : "assistant");
+    el.textContent = m.text || "";
+    for (const a of m.actions || []) {
+      const act = document.createElement("div");
+      act.className = "act";
+      act.textContent = "$ " + a.command + (a.status ? "  (" + a.status + ")" : "");
+      el.appendChild(act);
+    }
+    box.appendChild(el);
+  }
+}
+async function load() {
+  const d = await api("/api/v1/status");
+  if (d.capabilities && d.capabilities.ai === false) {
+    $("model").style.display = "none";
+    $("btn-new").style.display = "none";
+    $("composer").style.display = "none";
+    $("chat").innerHTML = "<div class='msg'>HyprLink Desktop läuft auf <b>" + (d.user?.hostname || "Desktop") + "</b>. Nutze die HyprLink Android-App für Trackpad, Live-Screen, Terminal, Dateien und Zwischenablage.</div>";
+    return;
+  }
+  render(d.history);
+  const sel = $("model"), prov = d.config?.provider;
+  sel.replaceChildren(...(d.models?.[prov] || []).map(m => {
+    const o = new Option(m.label || m.id, m.id); o.selected = m.id === d.config?.model; return o;
+  }));
+  stream();
+}
+async function newChat() { const d = await api("/api/v1/sessions", {method: "POST", body: JSON.stringify({action: "new"})}); render(d.history); }
+async function send() {
+  const text = $("prompt").value.trim();
+  if (!text) return;
+  $("prompt").value = "";
+  await api("/api/v1/chat", {method: "POST", body: JSON.stringify({prompt: text, async: true})});
+}
+function stream() {
+  if (!token()) return;
+  const es = new EventSource("/api/v1/stream?token=" + encodeURIComponent(token()));
+  es.onmessage = ev => {
+    const d = JSON.parse(ev.data);
+    if (d.type === "live") { $("live").textContent = d.live_status || "…"; if (d.history) render(d.history); }
+    else if (d.type === "idle" && $("live").textContent) { $("live").textContent = ""; load(); }
+  };
+  es.onerror = () => { es.close(); setTimeout(stream, 5000); };
+}
+if (!token()) $("login").style.display = "flex"; else load().catch(() => {});
+</script>
+</body>
+</html>

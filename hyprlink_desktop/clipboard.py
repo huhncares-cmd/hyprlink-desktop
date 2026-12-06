@@ -1,0 +1,589 @@
+"""Standalone Wayland clipboard engine (text, images, and copied files).
+
+Uses compiled wlr-data-control helpers (with password-manager hint filtering),
+falls back to wl-paste / wl-copy when available, and optionally calls custom
+desktop clipboard hooks (e.g. Quickshell IPC) if configured.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+from . import common as qc
+from . import config
+
+_CLIP_LOCK = threading.Lock()
+_CLIP_LAST = ""
+_CLIP_LAST_SIG = ""
+_CLIP_SEQ = 0
+_CLIP_SOURCE = "desktop"
+_CLIP_ITEM: dict = {"kind": "text", "text": "", "mime": "text/plain"}
+_CLIP_WRITER_PROC: subprocess.Popen | None = None
+CLIP_LIMIT = 25
+CLIP_MEDIA_MAX = 20 * 1024 * 1024
+
+_WLR_PASTE_SRC = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include "wlr-dc.h"
+
+struct offer {
+    int secret;
+    int best_prio;
+    char mime[128];
+};
+static struct zwlr_data_control_manager_v1 *mgr;
+static struct wl_seat *seat;
+static struct zwlr_data_control_offer_v1 *selection;
+
+static int mime_prio(const char *m) {
+    if (!strcmp(m, "text/uri-list")) return 50;
+    if (!strcmp(m, "image/png")) return 40;
+    if (!strcmp(m, "image/jpeg")) return 38;
+    if (!strcmp(m, "image/webp")) return 36;
+    if (!strcmp(m, "text/plain;charset=utf-8")) return 20;
+    if (!strcmp(m, "UTF8_STRING")) return 15;
+    if (!strcmp(m, "text/plain")) return 12;
+    if (!strcmp(m, "STRING")) return 10;
+    return 0;
+}
+
+static void offer_mime(void *data, struct zwlr_data_control_offer_v1 *o, const char *mime) {
+    struct offer *info = data;
+    if (strcmp(mime, "x-kde-passwordManagerHint") == 0) info->secret = 1;
+    int p = mime_prio(mime);
+    if (p > info->best_prio) {
+        info->best_prio = p;
+        strncpy(info->mime, mime, 127);
+        info->mime[127] = '\0';
+    }
+}
+static const struct zwlr_data_control_offer_v1_listener offer_listener = { .offer = offer_mime };
+static void dev_offer(void *d, struct zwlr_data_control_device_v1 *dev, struct zwlr_data_control_offer_v1 *o) {
+    zwlr_data_control_offer_v1_add_listener(o, &offer_listener, calloc(1, sizeof(struct offer)));
+}
+static void dev_selection(void *d, struct zwlr_data_control_device_v1 *dev, struct zwlr_data_control_offer_v1 *o) { selection = o; }
+static void dev_finished(void *d, struct zwlr_data_control_device_v1 *dev) {}
+static void dev_primary(void *d, struct zwlr_data_control_device_v1 *dev, struct zwlr_data_control_offer_v1 *o) {}
+static const struct zwlr_data_control_device_v1_listener dev_listener = { dev_offer, dev_selection, dev_finished, dev_primary };
+static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
+    if (!strcmp(iface, zwlr_data_control_manager_v1_interface.name)) mgr = wl_registry_bind(r, name, &zwlr_data_control_manager_v1_interface, ver < 2 ? ver : 2);
+    else if (!strcmp(iface, wl_seat_interface.name) && !seat) seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
+static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
+
+int main(void) {
+    struct wl_display *dpy = wl_display_connect(NULL);
+    if (!dpy) return 1;
+    struct wl_registry *reg = wl_display_get_registry(dpy);
+    wl_registry_add_listener(reg, &reg_listener, NULL);
+    wl_display_roundtrip(dpy);
+    if (!mgr || !seat) return 2;
+    struct zwlr_data_control_device_v1 *dev = zwlr_data_control_manager_v1_get_data_device(mgr, seat);
+    zwlr_data_control_device_v1_add_listener(dev, &dev_listener, NULL);
+    wl_display_roundtrip(dpy);
+    wl_display_roundtrip(dpy);
+    if (!selection) return 0;
+    struct offer *info = zwlr_data_control_offer_v1_get_user_data(selection);
+    if (!info || info->best_prio == 0) return 0;
+    if (info->secret) return 4;
+    int fds[2];
+    if (pipe(fds) < 0) return 3;
+    zwlr_data_control_offer_v1_receive(selection, info->mime, fds[1]);
+    wl_display_flush(dpy);
+    close(fds[1]);
+    fprintf(stdout, "MIME:%s\n", info->mime);
+    char buf[8192];
+    ssize_t n;
+    size_t total = 0;
+    while ((n = read(fds[0], buf, sizeof buf)) > 0) {
+        fwrite(buf, 1, n, stdout);
+        total += (size_t)n;
+        if (total > 22 * 1024 * 1024) break;
+    }
+    return 0;
+}
+"""
+
+_WLR_COPY_SRC = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <signal.h>
+#include <wayland-client.h>
+#include "wlr-dc.h"
+
+static struct zwlr_data_control_manager_v1 *mgr;
+static struct wl_seat *seat;
+static char *g_buf = NULL;
+static size_t g_len = 0;
+static volatile int g_running = 1;
+
+static void src_send(void *d, struct zwlr_data_control_source_v1 *s, const char *mime, int32_t fd) {
+    size_t off = 0;
+    while (off < g_len) {
+        ssize_t w = write(fd, g_buf + off, g_len - off);
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+    close(fd);
+}
+static void src_cancelled(void *d, struct zwlr_data_control_source_v1 *s) {
+    zwlr_data_control_source_v1_destroy(s);
+    g_running = 0;
+}
+static const struct zwlr_data_control_source_v1_listener src_listener = { src_send, src_cancelled };
+
+static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
+    if (!strcmp(iface, zwlr_data_control_manager_v1_interface.name)) mgr = wl_registry_bind(r, name, &zwlr_data_control_manager_v1_interface, ver < 2 ? ver : 2);
+    else if (!strcmp(iface, wl_seat_interface.name) && !seat) seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {}
+static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
+
+int main(int argc, char **argv) {
+    if (argc < 3) return 1;
+    signal(SIGPIPE, SIG_IGN);
+    const char *mime = argv[1];
+    FILE *fp = fopen(argv[2], "rb");
+    if (!fp) return 2;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    if (sz <= 0 || sz > 25 * 1024 * 1024) { fclose(fp); return 3; }
+    fseek(fp, 0, SEEK_SET);
+    g_buf = malloc((size_t)sz);
+    if (!g_buf) { fclose(fp); return 4; }
+    g_len = fread(g_buf, 1, (size_t)sz, fp);
+    fclose(fp);
+
+    struct wl_display *dpy = wl_display_connect(NULL);
+    if (!dpy) return 5;
+    struct wl_registry *reg = wl_display_get_registry(dpy);
+    wl_registry_add_listener(reg, &reg_listener, NULL);
+    wl_display_roundtrip(dpy);
+    if (!mgr || !seat) return 6;
+
+    struct zwlr_data_control_device_v1 *dev = zwlr_data_control_manager_v1_get_data_device(mgr, seat);
+    struct zwlr_data_control_source_v1 *src = zwlr_data_control_manager_v1_create_data_source(mgr);
+    zwlr_data_control_source_v1_add_listener(src, &src_listener, NULL);
+    zwlr_data_control_source_v1_offer(src, mime);
+    if (!strcmp(mime, "text/uri-list")) {
+        zwlr_data_control_source_v1_offer(src, "text/plain;charset=utf-8");
+        zwlr_data_control_source_v1_offer(src, "text/plain");
+    } else if (!strcmp(mime, "text/plain;charset=utf-8")) {
+        zwlr_data_control_source_v1_offer(src, "UTF8_STRING");
+        zwlr_data_control_source_v1_offer(src, "text/plain");
+        zwlr_data_control_source_v1_offer(src, "STRING");
+    }
+    zwlr_data_control_device_v1_set_selection(dev, src);
+    wl_display_flush(dpy);
+
+    while (g_running && wl_display_dispatch(dpy) != -1) {}
+    wl_display_disconnect(dpy);
+    return 0;
+}
+"""
+
+
+def _build_wlr_tool(name: str, src: str) -> str | None:
+    binary = qc.runtime_path(name)
+    if binary.exists():
+        return str(binary)
+    xml = next(
+        (
+            p
+            for p in (
+                Path("/usr/share/wlr-protocols/unstable/wlr-data-control-unstable-v1.xml"),
+                Path("/usr/share/qt6/wayland/protocols/wlr-data-control/wlr-data-control-unstable-v1.xml"),
+            )
+            if p.exists()
+        ),
+        None,
+    )
+    if not xml or not shutil.which("wayland-scanner") or not shutil.which("gcc"):
+        return None
+    build = Path(qc.private_dir(config.runtime_dir() / f"wl-build-{name}"))
+    try:
+        subprocess.run(["wayland-scanner", "client-header", str(xml), str(build / "wlr-dc.h")], check=True, timeout=5)
+        subprocess.run(["wayland-scanner", "private-code", str(xml), str(build / "wlr-dc.c")], check=True, timeout=5)
+        (build / "main.c").write_text(src, encoding="utf-8")
+        subprocess.run(
+            ["gcc", "-O2", str(build / "main.c"), str(build / "wlr-dc.c"), "-lwayland-client", "-o", str(binary)],
+            check=True,
+            timeout=20,
+        )
+        return str(binary)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        shutil.rmtree(build, ignore_errors=True)
+
+
+def _clip_reader() -> str | None:
+    return _build_wlr_tool("wl-clip-read2", _WLR_PASTE_SRC)
+
+
+def _clip_writer() -> str | None:
+    return _build_wlr_tool("wl-clip-write2", _WLR_COPY_SRC)
+
+
+def _clip_media_dir() -> Path:
+    return qc.private_dir(config.runtime_dir() / "clip-media")
+
+
+def _clip_history_path() -> Path:
+    return qc.runtime_path("clipboard.json")
+
+
+def clipboard_seq() -> int:
+    return _CLIP_SEQ
+
+
+def clipboard_history() -> list[dict]:
+    items = qc.read_json(_clip_history_path(), [])
+    return [e for e in items if isinstance(e, dict) and (isinstance(e.get("text"), str) or e.get("media_id"))][:CLIP_LIMIT] if isinstance(items, list) else []
+
+
+def _save_history(items: list[dict]) -> list[dict]:
+    pinned = [x for x in items if x.get("pinned")]
+    items = (pinned + [x for x in items if not x.get("pinned")])[:CLIP_LIMIT]
+    qc.write_json(_clip_history_path(), items)
+    return items
+
+
+def record_clipboard(
+    text: str = "",
+    *,
+    kind: str = "text",
+    mime: str = "text/plain",
+    filename: str = "",
+    media_id: str = "",
+    size: int = 0,
+    path: str = "",
+) -> list[dict]:
+    if kind == "text":
+        value = (text or "").strip()
+        if not value:
+            return clipboard_history()
+        entry_id = hashlib.sha256(value.encode()).hexdigest()[:12]
+        entry = {"id": entry_id, "kind": "text", "mime": "text/plain", "text": value[:4000], "time": time.strftime("%H:%M")}
+    else:
+        if not media_id:
+            return clipboard_history()
+        entry_id = media_id[:12]
+        label = filename or ("Bild" if kind == "image" else "Datei")
+        entry = {
+            "id": entry_id,
+            "kind": kind,
+            "mime": mime,
+            "filename": label,
+            "media_id": media_id,
+            "size": size,
+            "path": path,
+            "text": label,
+            "time": time.strftime("%H:%M"),
+        }
+    with _CLIP_LOCK:
+        items = clipboard_history()
+        old = next((x for x in items if x.get("id") == entry_id), None)
+        entry["pinned"] = bool(old and old.get("pinned"))
+        return _save_history([entry] + [x for x in items if x.get("id") != entry_id])
+
+
+def clipboard_action(action: str, entry_id: str = "") -> list[dict]:
+    with _CLIP_LOCK:
+        items = clipboard_history()
+        if action == "pin":
+            for x in items:
+                if x.get("id") == entry_id:
+                    x["pinned"] = not x.get("pinned")
+        elif action == "delete":
+            items = [x for x in items if x.get("id") != entry_id]
+        elif action == "clear":
+            items = [x for x in items if x.get("pinned")]
+        return _save_history(items)
+
+
+def _store_clip_media(data: bytes, mime: str, filename: str = "") -> tuple[str, Path]:
+    media_id = hashlib.sha256(data).hexdigest()[:16]
+    ext = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+    }.get(mime, Path(filename).suffix or ".bin")
+    mdir = _clip_media_dir()
+    existing = sorted(mdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in existing[15:]:
+        stale.unlink(missing_ok=True)
+    dest = mdir / f"{media_id}{ext}"
+    if not dest.exists():
+        dest.write_bytes(data)
+    return media_id, dest
+
+
+def clipboard_media_file(media_id: str) -> tuple[Path, str, str] | None:
+    mid = re.sub(r"[^0-9a-fA-F]", "", media_id or "")
+    if not mid:
+        return None
+    for entry in clipboard_history():
+        if entry.get("media_id") == mid:
+            p = Path(str(entry.get("path") or ""))
+            if p.is_file() and p.stat().st_size <= CLIP_MEDIA_MAX:
+                return p, str(entry.get("mime") or "application/octet-stream"), str(entry.get("filename") or p.name)
+    for p in _clip_media_dir().glob(f"{mid}.*"):
+        if p.is_file():
+            mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}.get(
+                p.suffix.lower(), "application/octet-stream"
+            )
+            return p, mime, f"clipboard{p.suffix}"
+    return None
+
+
+def read_clipboard_item() -> dict:
+    """Reads current desktop clipboard (text, image, or copied file) and updates live sync state."""
+    global _CLIP_LAST, _CLIP_LAST_SIG, _CLIP_SEQ, _CLIP_SOURCE, _CLIP_ITEM
+    reader = _clip_reader()
+    mime = ""
+    raw = b""
+    if reader:
+        try:
+            res = subprocess.run([reader], capture_output=True, timeout=2.5, env=qc.wayland_env())
+            if res.returncode == 4:
+                return {"kind": "text", "text": "", "mime": "text/plain"}
+            if res.returncode == 0 and res.stdout.startswith(b"MIME:"):
+                nl = res.stdout.find(b"\n")
+                if nl > 5:
+                    mime = res.stdout[5:nl].decode("ascii", errors="ignore").strip()
+                    raw = res.stdout[nl + 1:]
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if not raw and shutil.which("wl-paste"):
+        res = qc.run(["wl-paste", "--no-newline"], timeout=2.0)
+        if res and res.returncode == 0 and res.stdout:
+            mime = "text/plain"
+            raw = res.stdout.encode("utf-8")
+
+    if mime == "text/uri-list" and raw:
+        uris = [ln.strip() for ln in raw.decode("utf-8", errors="ignore").splitlines() if ln.strip() and not ln.startswith("#")]
+        first_file = next(
+            (Path(urllib.parse.unquote(u[7:])) for u in uris if u.startswith("file://") and Path(urllib.parse.unquote(u[7:])).is_file()),
+            None,
+        )
+        if first_file and first_file.stat().st_size <= CLIP_MEDIA_MAX:
+            st = first_file.stat()
+            sig = f"file:{first_file}:{st.st_mtime_ns}:{st.st_size}"
+            media_id = hashlib.sha256(sig.encode()).hexdigest()[:16]
+            ext = first_file.suffix.lower()
+            guessed_mime = {
+                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown",
+                ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".zip": "application/zip",
+            }.get(ext, "application/octet-stream")
+            kind = "image" if guessed_mime.startswith("image/") else "file"
+            item = {
+                "kind": kind,
+                "mime": guessed_mime,
+                "filename": first_file.name,
+                "media_id": media_id,
+                "size": st.st_size,
+                "path": str(first_file),
+                "text": "",
+            }
+            if sig != _CLIP_LAST_SIG:
+                _CLIP_LAST_SIG = sig
+                _CLIP_SEQ += 1
+                _CLIP_SOURCE = "desktop"
+                _CLIP_ITEM = item
+                record_clipboard(kind=kind, mime=guessed_mime, filename=first_file.name, media_id=media_id, size=st.st_size, path=str(first_file))
+            return item
+
+    if mime.startswith("image/") and raw and len(raw) <= CLIP_MEDIA_MAX:
+        media_id, dest = _store_clip_media(raw, mime)
+        sig = f"img:{media_id}"
+        item = {
+            "kind": "image",
+            "mime": mime,
+            "filename": f"clipboard{dest.suffix}",
+            "media_id": media_id,
+            "size": len(raw),
+            "path": str(dest),
+            "text": "",
+        }
+        if sig != _CLIP_LAST_SIG:
+            _CLIP_LAST_SIG = sig
+            _CLIP_SEQ += 1
+            _CLIP_SOURCE = "desktop"
+            _CLIP_ITEM = item
+            record_clipboard(kind="image", mime=mime, filename=item["filename"], media_id=media_id, size=len(raw), path=str(dest))
+        return item
+
+    text = raw.decode("utf-8", errors="replace") if raw else ""
+    if not text:
+        hook = config.clipboard_get_hook()
+        if hook:
+            res = qc.run(hook, timeout=2.0)
+            if res and res.returncode == 0:
+                qt_text = res.stdout[:-1] if res.stdout.endswith("\n") else res.stdout
+                if qt_text:
+                    text = qt_text
+    if text:
+        sig = f"text:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+        item = {"kind": "text", "mime": "text/plain", "text": text}
+        if sig != _CLIP_LAST_SIG:
+            _CLIP_LAST = text
+            _CLIP_LAST_SIG = sig
+            _CLIP_SEQ += 1
+            _CLIP_SOURCE = "desktop"
+            _CLIP_ITEM = item
+            record_clipboard(text)
+        return item
+    return {"kind": "text", "mime": "text/plain", "text": ""}
+
+
+def read_clipboard() -> str:
+    item = read_clipboard_item()
+    return str(item.get("text") or "") if item.get("kind") == "text" else ""
+
+
+def _stop_clip_writer() -> None:
+    global _CLIP_WRITER_PROC
+    if _CLIP_WRITER_PROC is not None:
+        try:
+            _CLIP_WRITER_PROC.terminate()
+        except OSError:
+            pass
+        _CLIP_WRITER_PROC = None
+
+
+def write_clipboard(text: str, *, source: str = "desktop") -> None:
+    global _CLIP_LAST, _CLIP_LAST_SIG, _CLIP_SEQ, _CLIP_SOURCE, _CLIP_ITEM, _CLIP_WRITER_PROC
+    if not text:
+        return
+    _stop_clip_writer()
+    _CLIP_LAST = text
+    _CLIP_LAST_SIG = f"text:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+    _CLIP_SEQ += 1
+    _CLIP_SOURCE = source
+    _CLIP_ITEM = {"kind": "text", "mime": "text/plain", "text": text}
+    record_clipboard(text)
+
+    wrote = False
+    hook = config.clipboard_set_hook()
+    if hook:
+        res = qc.run([*hook, "--", text], timeout=2.5)
+        wrote = bool(res and res.returncode == 0)
+    if shutil.which("wl-copy"):
+        qc.run(["wl-copy"], input=text, timeout=2.5)
+        wrote = True
+    if not wrote:
+        writer = _clip_writer()
+        if writer:
+            txt_file = _clip_media_dir() / f"txt_{secrets.token_hex(4)}.txt"
+            txt_file.write_text(text, encoding="utf-8")
+            _CLIP_WRITER_PROC = subprocess.Popen(
+                [writer, "text/plain;charset=utf-8", str(txt_file)],
+                env=qc.wayland_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+
+
+def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source: str = "phone", save_file_cb=None) -> dict:
+    """Sets an image or file into the Wayland clipboard via wlr-data-control so Ctrl+V works everywhere."""
+    global _CLIP_LAST_SIG, _CLIP_SEQ, _CLIP_SOURCE, _CLIP_ITEM, _CLIP_WRITER_PROC
+    if not data or len(data) > CLIP_MEDIA_MAX:
+        return {"ok": False, "error": "Datei leer oder zu groß (max. 20 MB)"}
+    mime = (mime or "application/octet-stream").split(";")[0].strip().lower()
+    is_image = mime.startswith("image/")
+    if is_image:
+        media_id, dest = _store_clip_media(data, mime, filename)
+        offer_mime = mime
+        offer_path = dest
+        kind = "image"
+        saved_name = filename or dest.name
+        sig = f"img:{media_id}"
+    else:
+        if save_file_cb is None:
+            shared = config.shared_dir()
+            shared.mkdir(parents=True, exist_ok=True)
+            safe = re.sub(r"[^a-zA-Z0-9._ -]", "_", Path(filename or "").name).lstrip(".") or f"upload_{int(time.time())}.bin"
+            dest = shared / safe
+            if dest.exists():
+                dest = shared / f"{dest.stem}_{int(time.time())}{dest.suffix}"
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+        else:
+            dest = save_file_cb(filename or "clipboard_file", data)
+        uri_file = _clip_media_dir() / f"uri_{secrets.token_hex(4)}.txt"
+        uri_file.write_text(f"file://{urllib.parse.quote(str(dest))}\r\n", encoding="utf-8")
+        media_id = hashlib.sha256(data).hexdigest()[:16]
+        offer_mime = "text/uri-list"
+        offer_path = uri_file
+        kind = "file"
+        saved_name = dest.name
+        sig = f"file:{dest}:{dest.stat().st_mtime_ns}:{dest.stat().st_size}"
+
+    _stop_clip_writer()
+    writer = _clip_writer()
+    if writer:
+        _CLIP_WRITER_PROC = subprocess.Popen(
+            [writer, offer_mime, str(offer_path)],
+            env=qc.wayland_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    elif shutil.which("wl-copy"):
+        subprocess.Popen(
+            ["wl-copy", "--type", offer_mime],
+            stdin=offer_path.open("rb"),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=qc.wayland_env(),
+            start_new_session=True,
+        )
+
+    item = {
+        "kind": kind,
+        "mime": mime,
+        "filename": saved_name,
+        "media_id": media_id,
+        "size": len(data),
+        "path": str(dest),
+        "text": "",
+    }
+    _CLIP_LAST_SIG = sig
+    _CLIP_SEQ += 1
+    _CLIP_SOURCE = source
+    _CLIP_ITEM = item
+    record_clipboard(kind=kind, mime=mime, filename=saved_name, media_id=media_id, size=len(data), path=str(dest))
+    return {"ok": True, "item": item}
+
+
+def clipboard_live_state() -> dict:
+    item = dict(_CLIP_ITEM)
+    if item.get("kind") == "text":
+        item["text"] = str(item.get("text") or "")[:4000]
+    else:
+        item.pop("path", None)
+    return {"seq": _CLIP_SEQ, "source": _CLIP_SOURCE, **item}
