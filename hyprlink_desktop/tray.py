@@ -220,6 +220,8 @@ class HyprLinkTray:
         ]
         if pending > 0:
             rows.append(item(2, f"Approve Pairing Request ({pending})", icon="dialog-password"))
+        if not desk.uinput_status()["ready"]:
+            rows.append(item(3, "Enable Virtual Input (/dev/uinput)…", icon="input-keyboard"))
         rows.extend([
             sep(10),
             item(11, "Open HyprLink", icon="preferences-system"),
@@ -229,6 +231,7 @@ class HyprLinkTray:
             item(15, "Ring Phone", icon="audio-volume-high"),
             sep(20),
             item(21, "Copy TLS Fingerprint", icon="security-high"),
+            item(23, "Phone Notification Popups", toggle_state=1 if config.phone_notifications_enabled() else 0),
         ])
         if caps.get("ai_available"):
             rows.append(item(22, "AI Assistant on Phone", toggle_state=1 if caps.get("ai") else 0))
@@ -260,20 +263,30 @@ class HyprLinkTray:
 
             if item_id in (2, 11):
                 _launch_gui()
+            elif item_id == 3:
+                res = desk.setup_uinput_permission()
+                qc.notify("HyprLink", res.get("message") or "Virtual input setup finished")
+                self._bump_layout()
             elif item_id == 12:
                 _launch_gui("--send-file")
             elif item_id == 13:
-                desk.push_clipboard_to_phone()
+                res = desk.phone_send_clipboard()
+                qc.notify("HyprLink", res.get("action_message") or "Clipboard sent")
             elif item_id == 14:
-                desk.launch_scrcpy()
+                res = desk.launch_scrcpy()
+                if not res.get("ok"):
+                    _launch_gui()
             elif item_id == 15:
-                desk.ping_phone()
+                desk.phone_ping()
             elif item_id == 21:
                 fp = sec.ensure_tls()[2]
                 desk.write_clipboard(fp)
                 qc.notify("HyprLink", "TLS SHA-256 fingerprint copied to clipboard.")
             elif item_id == 22:
                 config.set_ai_enabled(not config.ai_enabled())
+                self._bump_layout()
+            elif item_id == 23:
+                config.save_user_config({"phone_notifications": not config.phone_notifications_enabled()})
                 self._bump_layout()
             elif item_id == 31:
                 srv.stop_daemon()

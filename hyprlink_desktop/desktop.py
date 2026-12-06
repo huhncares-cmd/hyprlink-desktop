@@ -790,34 +790,85 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
+UINPUT_UDEV_RULE = 'KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"'
+UINPUT_SETUP_CMD = (
+    f"printf '%s\\n' '{UINPUT_UDEV_RULE}' | sudo tee /etc/udev/rules.d/70-hyprlink-uinput.rules >/dev/null && "
+    "printf 'uinput\\n' | sudo tee /etc/modules-load.d/hyprlink-uinput.conf >/dev/null && "
+    "sudo modprobe uinput && "
+    "sudo udevadm control --reload-rules && "
+    "sudo udevadm trigger --sysname-match=uinput"
+)
+
+_POLKIT_AGENTS = (
+    "hyprpolkitagent",
+    "polkit-gnome-au",
+    "polkit-kde-auth",
+    "lxpolkit",
+    "lxqt-policykit-",
+    "mate-polkit",
+    "xfce-polkit",
+    "pantheon-agent-",
+    "soteria",
+    "gnome-shell",
+    "plasmashell",
+    "cinnamon",
+    "cosmic-osd",
+)
+
+
+def _has_graphical_polkit_agent() -> bool:
+    try:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip().lower()
+            except OSError:
+                continue
+            if any(comm.startswith(a) for a in _POLKIT_AGENTS):
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def uinput_status() -> dict:
     p = Path("/dev/uinput")
     exists = p.exists()
     writable = exists and os.access(p, os.W_OK)
-    return {"ready": bool(writable), "exists": bool(exists), "writable": bool(writable)}
+    return {
+        "ready": bool(writable),
+        "exists": bool(exists),
+        "writable": bool(writable),
+        "command": UINPUT_SETUP_CMD,
+    }
 
 
 def setup_uinput_permission() -> dict:
-    """Installs a systemd uaccess rule for /dev/uinput via pkexec, falling back to a terminal sudo prompt."""
+    """Installs a systemd uaccess rule for /dev/uinput (uses graphical polkit if running, else opens a terminal showing the exact command)."""
     if uinput_status()["ready"]:
         return {"ok": True, "uinput_ready": True, "message": "Virtual input (/dev/uinput) is already enabled"}
-    rule = 'KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"\n'
-    script = (
-        f"printf '%s' '{rule}' > /etc/udev/rules.d/70-hyprlink-uinput.rules && "
+
+    root_script = (
+        f"printf '%s\\n' '{UINPUT_UDEV_RULE}' > /etc/udev/rules.d/70-hyprlink-uinput.rules && "
         "printf 'uinput\\n' > /etc/modules-load.d/hyprlink-uinput.conf && "
         "modprobe uinput 2>/dev/null || true; "
         "udevadm control --reload-rules && "
         "udevadm trigger --sysname-match=uinput"
     )
-    need_terminal_fallback = not shutil.which("pkexec")
-    proc = None
-    if not need_terminal_fallback:
+
+    use_pkexec = bool(shutil.which("pkexec")) and _has_graphical_polkit_agent()
+    if use_pkexec:
         try:
-            proc = subprocess.run(["pkexec", "sh", "-c", script], capture_output=True, text=True, timeout=120, env=qc.wayland_env())
-        except (OSError, subprocess.SubprocessError):
-            need_terminal_fallback = True
-        else:
-            stderr_low = (proc.stderr or "").lower()
+            proc = subprocess.run(
+                ["pkexec", "sh", "-c", root_script],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                start_new_session=True,
+                env=qc.wayland_env(),
+            )
             if proc.returncode == 0:
                 time.sleep(0.25)
                 ready = uinput_status()["ready"]
@@ -826,45 +877,49 @@ def setup_uinput_permission() -> dict:
                     "uinput_ready": ready,
                     "message": "Virtual mouse & keyboard enabled!" if ready else "Rule installed, waiting for udev",
                 }
-            if proc.returncode == 127 or "authentication agent" in stderr_low or "no polkit" in stderr_low:
-                need_terminal_fallback = True
-            elif proc.returncode == 126:
+            if proc.returncode == 126:
                 return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": "Authentication cancelled"}
+        except (OSError, subprocess.SubprocessError):
+            pass
 
-    if need_terminal_fallback:
-        # No graphical Polkit agent running (common on minimal Hyprland/Sway) -> open a terminal with sudo
-        term_cmd = None
-        sudo_line = f'echo "Granting HyprLink access to /dev/uinput (uaccess rule)..."; sudo sh -c {shlex.quote(script)}'
-        for term, args in (
-            ("kitty", ["--title", "HyprLink · Enable Virtual Input", "sh", "-c", sudo_line]),
-            ("foot", ["-T", "HyprLink · Enable Virtual Input", "sh", "-c", sudo_line]),
-            ("alacritty", ["-t", "HyprLink · Enable Virtual Input", "-e", "sh", "-c", sudo_line]),
-            ("wezterm", ["start", "--", "sh", "-c", sudo_line]),
-            ("ghostty", ["-e", "sh", "-c", sudo_line]),
-            ("xterm", ["-T", "HyprLink · Enable Virtual Input", "-e", "sh", "-c", sudo_line]),
-        ):
-            if shutil.which(term):
-                term_cmd = [term, *args]
-                break
-        if not term_cmd:
-            return {
-                "ok": False,
-                "uinput_ready": False,
-                "message": "No Polkit agent or terminal found — run `hyprlink setup-uinput` in a terminal",
-            }
-        try:
-            subprocess.run(term_cmd, timeout=120, env=qc.wayland_env())
-        except (OSError, subprocess.SubprocessError) as exc:
-            return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": f"Terminal setup failed: {exc}"}
-        time.sleep(0.3)
-        ready = uinput_status()["ready"]
-        if ready:
-            return {"ok": True, "uinput_ready": True, "message": "Virtual mouse & keyboard enabled!"}
-        return {"ok": False, "uinput_ready": False, "message": "Permission not granted"}
-
+    # Open a terminal showing the exact command clearly before running sudo
+    banner = (
+        'printf "\\nHyprLink · Enable Virtual Mouse & Keyboard (/dev/uinput)\\n'
+        '--------------------------------------------------------\\n'
+        'Command to run:\\n\\n  %s\\n\\n" '
+        + shlex.quote(UINPUT_SETUP_CMD)
+        + "; "
+        + UINPUT_SETUP_CMD
+        + ' && { printf "\\nDone! /dev/uinput is now enabled.\\n"; sleep 1.2; }'
+        + ' || { printf "\\nFailed or cancelled. Press Enter to close…"; read -r _; exit 1; }'
+    )
+    term_cmd = None
+    for term, args in (
+        ("kitty", ["--title", "HyprLink · Enable Virtual Input", "sh", "-c", banner]),
+        ("foot", ["-T", "HyprLink · Enable Virtual Input", "sh", "-c", banner]),
+        ("alacritty", ["-t", "HyprLink · Enable Virtual Input", "-e", "sh", "-c", banner]),
+        ("wezterm", ["start", "--", "sh", "-c", banner]),
+        ("ghostty", ["-e", "sh", "-c", banner]),
+        ("xterm", ["-T", "HyprLink · Enable Virtual Input", "-e", "sh", "-c", banner]),
+    ):
+        if shutil.which(term):
+            term_cmd = [term, *args]
+            break
+    if not term_cmd:
+        return {
+            "ok": False,
+            "uinput_ready": False,
+            "message": "No Polkit agent or terminal found — copy the command and run it in your shell",
+        }
+    try:
+        subprocess.run(term_cmd, timeout=180, env=qc.wayland_env())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": f"Terminal setup failed: {exc}"}
+    time.sleep(0.3)
     ready = uinput_status()["ready"]
-    err = (proc.stderr or "").strip() if proc else ""
-    return {"ok": False, "uinput_ready": ready, "message": (err or "Could not enable /dev/uinput")[:180]}
+    if ready:
+        return {"ok": True, "uinput_ready": True, "message": "Virtual mouse & keyboard enabled!"}
+    return {"ok": False, "uinput_ready": False, "message": "Permission not granted"}
 
 
 def adb_pairing_services() -> list[dict]:
@@ -940,6 +995,7 @@ def phone_status(message: str = "") -> dict:
         "adb_connected": bool(adb),
         "adb_serial": adb.get("serial", ""),
         "uinput_ready": uinput_status()["ready"],
+        "uinput_command": UINPUT_SETUP_CMD,
     }
 
 

@@ -17,7 +17,7 @@ QtObject {
     property var pendingPairs: []
     property var devices: []
     property var clipboard: []
-    property var settings: ({ tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false, hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "", uinput_ready: true })
+    property var settings: ({ tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false, hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "", uinput_ready: true, uinput_command: "" })
     property var adbPairingServices: []
     property bool adbDiscovering: false
 

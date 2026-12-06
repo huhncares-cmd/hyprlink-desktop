@@ -101,6 +101,7 @@ def _collect_state(full: bool = False) -> dict:
             "config_path": str(config.config_file_path()),
             "custom_ai_hook": bool(cfg.get("ai_agent") or cfg.get("ai_agent_cmd")),
             "uinput_ready": desk.uinput_status()["ready"],
+            "uinput_command": desk.UINPUT_SETUP_CMD,
         },
     }
 

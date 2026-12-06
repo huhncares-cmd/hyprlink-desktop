@@ -75,47 +75,81 @@ Flickable {
         StudioCard {
             visible: Api.settings.uinput_ready === false
             Layout.fillWidth: true
-            implicitHeight: uiRow.implicitHeight + 22
-            color: Theme.alpha(Theme.warning, 0.12)
+            implicitHeight: uiBannerCol.implicitHeight + 24
+            color: Theme.alpha(Theme.warning, 0.11)
             border.color: Theme.alpha(Theme.warning, 0.5)
 
-            RowLayout {
-                id: uiRow
-                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
-                spacing: 12
+            ColumnLayout {
+                id: uiBannerCol
+                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                spacing: 8
 
-                Text {
-                    text: "󰌌"
-                    font.family: Theme.fontMono
-                    font.pixelSize: 18
-                    color: Theme.warning
-                }
-                ColumnLayout {
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 2
+                    spacing: 12
+
                     Text {
-                        Layout.fillWidth: true
-                        text: "Virtual Mouse & Keyboard Disabled"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                        color: Theme.textPrimary
+                        text: "󰌌"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 18
+                        color: Theme.warning
                     }
-                    Text {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: "/dev/uinput is not writable — grant instant uaccess permission (no logout required)."
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        color: Theme.textSecondary
-                        wrapMode: Text.WordWrap
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Virtual Mouse & Keyboard Disabled"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "/dev/uinput is not writable — installs a systemd uaccess rule (no logout required):"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            color: Theme.textSecondary
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    StudioIconBtn {
+                        icon: "󰆏"
+                        size: 30
+                        iconSize: 13
+                        tooltip: "Copy command"
+                        onClicked: Api.runAction("copy_text", { text: Api.settings.uinput_command || "" })
+                    }
+                    StudioButton {
+                        text: "Enable Input"
+                        icon: "󰌋"
+                        primary: true
+                        compact: true
+                        onClicked: Api.runAction("setup_uinput")
                     }
                 }
-                StudioButton {
-                    text: "Enable Input"
-                    icon: "󰌋"
-                    primary: true
-                    compact: true
-                    onClicked: Api.runAction("setup_uinput")
+
+                Rectangle {
+                    visible: Boolean(Api.settings.uinput_command)
+                    Layout.fillWidth: true
+                    implicitHeight: cmdText.implicitHeight + 12
+                    radius: 6
+                    color: Theme.alpha(Theme.bgBase, 0.78)
+                    border.width: 1
+                    border.color: Theme.alpha(Theme.borderSubtle, 0.7)
+
+                    TextEdit {
+                        id: cmdText
+                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
+                        text: Api.settings.uinput_command || ""
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        font.family: Theme.fontMono
+                        font.pixelSize: 10
+                        color: Theme.textSecondary
+                    }
                 }
             }
         }
