@@ -66,7 +66,7 @@ def public_ai_state(state: dict) -> dict:
     cfg = state.get("config")
     if isinstance(cfg, dict):
         keys = cfg.get("api_keys") or {}
-        state["config"] = {k: v for k, v in cfg.items() if k not in ("api_key", "api_keys", "google_ai_browser")}
+        state["config"] = {k: v for k, v in cfg.items() if k not in ("api_key", "api_keys")}
         state["config"]["api_keys_set"] = {k: bool(v) for k, v in keys.items()}
     state["busy"] = _CHAT_BUSY
     return state
