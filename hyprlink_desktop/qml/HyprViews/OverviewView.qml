@@ -253,12 +253,42 @@ Flickable {
                         }
                     }
 
-                    // ADB status / Pair ADB pill
+                    // Non-clickable status badge when ADB is already connected
+                    Rectangle {
+                        visible: Api.phone.adb_installed !== false && Api.phone.adb_connected
+                        implicitHeight: 28
+                        implicitWidth: adbOkRow.implicitWidth + 18
+                        radius: 14
+                        color: Theme.alpha(Theme.success, 0.14)
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.success, 0.4)
+
+                        RowLayout {
+                            id: adbOkRow
+                            anchors.centerIn: parent
+                            spacing: 5
+                            Text {
+                                text: "󰄬"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                color: Theme.success
+                            }
+                            Text {
+                                text: "ADB Ready"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                color: Theme.success
+                            }
+                        }
+                    }
+
+                    // Clickable Pair ADB button only when ADB is not connected
                     StudioChip {
-                        visible: Api.phone.adb_installed !== false
-                        icon: Api.phone.adb_connected ? "󰄬" : "󰌷"
-                        text: Api.phone.adb_connected ? "ADB Ready" : "Pair ADB"
-                        active: Api.phone.adb_connected || root.showAdbPair
+                        visible: Api.phone.adb_installed !== false && !Api.phone.adb_connected
+                        icon: "󰌷"
+                        text: "Pair ADB"
+                        active: root.showAdbPair
                         onClicked: {
                             if (root.showAdbPair) root.showAdbPair = false;
                             else root.openAdbPairPanel();
