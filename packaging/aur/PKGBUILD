@@ -14,6 +14,7 @@ depends=(
   'qt6-declarative'
   'qt6-wayland'
   'qt6-svg'
+  'curl'
   'openssl'
   'grim'
   'playerctl'
@@ -25,22 +26,21 @@ depends=(
   'wl-clipboard'
 )
 makedepends=(
-  'git'
   'python-build'
   'python-installer'
   'python-setuptools'
   'python-wheel'
 )
-source=("${pkgname}::git+https://github.com/huhncares-cmd/hyprlink-desktop.git")
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/huhncares-cmd/hyprlink-desktop/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
 build() {
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/${pkgname}-${pkgver}"
   python -m build --wheel --no-isolation
 }
 
 package() {
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/${pkgname}-${pkgver}"
   python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 packaging/systemd/hyprlink.service "$pkgdir/usr/lib/systemd/user/hyprlink.service"
   install -Dm644 packaging/desktop/hyprlink.desktop "$pkgdir/usr/share/applications/hyprlink.desktop"
