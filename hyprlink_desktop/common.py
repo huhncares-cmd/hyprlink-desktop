@@ -4,13 +4,32 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import urllib.parse
 from pathlib import Path
 
 from . import config
 
 HOME = config.HOME
+
+_UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|]+')
+
+
+def sanitize_filename(raw: str | None, fallback: str = "file.bin") -> str:
+    """Preserves valid Unicode characters (umlauts, accents, spaces) while stripping unsafe path/FS chars."""
+    base = Path(str(raw or "").replace("\\", "/")).name
+    cleaned = _UNSAFE_FILENAME_RE.sub("_", base).strip().lstrip(".")
+    return cleaned[:200] or fallback
+
+
+def content_disposition(kind: str, filename: str) -> str:
+    """Builds an RFC 5987 Content-Disposition header safe for both ASCII and UTF-8 filenames."""
+    clean = sanitize_filename(filename, "download.bin")
+    ascii_fb = clean.encode("ascii", "ignore").decode("ascii").replace('"', "_").strip() or "download.bin"
+    utf8_q = urllib.parse.quote(clean, safe="")
+    return f'{kind}; filename="{ascii_fb}"; filename*=UTF-8\'\'{utf8_q}'
 
 
 def private_dir(path: Path) -> Path:

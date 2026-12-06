@@ -101,6 +101,23 @@ class HyprLinkDesktopTests(unittest.TestCase):
         self.assertIn("accent", pal)
         self.assertIn("source", pal)
 
+        # Disabling theme sync falls back cleanly to Graphite Default
+        config.save_user_config({"theme_sync": False})
+        self.assertFalse(config.theme_sync_enabled())
+        off_pal = theme_mod.resolve_theme()
+        self.assertEqual(off_pal["bgBase"], config.DEFAULT_PALETTE["bgBase"])
+        self.assertIn("off", off_pal["source"].lower())
+
+        # Unicode filenames keep umlauts/special chars while stripping unsafe path/FS characters
+        self.assertEqual(
+            qc.sanitize_filename("Übung 04 (Lösung) — Straße.pdf"),
+            "Übung 04 (Lösung) — Straße.pdf",
+        )
+        self.assertEqual(qc.sanitize_filename("../../etc/passwd"), "passwd")
+        self.assertEqual(qc.sanitize_filename("a:b*c?d<e>.txt"), "a_b_c_d_e_.txt")
+        hdr = qc.content_disposition("attachment", "Übung.pdf")
+        self.assertIn("filename*=UTF-8''%C3%9Cbung.pdf", hdr)
+
     def test_tokens_rate_limiter_and_ec_vault_pairing(self) -> None:
         cfg = sec.load_config()
         sess = sec.create_session_token(cfg)

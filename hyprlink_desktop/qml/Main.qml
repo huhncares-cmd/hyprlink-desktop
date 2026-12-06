@@ -58,17 +58,27 @@ ApplicationWindow {
         onTriggered: Api.pollAiLive()
     }
 
-    // Native Wayland / XDG Portal file picker
+    // Native Wayland / XDG Portal file & folder pickers
     FileDialog {
         id: sendFileDialog
         title: "Send File to Phone"
         onAccepted: Api.runAction("send_file", { path: String(selectedFile) })
     }
 
+    FolderDialog {
+        id: sharedDirDialog
+        title: "Choose Received Files Folder"
+        currentFolder: Api.settings.shared_dir ? ("file://" + Api.settings.shared_dir) : ""
+        onAccepted: Api.runAction("set_shared_dir", { path: String(selectedFolder) })
+    }
+
     Connections {
         target: Api
         function onOpenFilePickerRequested() {
             sendFileDialog.open();
+        }
+        function onOpenFolderPickerRequested() {
+            sharedDirDialog.open();
         }
     }
 

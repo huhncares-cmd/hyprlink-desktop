@@ -125,11 +125,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_bytes(code, desk.json_dumps(payload), "application/json; charset=utf-8")
 
     def send_file(self, path: Path) -> None:
-        name = "".join(c if c.isalnum() or c in "._- " else "_" for c in path.name) or "download.bin"
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(path.stat().st_size))
-        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Content-Disposition", qc.content_disposition("attachment", path.name))
         self.end_headers()
         with path.open("rb") as fh:
             while chunk := fh.read(256 * 1024):
@@ -809,8 +808,7 @@ def clipboard_media(r: Request):
     if not found:
         return 404, {"ok": False, "error": "Clipboard media no longer available"}
     path, mime, name = found
-    safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in name) or "clipboard.bin"
-    r.h.send_bytes(200, path.read_bytes(), mime, {"Content-Disposition": f'inline; filename="{safe}"'})
+    r.h.send_bytes(200, path.read_bytes(), mime, {"Content-Disposition": qc.content_disposition("inline", name)})
 
 
 @route("POST", "/api/v1/clipboard")

@@ -88,6 +88,8 @@ def _collect_state(full: bool = False) -> dict:
         "clipboard": clip[:40],
         "settings": {
             "tray_icon": config.tray_icon_enabled(),
+            "theme_sync": config.theme_sync_enabled(),
+            "phone_notifications": config.phone_notifications_enabled(),
             "ai_enabled": config.ai_enabled(),
             "hyprland_mode": config.hyprland_mode(),
             "shared_dir": str(config.shared_dir()),
@@ -215,6 +217,30 @@ def _handle_action(body: dict) -> dict:
         enabled = bool(body.get("enabled"))
         config.save_user_config({"tray_icon": enabled})
         return {"ok": True, "message": "Tray icon updated (restart daemon to apply)"}
+    if act == "set_theme_sync":
+        enabled = bool(body.get("enabled"))
+        config.save_user_config({"theme_sync": enabled})
+        return {"ok": True, "message": "Automatic theme sync enabled" if enabled else "Automatic theme sync disabled"}
+    if act == "set_phone_notifications":
+        enabled = bool(body.get("enabled"))
+        config.save_user_config({"phone_notifications": enabled})
+        return {"ok": True, "message": "Phone notifications enabled" if enabled else "Phone notifications muted"}
+    if act == "clear_notifications":
+        desk.clear_phone_notifications()
+        return {"ok": True, "message": "Notifications cleared"}
+    if act == "set_shared_dir":
+        raw_dir = str(body.get("path") or "").strip()
+        if raw_dir.startswith("file://"):
+            raw_dir = urllib.parse.unquote(urllib.parse.urlparse(raw_dir).path)
+        if not raw_dir:
+            return {"ok": False, "message": "No folder selected"}
+        target = Path(raw_dir).expanduser().resolve()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False, "message": f"Cannot use folder: {exc}"}
+        config.save_user_config({"shared_dir": str(target)})
+        return {"ok": True, "message": f"Received files folder set to {target}"}
     if act == "set_ai_enabled":
         enabled = bool(body.get("enabled"))
         config.set_ai_enabled(enabled)

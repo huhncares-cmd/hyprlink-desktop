@@ -878,6 +878,11 @@ def phone_notifications() -> list[dict]:
     return items if isinstance(items, list) else []
 
 
+def clear_phone_notifications() -> None:
+    with _NOTIF_LOCK:
+        qc.write_json(_notifs_path(), [])
+
+
 def extract_otp(title: str, text: str) -> str:
     combined = f"{title} {text}".strip()
     if not _OTP_CONTEXT_RE.search(combined):
@@ -1157,6 +1162,9 @@ def handle_phone_notification(payload: dict) -> dict:
         elif chosen == "dismiss":
             queue_phone_dismiss(key)
 
+    if not config.phone_notifications_enabled():
+        return {"ok": True, "muted": True, "otp": otp}
+
     threading.Thread(target=_show_interactive, daemon=True).start()
     return {"ok": True, "otp": otp}
 
@@ -1211,7 +1219,7 @@ def list_directory(raw_dir: str = "") -> dict:
 def save_incoming_file(filename: str, data: bytes) -> Path:
     shared = config.shared_dir()
     shared.mkdir(parents=True, exist_ok=True)
-    name = re.sub(r"[^a-zA-Z0-9._ -]", "_", Path(filename or "").name).lstrip(".") or f"upload_{int(time.time())}.bin"
+    name = qc.sanitize_filename(filename, f"upload_{int(time.time())}.bin")
     dest = shared / name
     if dest.exists():
         dest = shared / f"{dest.stem}_{int(time.time())}{dest.suffix}"

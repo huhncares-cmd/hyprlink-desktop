@@ -524,7 +524,7 @@ def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source:
         if save_file_cb is None:
             shared = config.shared_dir()
             shared.mkdir(parents=True, exist_ok=True)
-            safe = re.sub(r"[^a-zA-Z0-9._ -]", "_", Path(filename or "").name).lstrip(".") or f"upload_{int(time.time())}.bin"
+            safe = qc.sanitize_filename(filename, f"upload_{int(time.time())}.bin")
             dest = shared / safe
             if dest.exists():
                 dest = shared / f"{dest.stem}_{int(time.time())}{dest.suffix}"

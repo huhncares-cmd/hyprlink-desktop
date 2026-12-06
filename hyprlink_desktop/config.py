@@ -242,10 +242,26 @@ def tray_icon_enabled() -> bool:
     return True
 
 
+def theme_sync_enabled() -> bool:
+    """Automatic desktop/phone palette sync (enabled by default; can be disabled in Settings)."""
+    cfg = load_user_config()
+    if "theme_sync" in cfg:
+        return bool(cfg["theme_sync"])
+    return True
+
+
+def phone_notifications_enabled() -> bool:
+    """Desktop popups for incoming Android notifications (enabled by default; can be muted in Settings)."""
+    cfg = load_user_config()
+    if "phone_notifications" in cfg:
+        return bool(cfg["phone_notifications"])
+    return True
+
+
 def capabilities() -> dict[str, bool]:
     return {
         "ai": ai_enabled(),
         "ai_available": ai_available(),
         "calendar": calendar_agent_cmd() is not None,
-        "theme_sync": "toggle_theme" in desktop_actions_map() or palette_path() is not None,
+        "theme_sync": theme_sync_enabled(),
     }

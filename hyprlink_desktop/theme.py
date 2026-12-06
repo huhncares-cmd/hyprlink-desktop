@@ -215,13 +215,21 @@ def _try_xdg_portal_palette() -> dict | None:
 
 def resolve_theme() -> dict:
     """Returns the resolved live UI theme dictionary."""
-    pal = (
-        _try_quickshell_palette()
-        or _try_pywal_palette()
-        or _try_kdeglobals_palette()
-        or _try_xdg_portal_palette()
-        or {**config.DEFAULT_PALETTE, "isDark": True, "source": "Graphite Default"}
-    )
+    if not config.theme_sync_enabled():
+        pal = {
+            **config.DEFAULT_PALETTE,
+            "isDark": True,
+            "mode": "default",
+            "source": "Graphite Default (Theme sync off)",
+        }
+    else:
+        pal = (
+            _try_quickshell_palette()
+            or _try_pywal_palette()
+            or _try_kdeglobals_palette()
+            or _try_xdg_portal_palette()
+            or {**config.DEFAULT_PALETTE, "isDark": True, "source": "Graphite Default"}
+        )
     pal.setdefault("success", "#73daca")
     pal.setdefault("warning", "#e0af68")
     pal.setdefault("danger", "#f7768e")

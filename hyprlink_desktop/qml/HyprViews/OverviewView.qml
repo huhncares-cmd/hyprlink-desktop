@@ -301,25 +301,34 @@ Flickable {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: 6
                         Text {
-                            text: "󰂚"
+                            text: Api.settings.phone_notifications ? "󰂚" : "󰂛"
                             font.family: Theme.fontMono
                             font.pixelSize: 14
-                            color: Theme.accent
+                            color: Api.settings.phone_notifications ? Theme.accent : Theme.warning
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Recent Phone Notifications"
+                            text: Api.settings.phone_notifications ? "Recent Phone Notifications" : "Phone Notifications (Muted)"
                             font.family: Theme.fontSans
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                             color: Theme.textPrimary
+                            elide: Text.ElideRight
                         }
-                        Text {
-                            text: Api.notifications.length > 0 ? String(Api.notifications.length) : ""
-                            font.family: Theme.fontMono
-                            font.pixelSize: 11
-                            color: Theme.textMuted
+                        StudioIconBtn {
+                            visible: Api.notifications.length > 0
+                            icon: "󰎟"
+                            size: 24
+                            iconSize: 12
+                            danger: true
+                            tooltip: "Clear notifications"
+                            onClicked: Api.runAction("clear_notifications")
+                        }
+                        StudioSwitch {
+                            checked: Boolean(Api.settings.phone_notifications)
+                            onToggled: (v) => Api.runAction("set_phone_notifications", { enabled: v })
                         }
                     }
 

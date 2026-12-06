@@ -110,16 +110,17 @@ Flickable {
             ColumnLayout {
                 id: aCol
                 anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
-                spacing: 10
+                spacing: 12
 
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 12
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 2
                         Text {
                             Layout.fillWidth: true
-                            text: "Appearance"
+                            text: "Appearance & Theme Sync"
                             font.family: Theme.fontSans
                             font.pixelSize: 14
                             font.weight: Font.DemiBold
@@ -127,20 +128,50 @@ Flickable {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Automatically synced from: " + Theme.source
+                            text: "Active palette: " + Theme.source
                             font.family: Theme.fontSans
                             font.pixelSize: 12
                             color: Theme.textMuted
                         }
                     }
                     StudioButton {
-                        text: "Sync Theme"
+                        visible: Boolean(Api.settings.theme_sync)
+                        text: "Sync Now"
                         icon: "󰏘"
                         compact: true
                         onClicked: {
                             Api.refreshTheme();
                             Api.showToast("Theme synced (" + Theme.source + ")", false);
                         }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Automatic Theme Sync"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Adapt colors automatically from your desktop theme (Quickshell, pywal, KDE, or XDG Portal) and share them with the Android app"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    StudioSwitch {
+                        checked: Boolean(Api.settings.theme_sync)
+                        onToggled: (v) => Api.runAction("set_theme_sync", { enabled: v })
                     }
                 }
 
@@ -186,6 +217,37 @@ Flickable {
                         spacing: 2
                         Text {
                             Layout.fillWidth: true
+                            text: "Phone Notification Popups"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Show incoming Android notifications as desktop popups (off = muted)"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    StudioSwitch {
+                        checked: Boolean(Api.settings.phone_notifications)
+                        onToggled: (v) => Api.runAction("set_phone_notifications", { enabled: v })
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.alpha(Theme.borderSubtle, 0.7) }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
                             text: "System Tray Icon"
                             font.family: Theme.fontSans
                             font.pixelSize: 13
@@ -194,7 +256,7 @@ Flickable {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Show StatusNotifierItem tray icon for quick actions (disable if using Quickshell bar)"
+                            text: "Show a StatusNotifierItem tray icon for quick actions (disable when using a supported Quickshell bar with built-in HyprLink controls)"
                             font.family: Theme.fontSans
                             font.pixelSize: 11
                             color: Theme.textMuted
@@ -225,7 +287,7 @@ Flickable {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Enable built-in AI chat in this app and expose the Assistant tab on your paired phone"
+                            text: "Enable the built-in AI chat in this app and show the Assistant tab on your paired Android phone"
                             font.family: Theme.fontSans
                             font.pixelSize: 11
                             color: Theme.textMuted
@@ -256,10 +318,11 @@ Flickable {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Auto-detects hyprland.lua (hl.dsp.*) vs classic hyprland.conf"
+                            text: "Auto-detects Lua config (hyprland.lua / hl.dsp.*) vs classic hyprland.conf dispatchers"
                             font.family: Theme.fontSans
                             font.pixelSize: 11
                             color: Theme.textMuted
+                            wrapMode: Text.WordWrap
                         }
                     }
                     RowLayout {
@@ -284,7 +347,7 @@ Flickable {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 12
+                    spacing: 8
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 2
@@ -302,7 +365,14 @@ Flickable {
                             font.family: Theme.fontMono
                             font.pixelSize: 11
                             color: Theme.textMuted
+                            elide: Text.ElideMiddle
                         }
+                    }
+                    StudioButton {
+                        text: "Change…"
+                        icon: "󰏫"
+                        compact: true
+                        onClicked: Api.openFolderPickerRequested()
                     }
                     StudioButton {
                         text: "Open"
