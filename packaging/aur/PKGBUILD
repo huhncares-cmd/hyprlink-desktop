@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Authenticated HTTPS/TLS desktop bridge, CLI, and GTK4 app for Hyprland and HyprLink Android"
 arch=('any')
 url="https://github.com/huhncares-cmd/hyprlink-desktop"
-license=('MIT')
+license=('GPL-3.0-or-later')
 depends=(
   'python'
   'python-cryptography'

@@ -7,7 +7,7 @@ name = "hyprlink-desktop"
 version = "1.0.0"
 description = "Authenticated HTTPS desktop bridge for Hyprland and the HyprLink Android companion app"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.11"
 dependencies = [
     "cryptography>=41.0",
@@ -16,7 +16,7 @@ keywords = ["hyprland", "wayland", "android", "remote", "clipboard", "bridge"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: Desktop Environment",

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <code>Python 3</code> · <code>GTK4 / Libadwaita GUI</code> · <code>Hyprland Lua &amp; Classic</code> · <code>TLS-Pinned</code> · <code>PAM + EC P-256 Vault</code> · <code>MIT</code>
+  <code>Python 3</code> · <code>GTK4 / Libadwaita GUI</code> · <code>Hyprland Lua &amp; Classic</code> · <code>TLS-Pinned</code> · <code>PAM + EC P-256 Vault</code> · <code>GPLv3</code>
 </p>
 
 ---
@@ -152,4 +152,4 @@ Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant ta
 
 ## License
 
-[MIT](LICENSE)
+[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)
