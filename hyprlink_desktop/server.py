@@ -1260,6 +1260,11 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
 
     threading.Thread(target=watch_clipboard, daemon=True).start()
     threading.Thread(target=_serve_udp_discovery, args=(port,), daemon=True).start()
+    tray_obj = None
+    if config.tray_icon_enabled():
+        from . import tray
+
+        tray_obj = tray.start_tray_background()
     if sec.list_devices():
         desk.maybe_autoconnect_adb(trusted=True)
     server = BridgeServer((host, port), sec.tls_context())
@@ -1267,6 +1272,8 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
     try:
         server.serve_forever()
     finally:
+        if tray_obj is not None:
+            tray_obj.stop()
         server.server_close()
         pid_file.unlink(missing_ok=True)
 

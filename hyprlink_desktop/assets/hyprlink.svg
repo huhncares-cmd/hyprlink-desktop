@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="512" height="512">
+  <!-- Deep Graphite Rounded Tile -->
+  <rect x="0" y="0" width="108" height="108" rx="24" fill="#111318"/>
+  <rect x="1.5" y="1.5" width="105" height="105" rx="22.5" fill="none" stroke="#252C3B" stroke-width="3"/>
+
+  <!-- Bold Minimalist Interlocking Link (tilted -45 deg, 180-deg symmetric) -->
+  <g transform="translate(54 54) scale(1.26) rotate(-45) translate(-54 -54)" fill="none" stroke-width="6.0" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Desktop Link (Crisp White) -->
+    <path stroke="#F2F4F8"
+          d="M 46.0 45.5 L 37.5 45.5 A 8.5 8.5 0 0 0 37.5 62.5 L 49.5 62.5 A 8.5 8.5 0 0 0 57.49 56.91"/>
+    <!-- Phone Link (Hyprland Blue) -->
+    <path stroke="#7AA2F7"
+          d="M 62.0 62.5 L 70.5 62.5 A 8.5 8.5 0 0 0 70.5 45.5 L 58.5 45.5 A 8.5 8.5 0 0 0 50.51 51.09"/>
+  </g>
+</svg>

@@ -67,7 +67,7 @@ def _ago(ts: float | int) -> str:
     return f"{delta // 86400} d ago"
 
 
-def run_gui() -> int:
+def run_gui(open_send_file: bool = False) -> int:
     try:
         import gi
 

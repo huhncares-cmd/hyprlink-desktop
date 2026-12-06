@@ -223,6 +223,19 @@ def hyprland_mode() -> str:
     return mode if mode in ("lua", "classic", "auto") else "auto"
 
 
+def tray_icon_enabled() -> bool:
+    """System-tray StatusNotifierItem icon (enabled by default in standalone mode)."""
+    env = os.environ.get("HYPRLINK_TRAY", "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
+    if env in ("1", "true", "yes", "on"):
+        return True
+    cfg = load_user_config()
+    if "tray_icon" in cfg:
+        return bool(cfg["tray_icon"])
+    return True
+
+
 def capabilities() -> dict[str, bool]:
     return {
         "ai": ai_enabled(),
