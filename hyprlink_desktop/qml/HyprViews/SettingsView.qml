@@ -345,73 +345,38 @@ Flickable {
 
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.alpha(Theme.borderSubtle, 0.7) }
 
-                ColumnLayout {
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 8
-
-                    RowLayout {
+                    spacing: 12
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 10
-                        ColumnLayout {
+                        spacing: 2
+                        Text {
                             Layout.fillWidth: true
-                            spacing: 2
-                            Text {
-                                Layout.fillWidth: true
-                                text: "Virtual Mouse & Keyboard (/dev/uinput)"
-                                font.family: Theme.fontSans
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
-                                color: Theme.textPrimary
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: Api.settings.uinput_ready
-                                    ? "● Ready — trackpad and remote keyboard input are active"
-                                    : "● Permission required — click Enable to install the uaccess rule (no logout needed)"
-                                font.family: Theme.fontSans
-                                font.pixelSize: 11
-                                color: Api.settings.uinput_ready ? Theme.success : Theme.warning
-                                wrapMode: Text.WordWrap
-                            }
+                            text: "Virtual Mouse & Keyboard (/dev/uinput)"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: Theme.textPrimary
                         }
-                        StudioIconBtn {
-                            visible: !Api.settings.uinput_ready && Boolean(Api.settings.uinput_command)
-                            icon: "󰆏"
-                            size: 30
-                            iconSize: 13
-                            tooltip: "Copy command"
-                            onClicked: Api.runAction("copy_text", { text: Api.settings.uinput_command || "" })
-                        }
-                        StudioButton {
-                            visible: !Api.settings.uinput_ready
-                            text: "Enable…"
-                            icon: "󰌋"
-                            primary: true
-                            compact: true
-                            onClicked: Api.runAction("setup_uinput")
+                        Text {
+                            Layout.fillWidth: true
+                            text: Api.settings.uinput_ready
+                                ? "● Ready — trackpad and remote keyboard input are active"
+                                : "● Permission required — click Enable to install the uaccess rule (no logout needed)"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 11
+                            color: Api.settings.uinput_ready ? Theme.success : Theme.warning
+                            wrapMode: Text.WordWrap
                         }
                     }
-
-                    Rectangle {
-                        visible: !Api.settings.uinput_ready && Boolean(Api.settings.uinput_command)
-                        Layout.fillWidth: true
-                        implicitHeight: sCmdTxt.implicitHeight + 12
-                        radius: 6
-                        color: Theme.bgBase
-                        border.width: 1
-                        border.color: Theme.alpha(Theme.borderSubtle, 0.75)
-
-                        TextEdit {
-                            id: sCmdTxt
-                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
-                            text: Api.settings.uinput_command || ""
-                            readOnly: true
-                            selectByMouse: true
-                            wrapMode: TextEdit.WrapAnywhere
-                            font.family: Theme.fontMono
-                            font.pixelSize: 10
-                            color: Theme.textMuted
-                        }
+                    StudioButton {
+                        visible: !Api.settings.uinput_ready
+                        text: "Enable…"
+                        icon: "󰌋"
+                        primary: true
+                        compact: true
+                        onClicked: Api.runAction("setup_uinput")
                     }
                 }
 

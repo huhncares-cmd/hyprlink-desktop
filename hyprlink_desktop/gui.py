@@ -42,34 +42,49 @@ class _BridgeState:
         self.oauth_busy = False
         self.oauth_result: dict | None = None
         self.last_ai_error = ""
+        self.adb_connected: bool | None = None
+        self.adb_serial: str = ""
+        self.adb_checked_at: float = 0.0
 
 
-def _fast_phone_snapshot() -> dict:
+def _fast_phone_snapshot(bs: _BridgeState | None = None) -> dict:
     st = desk._phone_state()
     app_recent = time.time() - st.get("last_seen", 0) < 45
+    cached_adb = bool(bs.adb_connected) if (bs is not None and bs.adb_connected is not None) else False
+    modes = [m for m, on in (("HyprLink", app_recent), ("ADB", cached_adb)) if on]
     return {
-        "connected": app_recent,
+        "connected": bool(modes),
         "name": st.get("name") or "Smartphone",
         "ip": st.get("ip") or "",
         "battery": int(st.get("battery", -1)) if st.get("battery") is not None else -1,
         "charging": bool(st.get("charging", False)),
-        "connection_type": "HyprLink" if app_recent else "Checking…",
+        "connection_type": " · ".join(modes) or "Checking…",
         "last_seen": st.get("last_seen", 0),
-        "adb_connected": False,
+        "adb_connected": cached_adb,
+        "adb_serial": (bs.adb_serial if bs is not None else ""),
         "adb_installed": bool(shutil.which("adb")),
         "scrcpy_installed": bool(shutil.which("scrcpy")),
         "uinput_ready": desk.uinput_status()["ready"],
     }
 
 
-def _collect_state(full: bool = False) -> dict:
+def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
     st = server_mod.bridge_info()
     pid = None
     try:
         pid = int((config.runtime_dir() / "bridge.pid").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         pid = None
-    phone = desk.phone_status() if full else _fast_phone_snapshot()
+    # Refresh full ADB check when requested or when cached ADB status is older than 12s
+    stale_adb = bs is not None and (bs.adb_checked_at > 0 and (time.time() - bs.adb_checked_at) > 12.0)
+    if full or stale_adb:
+        phone = desk.phone_status()
+        if bs is not None:
+            bs.adb_connected = bool(phone.get("adb_connected"))
+            bs.adb_serial = str(phone.get("adb_serial") or "")
+            bs.adb_checked_at = time.time()
+    else:
+        phone = _fast_phone_snapshot(bs)
     raw_notifs = desk.phone_notifications()
     notifs = raw_notifs.get("notifications") if isinstance(raw_notifs, dict) else (raw_notifs if isinstance(raw_notifs, list) else [])
     pending = sec.pending_pair_requests()
@@ -315,7 +330,7 @@ def _start_local_bridge(token: str, bs: _BridgeState) -> tuple[socketserver.Thre
                     self._send_json(200, {"ok": True, "theme": theme_mod.resolve_theme()})
                 elif path == "/api/state":
                     full = (qs.get("full", ["0"])[0] == "1")
-                    self._send_json(200, _collect_state(full=full))
+                    self._send_json(200, _collect_state(full=full, bs=bs))
                 elif path == "/api/adb/discover":
                     self._send_json(200, {"ok": True, "services": desk.adb_pairing_services()})
                 elif path == "/api/ai/state":
