@@ -108,6 +108,14 @@ systemctl --user enable --now hyprlink.service
 
 Launch the desktop app from your application launcher (**HyprLink**) or run `hyprlink gui`.
 
+### Manual installation (from source)
+
+```bash
+git clone https://github.com/huhncares-cmd/hyprlink-desktop.git
+cd hyprlink-desktop/packaging/aur && makepkg -si
+systemctl --user enable --now hyprlink.service
+```
+
 ### Android App
 
 Install [**HyprLink**](https://github.com/huhncares-cmd/hyprlink) on your phone via **F-Droid**. Open the app on the same Wi-Fi network — it discovers your desktop automatically over LAN UDP (`:8766`).
