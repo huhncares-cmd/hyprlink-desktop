@@ -1,0 +1,3 @@
+# Grant the locally logged-in desktop user access to /dev/uinput automatically
+# via systemd-logind uaccess (no group membership or re-login required).
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"

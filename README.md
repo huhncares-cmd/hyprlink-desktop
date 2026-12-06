@@ -114,11 +114,7 @@ Install [**HyprLink**](https://github.com/huhncares-cmd/hyprlink) on your phone 
 
 ### `/dev/uinput` permission (virtual mouse & keyboard)
 
-```bash
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/99-hyprlink-uinput.rules
-sudo usermod -aG input "$USER"
-sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput
-```
+Installed automatically by the AUR package via a `systemd-logind` `uaccess` udev rule (`70-hyprlink-uinput.rules`) — no `usermod` or re-login required. If you install manually from source, click **Enable Input** in `hyprlink gui` (or run `hyprlink setup-uinput`).
 
 ## CLI reference
 

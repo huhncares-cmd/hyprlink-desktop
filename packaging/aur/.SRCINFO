@@ -3,6 +3,7 @@ pkgbase = hyprlink-desktop
 	pkgver = 1.0.0
 	pkgrel = 1
 	url = https://github.com/huhncares-cmd/hyprlink-desktop
+	install = hyprlink-desktop.install
 	arch = any
 	license = GPL-3.0-or-later
 	makedepends = git

@@ -12,12 +12,14 @@ QtObject {
 
     // Shared reactive application state
     property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "" })
-    property var phone: ({ connected: false, name: "Smartphone", ip: "", battery: -1, charging: false, connection_type: "Checking…" })
+    property var phone: ({ connected: false, name: "Smartphone", ip: "", battery: -1, charging: false, connection_type: "Checking…", adb_connected: false, adb_installed: true, scrcpy_installed: true, uinput_ready: true })
     property var notifications: []
     property var pendingPairs: []
     property var devices: []
     property var clipboard: []
-    property var settings: ({ tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false, hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "" })
+    property var settings: ({ tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false, hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "", uinput_ready: true })
+    property var adbPairingServices: []
+    property bool adbDiscovering: false
 
     // Shared reactive AI state
     property bool aiEnabled: false
@@ -161,10 +163,22 @@ QtObject {
         const payload = Object.assign({ action: actionName }, extra || {});
         request("POST", "/api/action", payload, function(code, data) {
             if (data && data.message) showToast(data.message, !data.ok);
-            refreshState(false);
+            const needFull = (actionName === "adb_pair" || actionName === "scrcpy" || actionName === "scrcpy_app");
+            refreshState(needFull);
             if (actionName === "set_ai_enabled") refreshAi(false);
             if (actionName === "set_theme_sync") refreshTheme();
             if (cb) cb(data);
+        });
+    }
+
+    function discoverAdbPairing(cb) {
+        adbDiscovering = true;
+        request("GET", "/api/adb/discover", null, function(code, data) {
+            adbDiscovering = false;
+            if (code === 200 && data && Array.isArray(data.services)) {
+                adbPairingServices = data.services;
+            }
+            if (cb) cb(adbPairingServices);
         });
     }
 

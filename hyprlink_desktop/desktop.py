@@ -789,6 +789,93 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
+def uinput_status() -> dict:
+    p = Path("/dev/uinput")
+    exists = p.exists()
+    writable = exists and os.access(p, os.W_OK)
+    return {"ready": bool(writable), "exists": bool(exists), "writable": bool(writable)}
+
+
+def setup_uinput_permission() -> dict:
+    """Installs a systemd uaccess rule for /dev/uinput via pkexec (instant, no logout needed)."""
+    if uinput_status()["ready"]:
+        return {"ok": True, "uinput_ready": True, "message": "Virtual input (/dev/uinput) is already enabled"}
+    if not shutil.which("pkexec"):
+        return {
+            "ok": False,
+            "uinput_ready": False,
+            "message": "pkexec not found — install polkit or run udev setup manually",
+        }
+    rule = 'KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"\n'
+    script = (
+        f"printf '%s' '{rule}' > /etc/udev/rules.d/70-hyprlink-uinput.rules && "
+        "printf 'uinput\\n' > /etc/modules-load.d/hyprlink-uinput.conf && "
+        "modprobe uinput 2>/dev/null || true; "
+        "udevadm control --reload-rules && "
+        "udevadm trigger --sysname-match=uinput"
+    )
+    try:
+        proc = subprocess.run(["pkexec", "sh", "-c", script], capture_output=True, text=True, timeout=120, env=qc.wayland_env())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": f"Permission setup failed: {exc}"}
+    time.sleep(0.25)
+    ready = uinput_status()["ready"]
+    if proc.returncode == 0 and ready:
+        return {"ok": True, "uinput_ready": True, "message": "Virtual mouse & keyboard enabled!"}
+    if proc.returncode in (126, 127):
+        return {"ok": False, "uinput_ready": ready, "message": "Authentication cancelled"}
+    err = (proc.stderr or "").strip() or "Could not enable /dev/uinput"
+    return {"ok": False, "uinput_ready": ready, "message": err[:180]}
+
+
+def adb_pairing_services() -> list[dict]:
+    """Discovers Android Wireless Debugging pairing endpoints via `adb mdns services`."""
+    if not shutil.which("adb"):
+        return []
+    qc.run(["adb", "start-server"], timeout=3.0)
+    mdns = qc.run(["adb", "mdns", "services"], timeout=2.5)
+    if not mdns or mdns.returncode != 0:
+        return []
+    found: list[dict] = []
+    seen: set[str] = set()
+    for line in mdns.stdout.splitlines():
+        if "_adb-tls-pairing._tcp" not in line:
+            continue
+        m = re.search(r"(\d+\.\d+\.\d+\.\d+:\d+)", line)
+        if not m:
+            continue
+        addr = m.group(1)
+        if addr in seen:
+            continue
+        seen.add(addr)
+        name = line.split()[0] if line.split() else "Android"
+        found.append({"address": addr, "name": name})
+    return found
+
+
+def pair_wireless_adb(host_port: str, code: str) -> dict:
+    """Pairs an Android phone over Wireless ADB (`adb pair <ip:port> <code>`) and connects immediately."""
+    if not shutil.which("adb"):
+        return {"ok": False, "error": "adb is not installed (install android-tools)", "action_message": "adb is not installed"}
+    addr = (host_port or "").strip()
+    pin = re.sub(r"\s+", "", str(code or ""))
+    if not re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", addr):
+        return {"ok": False, "error": "Enter IP:Port (e.g. 192.168.1.42:37123)", "action_message": "Invalid IP:Port"}
+    if not re.match(r"^\d{6}$", pin):
+        return {"ok": False, "error": "Enter the 6-digit pairing code shown on your phone", "action_message": "Invalid 6-digit code"}
+    qc.run(["adb", "start-server"], timeout=3.0)
+    res = qc.run(["adb", "pair", addr, pin], timeout=12.0)
+    out = ((res.stdout or "") + " " + (res.stderr or "")).strip() if res else ""
+    if not res or res.returncode != 0 or "successfully paired" not in out.lower():
+        msg = out[:160] or "ADB pairing failed — check code and IP:Port"
+        return {"ok": False, "error": msg, "action_message": msg}
+    ip_only = addr.split(":", 1)[0]
+    serial = _connect_wireless_adb_sync(ip_only)
+    if serial:
+        return {**phone_status("Wireless ADB paired & connected!"), "ok": True, "adb_paired": True}
+    return {**phone_status("Wireless ADB paired! Make sure Wireless Debugging stays on."), "ok": True, "adb_paired": True}
+
+
 def phone_status(message: str = "") -> dict:
     st = _phone_state()
     app_recent = time.time() - st.get("last_seen", 0) < 45
@@ -809,6 +896,11 @@ def phone_status(message: str = "") -> dict:
         "action_message": message,
         "ai_available": config.ai_available(),
         "ai_enabled": config.ai_enabled(),
+        "adb_installed": bool(shutil.which("adb")),
+        "scrcpy_installed": bool(shutil.which("scrcpy")),
+        "adb_connected": bool(adb),
+        "adb_serial": adb.get("serial", ""),
+        "uinput_ready": uinput_status()["ready"],
     }
 
 
@@ -903,8 +995,13 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
 
     serial = _ensure_adb_serial()
     if not serial:
-        qc.notify("Phone not connected via ADB", "Enable Wireless Debugging on your phone.")
-        return {"ok": False, "error": "No ADB device connected (enable Wireless Debugging)"}
+        qc.notify("ADB not connected", "Enable Wireless Debugging or pair Wireless ADB in HyprLink.")
+        return {
+            "ok": False,
+            "adb_missing": True,
+            "error": "ADB not connected — pair Wireless ADB or authorize once via USB",
+            "action_message": "ADB not connected — pair Wireless ADB or authorize via USB",
+        }
 
     pkg = (package or "").strip()
     label = (app_name or pkg or "Phone").strip()

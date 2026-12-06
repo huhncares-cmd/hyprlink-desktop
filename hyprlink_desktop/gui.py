@@ -55,6 +55,10 @@ def _fast_phone_snapshot() -> dict:
         "charging": bool(st.get("charging", False)),
         "connection_type": "HyprLink" if app_recent else "Checking…",
         "last_seen": st.get("last_seen", 0),
+        "adb_connected": False,
+        "adb_installed": bool(shutil.which("adb")),
+        "scrcpy_installed": bool(shutil.which("scrcpy")),
+        "uinput_ready": desk.uinput_status()["ready"],
     }
 
 
@@ -96,6 +100,7 @@ def _collect_state(full: bool = False) -> dict:
             "data_dir": str(config.data_dir()),
             "config_path": str(config.config_file_path()),
             "custom_ai_hook": bool(cfg.get("ai_agent") or cfg.get("ai_agent_cmd")),
+            "uinput_ready": desk.uinput_status()["ready"],
         },
     }
 
@@ -171,12 +176,26 @@ def _handle_action(body: dict) -> dict:
         return {"ok": True, "message": res.get("action_message") or "File queued"}
     if act == "scrcpy":
         res = desk.launch_scrcpy()
-        return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or res.get("error") or "Opening phone screen"}
+        return {
+            "ok": bool(res.get("ok", True)),
+            "adb_missing": bool(res.get("adb_missing")),
+            "message": res.get("action_message") or res.get("error") or "Opening phone screen",
+        }
     if act == "scrcpy_app":
         pkg = str(body.get("package") or "").strip()
         app_name = str(body.get("app_name") or "").strip()
         res = desk.launch_scrcpy(package=pkg, app_name=app_name)
-        return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or res.get("error") or f"Opening {app_name or pkg or 'phone'}"}
+        return {
+            "ok": bool(res.get("ok", True)),
+            "adb_missing": bool(res.get("adb_missing")),
+            "message": res.get("action_message") or res.get("error") or f"Opening {app_name or pkg or 'phone'}",
+        }
+    if act == "setup_uinput":
+        res = desk.setup_uinput_permission()
+        return {"ok": bool(res.get("ok")), "uinput_ready": bool(res.get("uinput_ready")), "message": res.get("message") or ""}
+    if act == "adb_pair":
+        res = desk.pair_wireless_adb(str(body.get("host_port") or ""), str(body.get("code") or ""))
+        return {"ok": bool(res.get("ok")), "adb_paired": bool(res.get("adb_paired")), "message": res.get("action_message") or res.get("error") or ""}
     if act == "ring_phone":
         res = desk.phone_ping()
         return {"ok": True, "message": res.get("action_message") or "Ringing phone…"}
@@ -296,6 +315,8 @@ def _start_local_bridge(token: str, bs: _BridgeState) -> tuple[socketserver.Thre
                 elif path == "/api/state":
                     full = (qs.get("full", ["0"])[0] == "1")
                     self._send_json(200, _collect_state(full=full))
+                elif path == "/api/adb/discover":
+                    self._send_json(200, {"ok": True, "services": desk.adb_pairing_services()})
                 elif path == "/api/ai/state":
                     fetch = (qs.get("fetch_models", ["0"])[0] == "1")
                     self._send_json(200, _ai_state_snapshot(bs, fetch_models=fetch))

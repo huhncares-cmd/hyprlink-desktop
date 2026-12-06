@@ -6,6 +6,7 @@ pkgdesc="Authenticated HTTPS/TLS desktop bridge, CLI, and Qt6/QML app for Hyprla
 arch=('any')
 url="https://github.com/huhncares-cmd/hyprlink-desktop"
 license=('GPL-3.0-or-later')
+install=hyprlink-desktop.install
 depends=(
   'python'
   'python-cryptography'
@@ -43,6 +44,8 @@ package() {
   python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 packaging/systemd/hyprlink.service "$pkgdir/usr/lib/systemd/user/hyprlink.service"
   install -Dm644 packaging/desktop/hyprlink.desktop "$pkgdir/usr/share/applications/hyprlink.desktop"
+  install -Dm644 packaging/udev/70-hyprlink-uinput.rules "$pkgdir/usr/lib/udev/rules.d/70-hyprlink-uinput.rules"
+  install -Dm644 packaging/udev/hyprlink-uinput.conf "$pkgdir/usr/lib/modules-load.d/hyprlink-uinput.conf"
   install -Dm644 assets/hyprlink_icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hyprlink.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

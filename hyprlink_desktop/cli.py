@@ -81,6 +81,13 @@ def _translate_subcommand(argv: list[str]) -> list[str]:
         if sub == "scrcpy":
             return ["--phone-scrcpy", *(rest[1:2])]
         return ["--phone-status"]
+    if cmd == "setup-uinput":
+        return ["--setup-uinput"]
+    if cmd == "adb":
+        sub = rest[0] if rest else "discover"
+        if sub == "pair" and len(rest) >= 3:
+            return ["--adb-pair", rest[1], rest[2]]
+        return ["--adb-pair-services"]
     if cmd == "clipboard":
         sub = rest[0] if rest else "list"
         if sub == "list":
@@ -133,6 +140,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--phone-share-file", nargs="?", const="")
     p.add_argument("--phone-ping", action="store_true")
     p.add_argument("--phone-scrcpy", nargs="?", const="")
+    p.add_argument("--setup-uinput", action="store_true", help="grant /dev/uinput uaccess permission via pkexec")
+    p.add_argument("--adb-pair-services", action="store_true", help="discover Android Wireless ADB pairing endpoints")
+    p.add_argument("--adb-pair", nargs=2, metavar=("HOST_PORT", "CODE"), help="pair Wireless ADB with IP:Port and 6-digit code")
     p.add_argument("--phone-reply", nargs=2, metavar=("KEY", "TEXT"), help="send an inline reply to a phone notification")
     p.add_argument("--vault-devices", action="store_true", help="list paired phones")
     p.add_argument("--vault-revoke", metavar="DEVICE_ID", help="unpair one phone")
@@ -195,8 +205,36 @@ def main(argv: list[str] | None = None) -> None:
         _out({**desk.phone_ping(), "bridge": srv.bridge_info(), "pair_requests": sec.pending_pair_requests(), "devices": sec.list_devices()})
     elif a.phone_scrcpy is not None:
         res = desk.launch_scrcpy(a.phone_scrcpy)
-        _out({**desk.phone_status(res.get("action_message") or res.get("error") or ""), "bridge": srv.bridge_info(),
-              "pair_requests": sec.pending_pair_requests(), "devices": sec.list_devices()})
+        _out({
+            **desk.phone_status(res.get("action_message") or res.get("error") or ""),
+            "scrcpy_ok": bool(res.get("ok")),
+            "adb_missing": bool(res.get("adb_missing")),
+            "bridge": srv.bridge_info(),
+            "pair_requests": sec.pending_pair_requests(),
+            "devices": sec.list_devices(),
+        })
+    elif a.setup_uinput:
+        res = desk.setup_uinput_permission()
+        _out({
+            **desk.phone_status(res.get("message") or ""),
+            "ok": bool(res.get("ok")),
+            "uinput_ready": bool(res.get("uinput_ready")),
+            "bridge": srv.bridge_info(),
+            "pair_requests": sec.pending_pair_requests(),
+            "devices": sec.list_devices(),
+        })
+    elif a.adb_pair_services:
+        _out({"ok": True, "services": desk.adb_pairing_services()})
+    elif a.adb_pair:
+        res = desk.pair_wireless_adb(a.adb_pair[0], a.adb_pair[1])
+        _out({
+            **desk.phone_status(res.get("action_message") or res.get("error") or ""),
+            "ok": bool(res.get("ok")),
+            "adb_paired": bool(res.get("adb_paired")),
+            "bridge": srv.bridge_info(),
+            "pair_requests": sec.pending_pair_requests(),
+            "devices": sec.list_devices(),
+        })
     elif a.phone_reply:
         key, text = a.phone_reply[0].strip(), a.phone_reply[1].strip()
         res = srv.local_api_post("/api/v1/phone/reply", {"key": key, "text": text})

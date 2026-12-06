@@ -11,6 +11,17 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     clip: true
 
+    property bool showAdbPair: false
+
+    function openAdbPairPanel() {
+        root.showAdbPair = true;
+        Api.discoverAdbPairing(function(list) {
+            if (list && list.length > 0 && !adbAddrInput.text.trim()) {
+                adbAddrInput.text = list[0].address;
+            }
+        });
+    }
+
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
     ColumnLayout {
@@ -57,6 +68,55 @@ Flickable {
                 icon: "󰑐"
                 tooltip: "Refresh"
                 onClicked: Api.refreshState(true)
+            }
+        }
+
+        // ---- Missing /dev/uinput Permission Banner ------------------------
+        StudioCard {
+            visible: Api.settings.uinput_ready === false
+            Layout.fillWidth: true
+            implicitHeight: uiRow.implicitHeight + 22
+            color: Theme.alpha(Theme.warning, 0.12)
+            border.color: Theme.alpha(Theme.warning, 0.5)
+
+            RowLayout {
+                id: uiRow
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
+                spacing: 12
+
+                Text {
+                    text: "󰌌"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 18
+                    color: Theme.warning
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Virtual Mouse & Keyboard Disabled"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        color: Theme.textPrimary
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "/dev/uinput is not writable — grant instant uaccess permission (no logout required)."
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                    }
+                }
+                StudioButton {
+                    text: "Enable Input"
+                    icon: "󰌋"
+                    primary: true
+                    compact: true
+                    onClicked: Api.runAction("setup_uinput")
+                }
             }
         }
 
@@ -193,6 +253,18 @@ Flickable {
                         }
                     }
 
+                    // ADB status / Pair ADB pill
+                    StudioChip {
+                        visible: Api.phone.adb_installed !== false
+                        icon: Api.phone.adb_connected ? "󰄬" : "󰌷"
+                        text: Api.phone.adb_connected ? "ADB Ready" : "Pair ADB"
+                        active: Api.phone.adb_connected || root.showAdbPair
+                        onClicked: {
+                            if (root.showAdbPair) root.showAdbPair = false;
+                            else root.openAdbPairPanel();
+                        }
+                    }
+
                     // Battery Pill
                     Rectangle {
                         visible: Api.phone.battery >= 0
@@ -275,8 +347,119 @@ Flickable {
 
                     QuickTile { icon: "󰁦"; label: "Send File"; onClicked: Api.openFilePickerRequested() }
                     QuickTile { icon: "󰅍"; label: "Send Clipboard"; onClicked: Api.runAction("send_clipboard") }
-                    QuickTile { icon: "󰍹"; label: "Mirror Screen"; onClicked: Api.runAction("scrcpy") }
+                    QuickTile {
+                        icon: "󰍹"
+                        label: Api.phone.adb_connected ? "Mirror Screen" : "Mirror (ADB)"
+                        onClicked: Api.runAction("scrcpy", {}, function(res) {
+                            if (res && res.adb_missing) root.openAdbPairPanel();
+                        })
+                    }
                     QuickTile { icon: "󰂞"; label: "Ring Phone"; onClicked: Api.runAction("ring_phone") }
+                }
+
+                // Inline Wireless ADB Pairing drawer
+                Rectangle {
+                    visible: root.showAdbPair
+                    Layout.fillWidth: true
+                    implicitHeight: adbCol.implicitHeight + 22
+                    radius: Theme.radiusSm
+                    color: Theme.bgElevated
+                    border.width: 1
+                    border.color: Theme.alpha(Theme.accent, 0.45)
+
+                    ColumnLayout {
+                        id: adbCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                        spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "󰌷"
+                                font.family: Theme.fontMono; font.pixelSize: 14; color: Theme.accent
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: Api.phone.adb_connected ? "Wireless ADB Connected" : "Pair Wireless ADB (for Mirror Screen)"
+                                font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold; color: Theme.textPrimary
+                            }
+                            StudioButton {
+                                text: Api.adbDiscovering ? "Scanning…" : "Scan"
+                                icon: "󰑐"
+                                compact: true
+                                enabled: !Api.adbDiscovering
+                                onClicked: root.openAdbPairPanel()
+                            }
+                            StudioIconBtn {
+                                icon: "󰅖"
+                                size: 24; iconSize: 12
+                                onClicked: root.showAdbPair = false
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: "On Android: Developer options → Wireless debugging → Pair device with pairing code (or plug in once via USB and tap Always allow)."
+                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            visible: Api.adbPairingServices && Api.adbPairingServices.length > 0
+                            Repeater {
+                                model: Api.adbPairingServices
+                                delegate: StudioChip {
+                                    required property var modelData
+                                    icon: "󰄜"
+                                    text: modelData.address
+                                    active: adbAddrInput.text.trim() === modelData.address
+                                    onClicked: adbAddrInput.text = modelData.address
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            StudioInput {
+                                id: adbAddrInput
+                                Layout.fillWidth: true
+                                mono: true
+                                placeholder: "IP:Port (e.g. 192.168.1.42:37123)"
+                            }
+                            StudioInput {
+                                id: adbCodeInput
+                                Layout.preferredWidth: 130
+                                mono: true
+                                placeholder: "6-digit code"
+                                onAccepted: {
+                                    if (adbAddrInput.text.trim() && adbCodeInput.text.trim()) {
+                                        Api.runAction("adb_pair", { host_port: adbAddrInput.text.trim(), code: adbCodeInput.text.trim() }, function(r) {
+                                            if (r && r.ok) {
+                                                adbCodeInput.text = "";
+                                                root.showAdbPair = false;
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                            StudioButton {
+                                text: "Pair"
+                                icon: "󰄬"
+                                primary: true
+                                compact: true
+                                enabled: adbAddrInput.text.trim().length > 0 && adbCodeInput.text.trim().length >= 6
+                                onClicked: Api.runAction("adb_pair", { host_port: adbAddrInput.text.trim(), code: adbCodeInput.text.trim() }, function(r) {
+                                    if (r && r.ok) {
+                                        adbCodeInput.text = "";
+                                        root.showAdbPair = false;
+                                    }
+                                })
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -408,7 +591,9 @@ Flickable {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: Api.runAction("scrcpy_app", { package: nCard.modelData.package || "", app_name: nCard.modelData.app_name || "" })
+                                onClicked: Api.runAction("scrcpy_app", { package: nCard.modelData.package || "", app_name: nCard.modelData.app_name || "" }, function(res) {
+                                    if (res && res.adb_missing) root.openAdbPairPanel();
+                                })
                             }
                         }
                     }
