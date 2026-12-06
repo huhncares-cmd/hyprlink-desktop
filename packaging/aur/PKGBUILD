@@ -1,15 +1,26 @@
 # Maintainer: huhncares <https://github.com/huhncares-cmd>
-pkgname=hyprlink-desktop-git
-pkgver=1.0.0.r0.g0000000
+pkgname=hyprlink-desktop
+pkgver=1.0.0
 pkgrel=1
-pkgdesc="Authenticated HTTPS/TLS desktop bridge for Hyprland and the HyprLink Android app"
+pkgdesc="Authenticated HTTPS/TLS desktop bridge, CLI, and GTK4 app for Hyprland and HyprLink Android"
 arch=('any')
 url="https://github.com/huhncares-cmd/hyprlink-desktop"
 license=('MIT')
 depends=(
   'python'
   'python-cryptography'
+  'python-gobject'
+  'gtk4'
+  'libadwaita'
   'openssl'
+  'grim'
+  'playerctl'
+  'wireplumber'
+  'libnotify'
+  'scrcpy'
+  'android-tools'
+  'wofi'
+  'wl-clipboard'
 )
 makedepends=(
   'git'
@@ -18,27 +29,8 @@ makedepends=(
   'python-setuptools'
   'python-wheel'
 )
-optdepends=(
-  'hyprland: window, workspace, monitor and cursor control'
-  'grim: live screen stream and screenshots'
-  'pipewire: desktop audio streaming via parecord/pw-record'
-  'wireplumber: PipeWire volume control (wpctl)'
-  'playerctl: MPRIS media status and controls'
-  'wl-clipboard: fallback clipboard reader/writer'
-  'libnotify: interactive desktop notifications and pairing prompts'
-  'scrcpy: mirror phone screen and launch Android apps on desktop'
-  'android-tools: Wireless ADB auto-connect and app launching'
-  'wofi: quick reply input prompt for phone notifications'
-)
-provides=('hyprlink-desktop')
-conflicts=('hyprlink-desktop')
 source=("${pkgname}::git+https://github.com/huhncares-cmd/hyprlink-desktop.git")
 sha256sums=('SKIP')
-
-pkgver() {
-  cd "$srcdir/$pkgname"
-  printf "1.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
-}
 
 build() {
   cd "$srcdir/$pkgname"
@@ -49,5 +41,7 @@ package() {
   cd "$srcdir/$pkgname"
   python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm644 packaging/systemd/hyprlink.service "$pkgdir/usr/lib/systemd/user/hyprlink.service"
+  install -Dm644 packaging/desktop/hyprlink.desktop "$pkgdir/usr/share/applications/hyprlink.desktop"
+  install -Dm644 assets/hyprlink_icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hyprlink.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

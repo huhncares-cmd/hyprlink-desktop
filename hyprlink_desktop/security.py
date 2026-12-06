@@ -266,7 +266,7 @@ def _load_public_key(public_key_b64: str):
     der = base64.b64decode(public_key_b64, validate=True)
     key = load_der_public_key(der)
     if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != "secp256r1":
-        raise ValueError("Nur EC-P-256-Schlüssel werden akzeptiert.")
+        raise ValueError("Only EC P-256 public keys are supported.")
     return key
 
 
@@ -327,7 +327,7 @@ def decide_pair_request(request_id: str, approve: bool) -> dict:
         requests = _pair_requests()
         req = requests.get(request_id or "")
         if not req or req.get("status") != "pending":
-            return {"ok": False, "error": "Anfrage abgelaufen oder unbekannt."}
+            return {"ok": False, "error": "Pairing request expired or unknown."}
         if approve:
             device_id = secrets.token_hex(8)
             devices = _devices()

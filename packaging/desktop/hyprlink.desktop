@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=HyprLink
+GenericName=Hyprland Phone Bridge
+Comment=Connect your Android phone to your Hyprland desktop over TLS
+Exec=hyprlink gui
+Icon=hyprlink
+Terminal=false
+Categories=Utility;Network;System;
+Keywords=hyprland;android;phone;remote;clipboard;scrcpy;
+StartupWMClass=dev.matjeschk.hyprlink.desktop

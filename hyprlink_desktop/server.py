@@ -51,7 +51,7 @@ MEDIA_ACTION_ALIASES = {
 def run_agent(args: list[str], timeout: int = 180) -> dict:
     cmd = config.ai_agent_cmd()
     if not cmd or not config.ai_enabled():
-        return {"ok": False, "ai_disabled": True, "error": "AI-Assistent ist deaktiviert."}
+        return {"ok": False, "ai_disabled": True, "error": "AI assistant is disabled."}
     try:
         out = subprocess.run([*cmd, *args], capture_output=True, text=True, timeout=timeout, env=qc.wayland_env()).stdout
     except (OSError, subprocess.SubprocessError) as exc:
@@ -73,7 +73,7 @@ def public_ai_state(state: dict) -> dict:
 
 
 def _ai_disabled_response():
-    return 503, {"ok": False, "ai_disabled": True, "error": "AI-Assistent ist am Desktop deaktiviert."}
+    return 503, {"ok": False, "ai_disabled": True, "error": "AI assistant is disabled on the desktop."}
 
 
 # ---------------------------------------------------------------------------
@@ -189,14 +189,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ip = self.client_address[0]
         if needs_auth:
             if LIMITER.blocked(ip):
-                self.send_json(429, {"ok": False, "error": "Zu viele Fehlversuche – bitte später erneut versuchen."})
+                self.send_json(429, {"ok": False, "error": "Too many failed attempts — please try again later."})
                 return
             if not self._authorized(query):
                 LIMITER.fail(ip)
-                self.send_json(401, {"ok": False, "error": "Nicht angemeldet."})
+                self.send_json(401, {"ok": False, "error": "Not signed in."})
                 return
         if needs_vault and not self.vault_open(body):
-            self.send_json(403, {"ok": False, "requires_2fa": True, "shell_locked": True, "error": "Vault ist gesperrt."})
+            self.send_json(403, {"ok": False, "requires_2fa": True, "shell_locked": True, "error": "Vault is locked."})
             return
         try:
             result = fn(Request(self, query, body))
@@ -254,11 +254,11 @@ def health(r: Request):
 @route("POST", "/api/v1/auth/login", auth=False)
 def login(r: Request):
     if LIMITER.blocked(r.ip):
-        return 429, {"ok": False, "error": "Zu viele Fehlversuche – bitte später erneut versuchen."}
+        return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
     cfg = sec.load_config()
     if not sec.verify_password(str(r.b("username") or sec.CURRENT_USER).strip(), str(r.b("password") or ""), cfg):
         LIMITER.fail(r.ip)
-        return 401, {"ok": False, "error": "Benutzername oder Passwort falsch."}
+        return 401, {"ok": False, "error": "Invalid username or password."}
     token = sec.create_session_token(cfg, int(r.b("ttl_seconds") or sec.SESSION_TTL))
     return {
         "ok": True,
@@ -277,7 +277,7 @@ def login(r: Request):
 @route("POST", "/api/v1/auth/logout")
 def logout(r: Request):
     sec.rotate_secret()
-    return {"ok": True, "message": "Alle Sitzungen wurden abgemeldet."}
+    return {"ok": True, "message": "All sessions signed out."}
 
 
 @route("GET", "/api/v1/auth/me")
@@ -339,7 +339,7 @@ def chat(r: Request):
 
     if r.b("async", False):
         if _CHAT_BUSY:
-            return 409, {"ok": False, "error": "Der Assistent bearbeitet gerade eine andere Anfrage."}
+            return 409, {"ok": False, "error": "Assistant is busy with another request."}
         threading.Thread(target=work, daemon=True).start()
         return 202, {"ok": True, "accepted": True}
     res = public_ai_state(work())
@@ -598,11 +598,11 @@ def window_action(r: Request):
     action = str(r.b("action") or "")
     if action == "kill_process":
         if not r.h.vault_open(r.body):
-            return 403, {"ok": False, "requires_2fa": True, "error": "Vault ist gesperrt."}
+            return 403, {"ok": False, "requires_2fa": True, "error": "Vault is locked."}
         pid = int(r.b("pid") or 0)
         proc = Path(f"/proc/{pid}")
         if pid <= 1 or not proc.exists() or proc.stat().st_uid != os.getuid():
-            return 400, {"ok": False, "error": "Ungültige PID"}
+            return 400, {"ok": False, "error": "Invalid PID"}
         os.kill(pid, signal.SIGKILL if r.b("force") else signal.SIGTERM)
         sec.audit(r.ip, "KILL_PROCESS", str(pid))
         time.sleep(0.15)
@@ -757,7 +757,7 @@ def audio_stream(r: Request):
 def calendar(r: Request):
     cmd = config.calendar_agent_cmd()
     if not cmd:
-        return 503, {"ok": False, "error": "Kalender-Integration nicht konfiguriert."}
+        return 503, {"ok": False, "error": "Calendar integration is not configured."}
     out = subprocess.run([*cmd, "--status"], capture_output=True, text=True, timeout=25, env=qc.wayland_env()).stdout
     return json.loads(out or "{}")
 
@@ -766,7 +766,7 @@ def calendar(r: Request):
 def calendar_event(r: Request):
     cmd = config.calendar_agent_cmd()
     if not cmd:
-        return 503, {"ok": False, "error": "Kalender-Integration nicht konfiguriert."}
+        return 503, {"ok": False, "error": "Calendar integration is not configured."}
     payload = json.dumps({k: str(r.body.get(k) or "")[:200] for k in ("title", "date", "start", "end", "location")})
     out = subprocess.run([*cmd, "--add-event", payload], capture_output=True, text=True, timeout=20, env=qc.wayland_env()).stdout
     return json.loads(out or "{}")
@@ -807,7 +807,7 @@ def clipboard(r: Request):
 def clipboard_media(r: Request):
     found = desk.clipboard_media_file(r.q("id"))
     if not found:
-        return 404, {"ok": False, "error": "Clipboard-Medium nicht mehr verfügbar"}
+        return 404, {"ok": False, "error": "Clipboard media no longer available"}
     path, mime, name = found
     safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in name) or "clipboard.bin"
     r.h.send_bytes(200, path.read_bytes(), mime, {"Content-Disposition": f'inline; filename="{safe}"'})
@@ -822,12 +822,12 @@ def clipboard_set(r: Request):
         try:
             raw = base64.b64decode(str(r.b("data_base64")))
         except ValueError:
-            return 400, {"ok": False, "error": "Ungültige Bild-/Dateidaten"}
+            return 400, {"ok": False, "error": "Invalid media payload"}
         res = desk.write_clipboard_media(raw, str(r.b("mime") or "application/octet-stream"), str(r.b("filename") or ""), source="phone")
         if not res.get("ok"):
             return 400, res
         if r.b("notify", False):
-            qc.notify("Zwischenablage vom Handy", str(res["item"].get("filename") or "Bild/Datei"))
+            qc.notify("Clipboard from phone", str(res["item"].get("filename") or "Image/File"))
         return {
             "ok": True,
             "item": {k: v for k, v in res["item"].items() if k != "path"},
@@ -835,10 +835,10 @@ def clipboard_set(r: Request):
         }
     text = str(r.b("text") or "")
     if not text:
-        return 400, {"ok": False, "error": "Zwischenablage ist leer"}
+        return 400, {"ok": False, "error": "Clipboard is empty"}
     desk.write_clipboard(text, source="phone")
     if r.b("notify", False) and text.strip():
-        qc.notify("Zwischenablage vom Handy", text[:180])
+        qc.notify("Clipboard from phone", text[:180])
     return {"ok": True, "text": text, "history": [{k: v for k, v in h.items() if k != "path"} for h in desk.clipboard_history()]}
 
 
@@ -849,7 +849,7 @@ def share(r: Request):
     if r.b("data_base64"):
         dest = desk.save_incoming_file(str(r.b("filename") or ""), base64.b64decode(str(r.b("data_base64"))))
         result.update(saved_file=str(dest), filename=dest.name)
-        qc.notify("Datei vom Handy", f"{dest.name} → ~/Downloads/HyprLink")
+        qc.notify("File from phone", f"{dest.name} → ~/Downloads/HyprLink")
         if open_after:
             desk.xdg_open(str(dest))
     text = str(r.b("text") or "").strip()
@@ -860,7 +860,7 @@ def share(r: Request):
             desk.xdg_open(url)
             result["opened"] = url
         subject = str(r.b("subject") or "")
-        qc.notify("Vom Handy geteilt" + (f": {subject}" if subject else ""), text[:220])
+        qc.notify("Shared from phone" + (f": {subject}" if subject else ""), text[:220])
     return result
 
 
@@ -868,7 +868,7 @@ def share(r: Request):
 def push_file(r: Request):
     path = desk.pushed_file(r.q("id"))
     if not path:
-        return 404, {"ok": False, "error": "Datei nicht (mehr) verfügbar"}
+        return 404, {"ok": False, "error": "File is no longer available"}
     r.h.send_file(path)
 
 
@@ -923,7 +923,7 @@ def pair_request(r: Request):
     try:
         req = sec.create_pair_request(str(r.b("name") or ""), str(r.b("public_key") or ""), r.ip)
     except (ValueError, TypeError) as exc:
-        return 400, {"ok": False, "error": f"Ungültiger Geräteschlüssel: {exc}"}
+        return 400, {"ok": False, "error": f"Invalid device key: {exc}"}
     sec.audit(r.ip, "PAIR_REQUESTED", str(r.b("name") or ""))
     desk.announce_pair_request(str(r.b("name") or "Smartphone"), req["code"], req["request_id"])
     return {"ok": True, **req}
@@ -938,7 +938,7 @@ def pair_status(r: Request):
 def vault_challenge(r: Request):
     challenge = sec.new_challenge(str(r.b("device_id") or ""))
     if not challenge:
-        return 401, {"ok": False, "device_unknown": True, "error": "Dieses Handy ist nicht (mehr) gekoppelt."}
+        return 401, {"ok": False, "device_unknown": True, "error": "This phone is not paired."}
     return {"ok": True, **challenge}
 
 
@@ -951,7 +951,7 @@ def vault_unlock(r: Request):
         return 401, {
             "ok": False,
             "device_unknown": ok is None,
-            "error": "Dieses Handy ist nicht (mehr) gekoppelt." if ok is None else "Signatur ungültig oder abgelaufen.",
+            "error": "This phone is not paired." if ok is None else "Signature invalid or expired.",
         }
     sec.audit(r.ip, "VAULT_UNLOCKED", f"device={device_id}")
     return {"ok": True, "shell_token": sec.create_shell_token(sec.load_config()), "expires_in": sec.SHELL_TOKEN_TTL}
@@ -1064,7 +1064,7 @@ def files(r: Request):
 def file_download(r: Request):
     path = desk.safe_user_path(r.q("path"))
     if not path or not path.is_file():
-        return 404, {"ok": False, "error": "Datei nicht gefunden oder gesperrt"}
+        return 404, {"ok": False, "error": "File not found or blocked"}
     r.h.send_file(path)
 
 
@@ -1072,7 +1072,7 @@ def file_download(r: Request):
 def file_upload(r: Request):
     data = base64.b64decode(str(r.b("data_base64"))) if r.b("data_base64") else str(r.b("text") or "").encode()
     dest = desk.save_incoming_file(str(r.b("filename") or ""), data)
-    qc.notify("Datei vom Handy", f"{dest.name} ({len(data):,} B) → ~/Downloads/HyprLink")
+    qc.notify("File from phone", f"{dest.name} ({len(data):,} B) → ~/Downloads/HyprLink")
     if r.b("open_on_desktop") or r.b("open"):
         desk.xdg_open(str(dest))
     return {"ok": True, "filename": dest.name, "path": str(dest), "size": len(data)}
@@ -1084,7 +1084,7 @@ def file_open(r: Request):
     if not target.startswith(("https://", "http://")):
         path = desk.safe_user_path(target)
         if not path or not path.exists():
-            return 403, {"ok": False, "error": "Nur URLs oder vorhandene Dateien in ~ sind erlaubt"}
+            return 403, {"ok": False, "error": "Only URLs or existing files inside ~ are allowed"}
         target = str(path)
     desk.xdg_open(target)
     return {"ok": True, "opened": target}

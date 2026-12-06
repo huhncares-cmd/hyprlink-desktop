@@ -25,6 +25,8 @@ def _translate_subcommand(argv: list[str]) -> list[str]:
     rest = argv[1:]
     if cmd == "serve":
         return ["--serve", *rest]
+    if cmd == "gui":
+        return ["--gui", *rest]
     if cmd == "start":
         return ["--daemon", *rest]
     if cmd == "stop":
@@ -102,6 +104,7 @@ def main(argv: list[str] | None = None) -> None:
         description="HyprLink Desktop daemon & CLI (HTTPS/TLS bridge for Hyprland + Android)",
     )
     p.add_argument("--version", action="version", version=f"hyprlink-desktop {VERSION}")
+    p.add_argument("--gui", action="store_true", help="open the GTK4/Libadwaita desktop app")
     p.add_argument("--serve", action="store_true", help="run the HTTPS server in the foreground")
     p.add_argument("--port", type=int, default=None, help="override listening port for --serve")
     p.add_argument("--host", default=None, help="override bind address for --serve")
@@ -135,6 +138,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--vault-revoke-all", action="store_true")
     a = p.parse_args(args_list)
 
+    if a.gui:
+        from .gui import run_gui
+
+        raise SystemExit(run_gui())
     if a.serve:
         srv.serve(port_override=a.port, host_override=a.host)
     elif a.daemon:
@@ -156,10 +163,10 @@ def main(argv: list[str] | None = None) -> None:
         _out({**desk.phone_status(), **res, "bridge": srv.bridge_info(), "pair_requests": sec.pending_pair_requests(), "devices": sec.list_devices()})
     elif a.kde_pair is not None:
         info = srv.start_daemon()
-        _out({**info, "kde_push": desk.kde_push(a.kde_pair, url=info["base_url"], ping="HyprLink bereit")})
+        _out({**info, "kde_push": desk.kde_push(a.kde_pair, url=info["base_url"], ping="HyprLink ready")})
     elif a.kde_ask:
         reply = (srv.run_agent(["--send", a.kde_ask], timeout=240).get("history") or [{}])[-1].get("text", "")
-        _out({"ok": True, "reply": reply, "kde_push": desk.kde_push(text=reply[:1800], ping="Antwort vom Assistenten")})
+        _out({"ok": True, "reply": reply, "kde_push": desk.kde_push(text=reply[:1800], ping="Reply from assistant")})
     elif a.clipboard_list:
         _out({"ok": True, "text": desk.read_clipboard(), "history": desk.clipboard_history()})
     elif a.clipboard_select:

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -28,24 +28,24 @@
 <body>
 <div id="login">
   <form onsubmit="doLogin(event)">
-    <h2 style="margin:0 0 6px;font-weight:600">Anmelden</h2>
-    <input id="user" value="__USER__" autocomplete="username" placeholder="Linux-Benutzer">
-    <input id="pass" type="password" autocomplete="current-password" placeholder="Linux-Passwort">
-    <button class="primary">Anmelden</button>
+    <h2 style="margin:0 0 6px;font-weight:600">Sign in</h2>
+    <input id="user" value="__USER__" autocomplete="username" placeholder="Linux username">
+    <input id="pass" type="password" autocomplete="current-password" placeholder="Linux password">
+    <button class="primary">Sign in</button>
     <div id="err"></div>
   </form>
 </div>
 <header>
   <h1>HyprLink</h1>
   <select id="model" onchange="api('/api/v1/config',{method:'POST',body:JSON.stringify({model:this.value})})"></select>
-  <button id="btn-new" onclick="newChat()" title="Neuer Chat">Neu</button>
-  <button onclick="logout()" title="Abmelden">Abmelden</button>
+  <button id="btn-new" onclick="newChat()" title="New chat">New</button>
+  <button onclick="logout()" title="Sign out">Sign out</button>
 </header>
 <div id="chat"></div>
 <div id="live"></div>
 <footer id="composer">
-  <input id="prompt" placeholder="Nachricht an den Desktop-Assistenten" onkeydown="if(event.key==='Enter')send()">
-  <button class="primary" onclick="send()">Senden</button>
+  <input id="prompt" placeholder="Message the desktop assistant" onkeydown="if(event.key==='Enter')send()">
+  <button class="primary" onclick="send()">Send</button>
 </footer>
 <script>
 const $ = id => document.getElementById(id);
@@ -60,7 +60,7 @@ async function doLogin(ev) {
   const r = await fetch("/api/v1/auth/login", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({username: $("user").value.trim(), password: $("pass").value})});
   const d = await r.json();
-  if (!d.ok) { $("err").textContent = d.error || "Anmeldung fehlgeschlagen"; return; }
+  if (!d.ok) { $("err").textContent = d.error || "Sign in failed"; return; }
   localStorage.setItem("hyprlink_token", d.token);
   $("pass").value = ""; $("login").style.display = "none";
   load();
@@ -87,7 +87,7 @@ async function load() {
     $("model").style.display = "none";
     $("btn-new").style.display = "none";
     $("composer").style.display = "none";
-    $("chat").innerHTML = "<div class='msg'>HyprLink Desktop läuft auf <b>" + (d.user?.hostname || "Desktop") + "</b>. Nutze die HyprLink Android-App für Trackpad, Live-Screen, Terminal, Dateien und Zwischenablage.</div>";
+    $("chat").innerHTML = "<div class='msg'>HyprLink Desktop is running on <b>" + (d.user?.hostname || "Desktop") + "</b>. Use the HyprLink Android app for trackpad, live screen, terminal, files, and clipboard sync.</div>";
     return;
   }
   render(d.history);

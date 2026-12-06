@@ -285,7 +285,7 @@ def record_clipboard(
         if not media_id:
             return clipboard_history()
         entry_id = media_id[:12]
-        label = filename or ("Bild" if kind == "image" else "Datei")
+        label = filename or ("Image" if kind == "image" else "File")
         entry = {
             "id": entry_id,
             "kind": kind,
@@ -510,7 +510,7 @@ def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source:
     """Sets an image or file into the Wayland clipboard via wlr-data-control so Ctrl+V works everywhere."""
     global _CLIP_LAST_SIG, _CLIP_SEQ, _CLIP_SOURCE, _CLIP_ITEM, _CLIP_WRITER_PROC
     if not data or len(data) > CLIP_MEDIA_MAX:
-        return {"ok": False, "error": "Datei leer oder zu groß (max. 20 MB)"}
+        return {"ok": False, "error": "File is empty or exceeds 20 MB limit"}
     mime = (mime or "application/octet-stream").split(";")[0].strip().lower()
     is_image = mime.startswith("image/")
     if is_image:

@@ -760,10 +760,10 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
             cmd = [
                 "notify-send", "-a", "HyprLink", "-i", "phone", "-u", "critical",
                 "--wait",
-                "--action=approve=Erlauben",
-                "--action=deny=Ablehnen",
-                f"{name} möchte gekoppelt werden",
-                f"Code {code} – nur erlauben, wenn derselbe Code in der App steht.",
+                "--action=approve=Approve",
+                "--action=deny=Deny",
+                f"{name} wants to pair",
+                f"Code {code} — approve only if the same code is shown in the app.",
             ]
             try:
                 proc = subprocess.run(cmd, env=qc.wayland_env(), capture_output=True, text=True, timeout=180)
@@ -774,7 +774,7 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_APPROVED", request_id)
-                    qc.notify("Gerät gekoppelt", f"{name} wurde erfolgreich gekoppelt.")
+                    qc.notify("Device paired", f"{name} is now paired.")
             elif chosen == "deny":
                 res = sec.decide_pair_request(request_id, approve=False)
                 if res.get("ok"):
@@ -782,8 +782,8 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
         else:
             qc.run([
                 "notify-send", "-a", "HyprLink", "-i", "phone", "-u", "critical",
-                f"{name} möchte gekoppelt werden",
-                f"Code {code} – mit `hyprlink pair approve` bestätigen.",
+                f"{name} wants to pair",
+                f"Code {code} — approve with `hyprlink pair approve`.",
             ], timeout=5)
 
     threading.Thread(target=work, daemon=True).start()
@@ -804,7 +804,7 @@ def phone_status(message: str = "") -> dict:
         "ip": st.get("ip") or adb.get("ip", ""),
         "battery": battery if battery is not None else -1,
         "charging": bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False))),
-        "connection_type": " · ".join(modes) or "Getrennt",
+        "connection_type": " · ".join(modes) or "Disconnected",
         "last_seen": st.get("last_seen", 0),
         "action_message": message,
         "ai_available": config.ai_available(),
@@ -815,23 +815,23 @@ def phone_status(message: str = "") -> dict:
 def phone_send_clipboard() -> dict:
     clip_text = read_clipboard()
     if not clip_text.strip():
-        return phone_status("Zwischenablage ist leer")
+        return phone_status("Clipboard is empty")
     _queue_push("pending_clipboard", clip_text)
     kde_push(text=clip_text)
-    return phone_status("Zwischenablage gesendet")
+    return phone_status("Clipboard sent")
 
 
 def phone_share_file(path: str = "") -> dict:
     chosen = path.strip()
     if not chosen:
-        for picker in (["zenity", "--file-selection", "--title=Datei ans Handy senden"], ["kdialog", "--getopenfilename", str(qc.HOME)]):
+        for picker in (["zenity", "--file-selection", "--title=Send file to phone"], ["kdialog", "--getopenfilename", str(qc.HOME)]):
             if shutil.which(picker[0]):
                 res = qc.run(picker, timeout=300)
                 chosen = res.stdout.strip() if res and res.returncode == 0 else ""
                 break
     src = Path(chosen).expanduser().resolve() if chosen else None
     if not src or not src.is_file():
-        return phone_status("Keine Datei ausgewählt")
+        return phone_status("No file selected")
     file_id = secrets.token_urlsafe(12)
     with _PHONE_LOCK:
         st = _phone_state()
@@ -843,17 +843,17 @@ def phone_share_file(path: str = "") -> dict:
     adb = _adb_device()
     if adb.get("serial"):
         qc.run(["adb", "-s", adb["serial"], "push", str(src), f"/sdcard/Download/HyprLink/{src.name}"], timeout=60)
-    return phone_status(f"„{src.name}“ wird gesendet")
+    return phone_status(f"Sending \"{src.name}\"")
 
 
 def phone_ping() -> dict:
     _queue_push("pending_ping", int(time.time()))
-    kde_push(ping="Find My Phone – Ping vom Desktop")
+    kde_push(ping="Find My Phone — ping from desktop")
     adb = _adb_device()
     if adb.get("serial"):
         qc.run(["adb", "-s", adb["serial"], "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
-        qc.run(["adb", "-s", adb["serial"], "shell", "cmd", "notification", "post", "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", "Ping vom Desktop"])
-    return phone_status("Ping gesendet")
+        qc.run(["adb", "-s", adb["serial"], "shell", "cmd", "notification", "post", "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", "Ping from desktop"])
+    return phone_status("Ping sent")
 
 
 # ---------------------------------------------------------------------------
@@ -891,16 +891,16 @@ def _ensure_adb_serial() -> str:
 
 def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool = False) -> dict:
     if not shutil.which("scrcpy"):
-        qc.notify("scrcpy nicht installiert", "Installiere scrcpy mit: sudo pacman -S scrcpy")
-        return {"ok": False, "error": "scrcpy nicht installiert (sudo pacman -S scrcpy)"}
+        qc.notify("scrcpy not installed", "Install scrcpy to mirror your phone screen.")
+        return {"ok": False, "error": "scrcpy is not installed"}
 
     serial = _ensure_adb_serial()
     if not serial:
-        qc.notify("Handy nicht per ADB verbunden", "Kabelloses Debugging am Handy kurz aktivieren.")
-        return {"ok": False, "error": "Kein ADB-Gerät verbunden (Kabelloses Debugging aktivieren)"}
+        qc.notify("Phone not connected via ADB", "Enable Wireless Debugging on your phone.")
+        return {"ok": False, "error": "No ADB device connected (enable Wireless Debugging)"}
 
     pkg = (package or "").strip()
-    label = (app_name or pkg or "Handy").strip()
+    label = (app_name or pkg or "Phone").strip()
     title = f"HyprLink · {label}"
     env = qc.wayland_env()
 
@@ -933,7 +933,7 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
             start_new_session=True,
         )
 
-    return phone_status(f"Öffne {label} via scrcpy")
+    return phone_status(f"Opening {label} via scrcpy")
 
 
 _ACTION_COND = threading.Condition()
@@ -979,7 +979,7 @@ def queue_phone_open(key: str, package: str = "") -> bool:
 
 def queue_phone_reply(key: str, text: str) -> dict:
     if not key.strip() or not text.strip():
-        return {"ok": False, "error": "key und text erforderlich"}
+        return {"ok": False, "error": "key and text are required"}
     payload = {"key": key.strip(), "text": text.strip()}
     _enqueue_phone_command({"type": "reply", **payload}, "pending_reply", payload)
     return {"ok": True}
@@ -987,7 +987,7 @@ def queue_phone_reply(key: str, text: str) -> dict:
 
 def queue_phone_action(key: str, index: int) -> dict:
     if not key.strip() or index < 0:
-        return {"ok": False, "error": "key und gültiger index erforderlich"}
+        return {"ok": False, "error": "key and valid index are required"}
     payload = {"key": key.strip(), "index": int(index)}
     _enqueue_phone_command({"type": "action", **payload}, "pending_notif_action", payload)
     return {"ok": True}
@@ -995,7 +995,7 @@ def queue_phone_action(key: str, index: int) -> dict:
 
 def queue_phone_dismiss(key: str) -> dict:
     if not key.strip():
-        return {"ok": False, "error": "key erforderlich"}
+        return {"ok": False, "error": "key is required"}
     _enqueue_phone_command({"type": "dismiss", "key": key.strip()}, "pending_dismiss", key.strip())
     return {"ok": True}
 
@@ -1005,7 +1005,7 @@ def _prompt_reply_text(app_name: str, header: str) -> str:
     if shutil.which("wofi"):
         cmd = [
             "wofi", "--dmenu",
-            f"--prompt=Antwort ({app_name})",
+            f"--prompt=Reply ({app_name})",
             "--width=440", "--height=74", "--lines=1",
             "--hide-scroll", "--cache-file=/dev/null",
         ]
@@ -1016,13 +1016,13 @@ def _prompt_reply_text(app_name: str, header: str) -> str:
             return res.stdout.strip()
         return ""
     if shutil.which("rofi"):
-        res = qc.run(["rofi", "-dmenu", "-p", f"Antwort ({app_name})", "-lines", "0"], input="", timeout=120)
+        res = qc.run(["rofi", "-dmenu", "-p", f"Reply ({app_name})", "-lines", "0"], input="", timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     if shutil.which("kdialog"):
-        res = qc.run(["kdialog", "--inputbox", header, "--title", f"Antworten ({app_name})"], timeout=120)
+        res = qc.run(["kdialog", "--inputbox", header, "--title", f"Reply ({app_name})"], timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     if shutil.which("zenity"):
-        res = qc.run(["zenity", "--entry", f"--title=Antworten ({app_name})", f"--text={header}"], timeout=120)
+        res = qc.run(["zenity", "--entry", f"--title=Reply ({app_name})", f"--text={header}"], timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     return ""
 
@@ -1034,7 +1034,7 @@ def handle_phone_notification(payload: dict) -> dict:
     title = str(payload.get("title") or "").strip()[:160]
     text = str(payload.get("text") or "").strip()[:600]
     can_reply = bool(payload.get("can_reply", False))
-    reply_title = str(payload.get("reply_title") or "Antworten").strip()[:40]
+    reply_title = str(payload.get("reply_title") or "Reply").strip()[:40]
     otp = str(payload.get("otp") or "").strip() or extract_otp(title, text)
     raw_actions = payload.get("actions") if isinstance(payload.get("actions"), list) else []
     actions: list[dict] = []
@@ -1099,20 +1099,20 @@ def handle_phone_notification(payload: dict) -> dict:
             launch_scrcpy(pkg, app_name, open_via_phone=opened_exact)
         elif chosen == "copy" and otp:
             write_clipboard(otp)
-            qc.notify("2FA-Code kopiert", f"Code {otp} liegt in der Zwischenablage.")
+            qc.notify("2FA code copied", f"Code {otp} copied to clipboard.")
         elif chosen == "reply" and can_reply:
             reply_text = _prompt_reply_text(app_name, header)
             if reply_text:
                 queue_phone_reply(key, reply_text)
-                qc.notify("Antwort gesendet", f"An {app_name}: {reply_text[:120]}")
+                qc.notify("Reply sent", f"To {app_name}: {reply_text[:120]}")
         elif chosen.startswith("act_"):
             try:
                 idx = int(chosen[4:])
             except ValueError:
                 return
-            label = next((a["title"] for a in actions if a["index"] == idx), "Aktion")
+            label = next((a["title"] for a in actions if a["index"] == idx), "Action")
             queue_phone_action(key, idx)
-            qc.notify(app_name, f"Ausgeführt: {label}")
+            qc.notify(app_name, f"Triggered: {label}")
         elif chosen == "dismiss":
             queue_phone_dismiss(key)
 
