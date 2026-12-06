@@ -35,17 +35,25 @@ Connect your Android phone directly to your Hyprland Linux desktop over your loc
 
 <table>
   <tr>
-    <td width="33%" align="center">
-      <img src="assets/screenshots/phone-control.png" alt="HyprLink Android app — Trackpad and Keyboard">
-      <p><sub>Android · Trackpad &amp; Keyboard</sub></p>
+    <td width="20%" align="center">
+      <img src="assets/screenshots/phone-control.png" alt="HyprLink Android app — Trackpad, Keyboard and Now Playing">
+      <p><sub>Control · Trackpad &amp; Now Playing</sub></p>
     </td>
-    <td width="33%" align="center">
-      <img src="assets/screenshots/phone-macropad.png" alt="HyprLink Android app — Context-aware Macro Pad">
-      <p><sub>Android · Context-aware Macro Pad</sub></p>
+    <td width="20%" align="center">
+      <img src="assets/screenshots/phone-macropad.png" alt="HyprLink Android app — Context-aware Macro Pad and Workspaces">
+      <p><sub>Macro Pad · Workspaces &amp; Volume</sub></p>
     </td>
-    <td width="33%" align="center">
-      <img src="assets/screenshots/phone-pc.png" alt="HyprLink Android app — Biometric Vault and Quick Actions">
-      <p><sub>Android · Biometric Vault &amp; PC Controls</sub></p>
+    <td width="20%" align="center">
+      <img src="assets/screenshots/phone-files.png" alt="HyprLink Android app — Clipboard Sync and File Transfer">
+      <p><sub>Files · Clipboard &amp; Transfers</sub></p>
+    </td>
+    <td width="20%" align="center">
+      <img src="assets/screenshots/phone-pc.png" alt="HyprLink Android app — Live PTY Terminal and Quick Actions">
+      <p><sub>PC · Live Terminal &amp; Actions</sub></p>
+    </td>
+    <td width="20%" align="center">
+      <img src="assets/screenshots/phone-assistant.png" alt="HyprLink Android app — AI Assistant">
+      <p><sub>Assistant · AI Chat</sub></p>
     </td>
   </tr>
 </table>
