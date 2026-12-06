@@ -1,9 +1,8 @@
 name: Publish to AUR
 
+# Automatic tag trigger disabled while AUR registration is closed.
+# Run manually via Actions -> Publish to AUR once AUR_SSH_PRIVATE_KEY is set.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
