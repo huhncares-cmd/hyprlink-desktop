@@ -73,7 +73,7 @@ flowchart LR
 
 | Category | Capabilities |
 |---|---|
-| **Desktop GUI & Daemon** | Native GTK4 / Libadwaita app (`hyprlink gui`) with live phone battery/status, 1-click file & clipboard push, `scrcpy` phone screen mirror, pairing code approval, TLS fingerprint copy, and daemon toggle |
+| **Desktop GUI & System Tray** | Native GTK4 / Libadwaita app (`hyprlink gui`) with Overview, searchable Clipboard, AI Assistant chat, and Settings — plus a native `StatusNotifierItem` system-tray icon with quick actions for Waybar, KDE, GNOME, and any desktop without Quickshell |
 | **Input & Control** | Virtual `/dev/uinput` mouse, touchpad, scroll, and keyboard; Hyprland window/workspace control (auto-detects `hyprland.lua` vs `hyprland.conf`); custom Macro Pad profiles |
 | **Live Screen & Audio** | Low-latency MJPEG desktop stream via `grim` (per-monitor or focused output) and raw PCM desktop audio capture via PipeWire |
 | **Clipboard Bridge** | Native Wayland `wlr-data-control` reader/writer for text, images, and copied files; automatically ignores password-manager secrets (`x-kde-passwordManagerHint`) |
@@ -139,6 +139,7 @@ Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant ta
 {
   "port": 8765,
   "hyprland_mode": "auto",
+  "tray_icon": false,
   "ai_enabled": false,
   "ai_agent": "$HOME/.config/quickshell/ai-agent.py",
   "calendar_agent": "$HOME/.config/quickshell/calendar-agent.py",
@@ -149,6 +150,23 @@ Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant ta
   }
 }
 ```
+
+## Seamless Hyprland + Quickshell integration (`dotfiles`)
+
+Pair `hyprlink-desktop` with [`huhncares-cmd/dotfiles`](https://github.com/huhncares-cmd/dotfiles) (install just the bar via `./stow_all.sh quickshell hyprlink`) to embed HyprLink directly into your top bar, reply to phone messages inline on desktop toasts, sync wallpaper Material-You themes across phone & desktop, and unlock the docked AI Assistant sidebar:
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="assets/screenshots/dotfiles-system.png" alt="Quickshell System Popup with integrated HyprLink controls">
+      <p align="center"><sub>Quickshell System Popup with integrated phone status, controls &amp; background app manager</sub></p>
+    </td>
+    <td width="50%">
+      <img src="assets/screenshots/dotfiles-ai-sidebar.png" alt="Quickshell AI Assistant sidebar and Calendar popup">
+      <p align="center"><sub>Docked AI Assistant sidebar (shared sessions with phone &amp; desktop) and Calendar popup</sub></p>
+    </td>
+  </tr>
+</table>
 
 ## License
 

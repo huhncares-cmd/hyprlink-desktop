@@ -580,7 +580,7 @@ def run_gui(open_send_file: bool = False) -> int:
                             "connected": fast_connected,
                             "bridge_connected": fast_connected,
                             "adb_connected": False,
-                            "name": fast_phone.get("model") or ("Android Phone" if fast_connected else ""),
+                            "name": fast_phone.get("name") or fast_phone.get("model") or ("Android Phone" if fast_connected else ""),
                             "ip": fast_phone.get("ip") or "",
                             "battery": int(fast_phone.get("battery", -1)),
                             "charging": bool(fast_phone.get("charging", False)),
@@ -588,7 +588,7 @@ def run_gui(open_send_file: bool = False) -> int:
                         "pair_requests": sec.pending_pair_requests(),
                         "devices": sec.list_devices(),
                         "notifs": desk.phone_notifications()[:5],
-                        "clipboard": desk.load_clipboard_history()[:40],
+                        "clipboard": desk.clipboard_history()[:40],
                         "mode": config.hyprland_mode(),
                         "tray": config.tray_icon_enabled(),
                     }
@@ -748,7 +748,7 @@ def run_gui(open_send_file: bool = False) -> int:
                 self._device_rows.append(empty)
             else:
                 for dev in devices:
-                    did = str(dev.get("id") or "")
+                    did = str(dev.get("device_id") or dev.get("id") or "")
                     row = Adw.ActionRow(
                         title=esc(dev.get("name") or "Smartphone"),
                         subtitle=esc(f"Paired · {_fmt_relative(dev.get('last_used') or dev.get('created') or 0)}"),
