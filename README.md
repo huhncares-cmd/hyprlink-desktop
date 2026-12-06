@@ -112,10 +112,6 @@ Launch the desktop app from your application launcher (**HyprLink**) or run `hyp
 
 Install [**HyprLink**](https://github.com/huhncares-cmd/hyprlink) on your phone via **F-Droid**. Open the app on the same Wi-Fi network — it discovers your desktop automatically over LAN UDP (`:8766`).
 
-### `/dev/uinput` permission (virtual mouse & keyboard)
-
-Installed automatically by the AUR package via a `systemd-logind` `uaccess` udev rule (`70-hyprlink-uinput.rules`) — no `usermod` or re-login required. If you install manually from source, click **Enable Input** in `hyprlink gui` (or run `hyprlink setup-uinput`).
-
 ## CLI reference
 
 ```bash
