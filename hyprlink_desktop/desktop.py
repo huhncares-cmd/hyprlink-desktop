@@ -860,6 +860,8 @@ def phone_ping() -> dict:
 # Phone Notifications (Android -> Desktop), 2FA OTP & scrcpy App Launch
 # ---------------------------------------------------------------------------
 _NOTIF_LOCK = threading.Lock()
+_NOTIF_RECENT: dict[str, float] = {}
+_NOTIF_PROCS: dict[str, subprocess.Popen] = {}
 _OTP_CONTEXT_RE = re.compile(
     r"(?:code|otp|tan|pin|passcode|token|verifizier|bestätig|sicherheit|login|anmeld|einmal|2fa|auth)",
     re.IGNORECASE,
@@ -1050,19 +1052,30 @@ def handle_phone_notification(payload: dict) -> dict:
     if not title and not text:
         return {"ok": True, "ignored": True}
 
-    entry = {
-        "key": key,
-        "package": pkg,
-        "app_name": app_name,
-        "title": title,
-        "text": text,
-        "otp": otp,
-        "can_reply": can_reply,
-        "actions": actions,
-        "time": time.strftime("%H:%M"),
-        "ts": time.time(),
-    }
+    sig = f"{pkg}|{title}|{text}"
+    now = time.monotonic()
     with _NOTIF_LOCK:
+        # Prune old dedup entries
+        stale = [k for k, ts in _NOTIF_RECENT.items() if now - ts > 15.0]
+        for k in stale:
+            _NOTIF_RECENT.pop(k, None)
+        prev_ts = _NOTIF_RECENT.get(sig)
+        if prev_ts is not None and now - prev_ts < 5.0:
+            return {"ok": True, "deduplicated": True, "otp": otp}
+        _NOTIF_RECENT[sig] = now
+
+        entry = {
+            "key": key,
+            "package": pkg,
+            "app_name": app_name,
+            "title": title,
+            "text": text,
+            "otp": otp,
+            "can_reply": can_reply,
+            "actions": actions,
+            "time": time.strftime("%H:%M"),
+            "ts": time.time(),
+        }
         items = [x for x in phone_notifications() if x.get("key") != key]
         items.insert(0, entry)
         qc.write_json(_notifs_path(), items[:20])
@@ -1073,26 +1086,54 @@ def handle_phone_notification(payload: dict) -> dict:
         header = f"{app_name}: {title}" if title and title.lower() != app_name.lower() else (title or app_name)
         body = text or title
         if otp:
-            body = f"{body}\n2FA-Code: {otp}"
+            body = f"{body}\n2FA Code: {otp}"
 
-        cmd = ["notify-send", "-a", "HyprLink", "-i", "phone", "--wait", "--action=default=Open on PC"]
+        cmd = [
+            "notify-send", "-a", "HyprLink", "-i", "phone", "--wait",
+            "-h", f"string:x-hyprlink-key:{key}",
+            "--action=default=Open on PC",
+        ]
         if can_reply:
+            clean_reply = reply_title.lstrip("↩↪ ").strip() or "Reply"
             cmd += [
                 "-h", f"string:x-hyprlink-reply-key:{key}",
                 "-h", f"string:x-hyprlink-reply-app:{app_name}",
-                f"--action=reply=↩ {reply_title}",
+                f"--action=reply={clean_reply}",
             ]
         for act in actions:
             cmd += [f"--action=act_{act['index']}={act['title']}"]
         if otp:
             cmd += [f"--action=copy=Copy code {otp}"]
         cmd += ["--action=dismiss=Dismiss on phone"]
-        cmd += [header[:120], body[:460]]
+        cmd += ["--", header[:120], body[:460]]
+        proc: subprocess.Popen | None = None
         try:
-            proc = subprocess.run(cmd, env=qc.wayland_env(), capture_output=True, text=True, timeout=90)
-            chosen = proc.stdout.strip()
+            with _NOTIF_LOCK:
+                old = _NOTIF_PROCS.pop(key, None)
+            if old is not None and old.poll() is None:
+                try:
+                    old.terminate()
+                except OSError:
+                    pass
+            proc = subprocess.Popen(
+                cmd, env=qc.wayland_env(),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            with _NOTIF_LOCK:
+                _NOTIF_PROCS[key] = proc
+            stdout, _ = proc.communicate(timeout=90)
+            chosen = (stdout or "").strip()
         except (OSError, subprocess.SubprocessError):
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
             return
+        finally:
+            with _NOTIF_LOCK:
+                if proc is not None and _NOTIF_PROCS.get(key) is proc:
+                    _NOTIF_PROCS.pop(key, None)
 
         if chosen in ("default", "open"):
             opened_exact = queue_phone_open(key, pkg)
