@@ -943,11 +943,13 @@ _ACTION_WAITERS = 0
 
 def _enqueue_phone_command(cmd: dict, fallback_key: str = "", fallback_val=None) -> None:
     with _ACTION_COND:
-        _PHONE_ACTION_QUEUE.append(cmd)
-        if len(_PHONE_ACTION_QUEUE) > 32:
-            del _PHONE_ACTION_QUEUE[:-32]
-        _ACTION_COND.notify_all()
-    if fallback_key:
+        has_waiter = _ACTION_WAITERS > 0
+        if has_waiter:
+            _PHONE_ACTION_QUEUE.append(cmd)
+            if len(_PHONE_ACTION_QUEUE) > 32:
+                del _PHONE_ACTION_QUEUE[:-32]
+            _ACTION_COND.notify_all()
+    if fallback_key and not has_waiter:
         _queue_push(fallback_key, fallback_val)
 
 
@@ -1073,14 +1075,18 @@ def handle_phone_notification(payload: dict) -> dict:
         if otp:
             body = f"{body}\n2FA-Code: {otp}"
 
-        cmd = ["notify-send", "-a", "HyprLink", "-i", "phone", "--wait", "--action=default=Am PC öffnen"]
+        cmd = ["notify-send", "-a", "HyprLink", "-i", "phone", "--wait", "--action=default=Open on PC"]
         if can_reply:
-            cmd += [f"--action=reply=↩ {reply_title}"]
+            cmd += [
+                "-h", f"string:x-hyprlink-reply-key:{key}",
+                "-h", f"string:x-hyprlink-reply-app:{app_name}",
+                f"--action=reply=↩ {reply_title}",
+            ]
         for act in actions:
             cmd += [f"--action=act_{act['index']}={act['title']}"]
         if otp:
-            cmd += [f"--action=copy=Code {otp} kopieren"]
-        cmd += ["--action=dismiss=Auf Handy verwerfen"]
+            cmd += [f"--action=copy=Copy code {otp}"]
+        cmd += ["--action=dismiss=Dismiss on phone"]
         cmd += [header[:120], body[:460]]
         try:
             proc = subprocess.run(cmd, env=qc.wayland_env(), capture_output=True, text=True, timeout=90)

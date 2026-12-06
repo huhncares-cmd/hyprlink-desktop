@@ -126,6 +126,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--phone-share-file", nargs="?", const="")
     p.add_argument("--phone-ping", action="store_true")
     p.add_argument("--phone-scrcpy", nargs="?", const="")
+    p.add_argument("--phone-reply", nargs=2, metavar=("KEY", "TEXT"), help="send an inline reply to a phone notification")
     p.add_argument("--vault-devices", action="store_true", help="list paired phones")
     p.add_argument("--vault-revoke", metavar="DEVICE_ID", help="unpair one phone")
     p.add_argument("--pair-requests", action="store_true", help="list pending pairing requests")
@@ -181,6 +182,15 @@ def main(argv: list[str] | None = None) -> None:
         res = desk.launch_scrcpy(a.phone_scrcpy)
         _out({**desk.phone_status(res.get("action_message") or res.get("error") or ""), "bridge": srv.bridge_info(),
               "pair_requests": sec.pending_pair_requests(), "devices": sec.list_devices()})
+    elif a.phone_reply:
+        key, text = a.phone_reply[0].strip(), a.phone_reply[1].strip()
+        res = srv.local_api_post("/api/v1/phone/reply", {"key": key, "text": text})
+        if res is None:
+            res = desk.queue_phone_reply(key, text)
+        if res.get("ok"):
+            from . import common as qc
+            qc.notify("Reply sent", text[:120])
+        _out(res)
     elif a.vault_devices:
         _out({"ok": True, "devices": sec.list_devices()})
     elif a.vault_revoke:

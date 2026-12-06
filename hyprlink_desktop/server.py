@@ -1151,6 +1151,29 @@ def is_running(port: int) -> bool:
         return False
 
 
+def local_api_post(path: str, payload: dict, timeout: float = 3.0) -> dict | None:
+    """Sends an authenticated POST to the live local daemon so in-memory queues wake immediately."""
+    import urllib.request
+
+    cfg = sec.load_config()
+    port = int(cfg.get("port", sec.DEFAULT_PORT))
+    if not is_running(port):
+        return None
+    token = sec.create_session_token(cfg, ttl=300)
+    req = urllib.request.Request(
+        f"https://127.0.0.1:{port}{path}",
+        data=desk.json_dumps(payload),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    ctx = ssl._create_unverified_context()
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+
+
 def lan_ips() -> list[str]:
     res = qc.run(["ip", "-4", "-br", "addr"])
     return [
