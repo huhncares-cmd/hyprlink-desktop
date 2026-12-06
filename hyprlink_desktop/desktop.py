@@ -1226,7 +1226,8 @@ def xdg_open(target: str) -> None:
 
 
 def theme_palette() -> dict:
-    return qc.load_palette()
+    from . import theme as theme_mod
+    return theme_mod.resolve_theme()
 
 
 def json_dumps(data) -> bytes:

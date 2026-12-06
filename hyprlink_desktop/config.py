@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -119,7 +120,7 @@ def ai_agent_cmd() -> list[str] | None:
     agent = _expand_path(cfg.get("ai_agent"))
     if agent and agent.is_file():
         return ["python3", str(agent)]
-    return None
+    return [sys.executable, "-m", "hyprlink_desktop.ai_agent"]
 
 
 def ai_available() -> bool:
@@ -139,14 +140,19 @@ def _load_state_overrides() -> dict:
 
 
 def ai_enabled() -> bool:
-    """Returns True only when an AI backend is configured AND enabled by the user."""
+    """Returns True when the AI assistant is enabled (off by default on fresh standalone installs)."""
     if not ai_available():
         return False
     overrides = _load_state_overrides()
     if "ai_enabled" in overrides:
         return bool(overrides["ai_enabled"])
     cfg = load_user_config()
-    return bool(cfg.get("ai_enabled", True))
+    if "ai_enabled" in cfg:
+        return bool(cfg["ai_enabled"])
+    # Backwards compat: if an external dotfiles ai_agent was explicitly wired, keep it enabled.
+    if cfg.get("ai_agent") or cfg.get("ai_agent_cmd"):
+        return True
+    return False
 
 
 def set_ai_enabled(enabled: bool) -> dict:

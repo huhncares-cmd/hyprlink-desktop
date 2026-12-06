@@ -2,7 +2,7 @@
 pkgname=hyprlink-desktop
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Authenticated HTTPS/TLS desktop bridge, CLI, and GTK4 app for Hyprland and HyprLink Android"
+pkgdesc="Authenticated HTTPS/TLS desktop bridge, CLI, and Qt6/QML app for Hyprland and HyprLink Android"
 arch=('any')
 url="https://github.com/huhncares-cmd/hyprlink-desktop"
 license=('GPL-3.0-or-later')
@@ -10,8 +10,9 @@ depends=(
   'python'
   'python-cryptography'
   'python-gobject'
-  'gtk4'
-  'libadwaita'
+  'qt6-declarative'
+  'qt6-wayland'
+  'qt6-svg'
   'openssl'
   'grim'
   'playerctl'

@@ -1,0 +1,545 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import HyprCore
+import HyprUi
+
+Flickable {
+    id: root
+    contentWidth: width
+    contentHeight: mainCol.implicitHeight + 32
+    boundsBehavior: Flickable.StopAtBounds
+    clip: true
+
+    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+    ColumnLayout {
+        id: mainCol
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20 }
+        spacing: 14
+
+        // ---- Page header --------------------------------------------------
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            ColumnLayout {
+                spacing: 2
+                Text {
+                    text: "Overview"
+                    font.family: Theme.fontSans
+                    font.pixelSize: 20
+                    font.weight: Font.DemiBold
+                    color: Theme.textPrimary
+                }
+                Text {
+                    text: Api.daemon.running
+                        ? ("Bridge listening on :" + Api.daemon.port + (Api.daemon.ips && Api.daemon.ips.length > 0 ? "  ·  " + Api.daemon.ips[0] : ""))
+                        : "Background daemon is stopped"
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    color: Theme.textMuted
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            StudioButton {
+                visible: !Api.daemon.running
+                text: "Start Daemon"
+                icon: "󰐊"
+                primary: true
+                compact: true
+                onClicked: Api.runAction("daemon_start")
+            }
+
+            StudioIconBtn {
+                icon: "󰑐"
+                tooltip: "Refresh"
+                onClicked: Api.refreshState(true)
+            }
+        }
+
+        // ---- Pending Pairing Banner ---------------------------------------
+        Repeater {
+            model: Api.pendingPairs
+            delegate: StudioCard {
+                required property var modelData
+                Layout.fillWidth: true
+                implicitHeight: pairRow.implicitHeight + 24
+                accentBorder: true
+                color: Theme.alpha(Theme.accent, 0.1)
+
+                RowLayout {
+                    id: pairRow
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
+                    spacing: 12
+
+                    Rectangle {
+                        Layout.preferredWidth: 38
+                        Layout.preferredHeight: 38
+                        radius: 10
+                        color: Theme.alpha(Theme.accent, 0.22)
+                        Text {
+                            anchors.centerIn: parent
+                            text: "󰌋"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 18
+                            color: Theme.accent
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            text: (modelData.device_name || "Phone") + " wants to pair"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            text: "Verify code on your phone:  " + (modelData.code || "------")
+                            font.family: Theme.fontMono
+                            font.pixelSize: 13
+                            font.weight: Font.Bold
+                            color: Theme.accent
+                        }
+                    }
+
+                    StudioButton {
+                        text: "Deny"
+                        danger: true
+                        compact: true
+                        onClicked: Api.runAction("pair_deny", { id: modelData.request_id })
+                    }
+                    StudioButton {
+                        text: "Approve"
+                        primary: true
+                        compact: true
+                        onClicked: Api.runAction("pair_approve", { id: modelData.request_id })
+                    }
+                }
+            }
+        }
+
+        // ---- Hero Phone Card + 4 Quick Actions ----------------------------
+        StudioCard {
+            Layout.fillWidth: true
+            implicitHeight: heroCol.implicitHeight + 28
+
+            ColumnLayout {
+                id: heroCol
+                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                spacing: 14
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Rectangle {
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: 44
+                        radius: 12
+                        color: Api.phone.connected ? Theme.alpha(Theme.accent, 0.16) : Theme.bgElevated
+                        border.width: 1
+                        border.color: Api.phone.connected ? Theme.alpha(Theme.accent, 0.45) : Theme.borderSubtle
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "󰄜"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 22
+                            color: Api.phone.connected ? Theme.accent : Theme.textMuted
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 3
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: Api.phone.name || "Smartphone"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                                color: Theme.textPrimary
+                            }
+                            Rectangle {
+                                width: 8; height: 8; radius: 4
+                                color: Api.phone.connected ? Theme.success : Theme.textMuted
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: Api.phone.connection_type || "Disconnected"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 12
+                                color: Api.phone.connected ? Theme.success : Theme.textMuted
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: Api.phone.ip ? ("LAN " + Api.phone.ip) : "Open HyprLink on your phone on the same Wi-Fi"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            color: Theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    // Battery Pill
+                    Rectangle {
+                        visible: Api.phone.battery >= 0
+                        implicitHeight: 28
+                        implicitWidth: batRow.implicitWidth + 18
+                        radius: 14
+                        color: Theme.bgElevated
+                        border.width: 1
+                        border.color: Theme.borderSubtle
+
+                        RowLayout {
+                            id: batRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Text {
+                                text: Api.phone.charging ? "󰂄" : (Api.phone.battery <= 20 ? "󰁺" : "󰁹")
+                                font.family: Theme.fontMono
+                                font.pixelSize: 13
+                                color: Api.phone.charging ? Theme.success : (Api.phone.battery <= 20 ? Theme.danger : Theme.accent)
+                            }
+                            Text {
+                                text: Api.phone.battery + "%"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: Theme.textPrimary
+                            }
+                        }
+                    }
+                }
+
+                // 4 Quick Action tiles
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 4
+                    columnSpacing: 8
+                    rowSpacing: 8
+
+                    component QuickTile: Rectangle {
+                        id: tile
+                        property string icon: ""
+                        property string label: ""
+                        signal clicked()
+
+                        Layout.fillWidth: true
+                        implicitHeight: 58
+                        radius: Theme.radiusSm
+                        color: tMa.containsMouse ? Theme.bgHover : Theme.bgElevated
+                        border.width: 1
+                        border.color: tMa.containsMouse ? Theme.borderFocus : Theme.borderSubtle
+                        Behavior on color { ColorAnimation { duration: 110 } }
+
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            spacing: 4
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: tile.icon
+                                font.family: Theme.fontMono
+                                font.pixelSize: 17
+                                color: Theme.accent
+                            }
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: tile.label
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                color: Theme.textPrimary
+                            }
+                        }
+                        MouseArea {
+                            id: tMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: tile.clicked()
+                        }
+                    }
+
+                    QuickTile { icon: "󰁦"; label: "Send File"; onClicked: Api.openFilePickerRequested() }
+                    QuickTile { icon: "󰅍"; label: "Send Clipboard"; onClicked: Api.runAction("send_clipboard") }
+                    QuickTile { icon: "󰍹"; label: "Mirror Screen"; onClicked: Api.runAction("scrcpy") }
+                    QuickTile { icon: "󰂞"; label: "Ring Phone"; onClicked: Api.runAction("ring_phone") }
+                }
+            }
+        }
+
+        // ---- Two-column lower section: Notifications + Paired Devices -----
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 14
+            Layout.alignment: Qt.AlignTop
+
+            // Left: Recent Phone Notifications
+            StudioCard {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                implicitHeight: notifCol.implicitHeight + 24
+
+                ColumnLayout {
+                    id: notifCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "󰂚"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 14
+                            color: Theme.accent
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Recent Phone Notifications"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            text: Api.notifications.length > 0 ? String(Api.notifications.length) : ""
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            color: Theme.textMuted
+                        }
+                    }
+
+                    Text {
+                        visible: Api.notifications.length === 0
+                        Layout.fillWidth: true
+                        Layout.topMargin: 8
+                        Layout.bottomMargin: 8
+                        text: "No recent phone notifications.\nClick a notification here to open its app via scrcpy."
+                        font.family: Theme.fontSans
+                        font.pixelSize: 12
+                        color: Theme.textMuted
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Repeater {
+                        model: Api.notifications.slice(0, 6)
+                        delegate: Rectangle {
+                            id: nCard
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: nInner.implicitHeight + 14
+                            radius: Theme.radiusSm
+                            color: nMa.containsMouse ? Theme.bgHover : Theme.bgElevated
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.borderSubtle, 0.7)
+                            Behavior on color { ColorAnimation { duration: 100 } }
+
+                            ColumnLayout {
+                                id: nInner
+                                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: nCard.modelData.app_name || nCard.modelData.app || "Phone"
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        color: Theme.accent
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        text: nCard.modelData.time || ""
+                                        font.family: Theme.fontMono
+                                        font.pixelSize: 10
+                                        color: Theme.textMuted
+                                    }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: text !== ""
+                                    text: nCard.modelData.title || ""
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    color: Theme.textPrimary
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: text !== ""
+                                    text: nCard.modelData.text || ""
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    color: Theme.textSecondary
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 2
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+                            MouseArea {
+                                id: nMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: Api.runAction("scrcpy_app", { package: nCard.modelData.package || "" })
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right: Paired Devices + TLS Fingerprint
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                spacing: 12
+
+                StudioCard {
+                    Layout.fillWidth: true
+                    implicitHeight: devCol.implicitHeight + 24
+
+                    ColumnLayout {
+                        id: devCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "󰌾"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 14
+                                color: Theme.accent
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Paired Devices"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                color: Theme.textPrimary
+                            }
+                        }
+
+                        Text {
+                            visible: Api.devices.length === 0
+                            Layout.fillWidth: true
+                            text: "No paired devices yet."
+                            font.family: Theme.fontSans
+                            font.pixelSize: 12
+                            color: Theme.textMuted
+                        }
+
+                        Repeater {
+                            model: Api.devices
+                            delegate: Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: 44
+                                radius: Theme.radiusSm
+                                color: Theme.bgElevated
+                                border.width: 1
+                                border.color: Theme.alpha(Theme.borderSubtle, 0.7)
+
+                                RowLayout {
+                                    anchors { fill: parent; leftMargin: 10; rightMargin: 6 }
+                                    spacing: 8
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData.name || "Android Device"
+                                            font.family: Theme.fontSans
+                                            font.pixelSize: 12
+                                            font.weight: Font.DemiBold
+                                            color: Theme.textPrimary
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: (modelData.device_id || "").slice(0, 16)
+                                            font.family: Theme.fontMono
+                                            font.pixelSize: 10
+                                            color: Theme.textMuted
+                                        }
+                                    }
+                                    StudioIconBtn {
+                                        icon: "󰆴"
+                                        size: 26
+                                        iconSize: 13
+                                        danger: true
+                                        onClicked: Api.runAction("device_revoke", { id: modelData.device_id })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                StudioCard {
+                    Layout.fillWidth: true
+                    implicitHeight: tlsCol.implicitHeight + 24
+
+                    ColumnLayout {
+                        id: tlsCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "󰒃"
+                                font.family: Theme.fontMono
+                                font.pixelSize: 14
+                                color: Theme.accent
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "TLS Fingerprint (SHA-256)"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                color: Theme.textPrimary
+                            }
+                            StudioButton {
+                                text: "Copy"
+                                icon: "󰆏"
+                                compact: true
+                                onClicked: Api.runAction("copy_text", { text: Api.daemon.fingerprint || "" })
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: Api.daemon.fingerprint || "Start daemon to generate certificate"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            color: Theme.textSecondary
+                            wrapMode: Text.WrapAnywhere
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

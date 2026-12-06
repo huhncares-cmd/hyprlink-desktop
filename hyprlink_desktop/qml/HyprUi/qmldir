@@ -1,0 +1,7 @@
+module HyprUi
+StudioButton 1.0 StudioButton.qml
+StudioCard 1.0 StudioCard.qml
+StudioChip 1.0 StudioChip.qml
+StudioIconBtn 1.0 StudioIconBtn.qml
+StudioInput 1.0 StudioInput.qml
+StudioSwitch 1.0 StudioSwitch.qml

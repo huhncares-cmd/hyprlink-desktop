@@ -1,0 +1,251 @@
+pragma Singleton
+import QtQuick
+
+QtObject {
+    id: api
+
+    property string baseUrl: ""
+    property string token: ""
+    property string iconPath: ""
+    property bool openSendFileOnStart: false
+    property string initialPage: "overview"
+
+    // Shared reactive application state
+    property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "" })
+    property var phone: ({ connected: false, name: "Smartphone", ip: "", battery: -1, charging: false, connection_type: "Checking…" })
+    property var notifications: []
+    property var pendingPairs: []
+    property var devices: []
+    property var clipboard: []
+    property var settings: ({ tray_icon: true, ai_enabled: false, hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "" })
+
+    // Shared reactive AI state
+    property bool aiEnabled: false
+    property var aiConfig: ({
+        provider: "openai_oauth", model: "gpt-6.1-sol", base_url: "https://api.openai.com/v1",
+        provider_models: ({}), screen_context: true, attach_screenshot: true, system_actions: true,
+        api_keys_set: ({ openai_api: false, gemini_api: false, custom: false })
+    })
+    property var aiOauth: ({ connected: false, email: "", plan: "" })
+    property var aiModels: ({})
+    property var aiSession: ({ id: "", title: "New Chat" })
+    property var aiSessions: []
+    property var aiHistory: []
+    property var aiMemories: []
+    property bool aiBusy: false
+    property bool oauthBusy: false
+    property string liveStatus: ""
+
+    // Toast notification banner
+    property string toastText: ""
+    property bool toastError: false
+    property int toastSeq: 0
+
+    signal openFilePickerRequested()
+    signal aiHistoryUpdated()
+
+    function initFromArgs() {
+        const args = Qt.application.arguments || [];
+        for (let i = 0; i < args.length; i++) {
+            const a = String(args[i]);
+            if (a.startsWith("--url=")) baseUrl = a.slice(6);
+            else if (a.startsWith("--token=")) token = a.slice(8);
+            else if (a.startsWith("--icon=")) iconPath = a.slice(7);
+            else if (a.startsWith("--page=")) initialPage = a.slice(7);
+            else if (a === "--send-file") openSendFileOnStart = true;
+        }
+    }
+
+    function showToast(msg, isErr) {
+        if (!msg) return;
+        toastText = String(msg);
+        toastError = Boolean(isErr);
+        toastSeq += 1;
+    }
+
+    function request(method, path, body, cb) {
+        if (!baseUrl) return;
+        const xhr = new XMLHttpRequest();
+        xhr.open(method, baseUrl + path);
+        xhr.setRequestHeader("X-HyprLink-UI-Token", token);
+        if (body !== null && body !== undefined) {
+            xhr.setRequestHeader("Content-Type", "application/json; charset=utf-8");
+        }
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState !== XMLHttpRequest.DONE) return;
+            let data = null;
+            try {
+                data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+            } catch (e) {
+                data = { ok: false, error: "Invalid JSON response" };
+            }
+            if (cb) cb(xhr.status, data);
+        };
+        xhr.send(body !== null && body !== undefined ? JSON.stringify(body) : null);
+    }
+
+    function refreshTheme() {
+        request("GET", "/api/theme", null, function(code, data) {
+            if (code === 200 && data && data.theme) {
+                Theme.apply(data.theme);
+            }
+        });
+    }
+
+    function refreshState(full) {
+        request("GET", "/api/state?full=" + (full ? "1" : "0"), null, function(code, data) {
+            if (code !== 200 || !data || !data.ok) return;
+            daemon = data.daemon || daemon;
+            phone = data.phone || phone;
+            notifications = data.notifications || [];
+            pendingPairs = data.pending_pairs || [];
+            devices = data.devices || [];
+            clipboard = data.clipboard || [];
+            settings = data.settings || settings;
+            if (settings.ai_enabled !== undefined) {
+                aiEnabled = Boolean(settings.ai_enabled);
+            }
+        });
+    }
+
+    function _applyAiPayload(data) {
+        if (!data || !data.ok) return;
+        if (data.ai_enabled !== undefined) aiEnabled = Boolean(data.ai_enabled);
+        if (data.config) aiConfig = data.config;
+        if (data.oauth) aiOauth = data.oauth;
+        if (data.models) aiModels = data.models;
+        if (data.session) aiSession = data.session;
+        if (data.sessions) aiSessions = data.sessions;
+        if (data.history) {
+            aiHistory = data.history;
+            aiHistoryUpdated();
+        }
+        if (data.memories) aiMemories = data.memories;
+        aiBusy = Boolean(data.busy);
+        oauthBusy = Boolean(data.oauth_busy);
+        liveStatus = data.live_status || "";
+    }
+
+    function refreshAi(fetchModels) {
+        request("GET", "/api/ai/state?fetch_models=" + (fetchModels ? "1" : "0"), null, function(code, data) {
+            if (code === 200 && data && data.ok) {
+                _applyAiPayload(data);
+            }
+        });
+    }
+
+    function pollAiLive() {
+        if (!aiBusy && !oauthBusy) return;
+        request("GET", "/api/ai/live", null, function(code, data) {
+            if (code !== 200 || !data) return;
+            const wasBusy = aiBusy;
+            const wasOauth = oauthBusy;
+            aiBusy = Boolean(data.busy);
+            oauthBusy = Boolean(data.oauth_busy);
+            liveStatus = data.live_status || "";
+            if (data.history && Array.isArray(data.history)) {
+                aiHistory = data.history;
+                aiHistoryUpdated();
+            }
+            if ((wasBusy && !aiBusy) || (wasOauth && !oauthBusy)) {
+                refreshAi(false);
+                if (wasOauth && !oauthBusy && data.oauth_result) {
+                    showToast(data.oauth_result.ok ? "Signed in to OpenAI" : (data.oauth_result.error || "Sign-in failed"), !data.oauth_result.ok);
+                }
+            }
+        });
+    }
+
+    function runAction(actionName, extra, cb) {
+        const payload = Object.assign({ action: actionName }, extra || {});
+        request("POST", "/api/action", payload, function(code, data) {
+            if (data && data.message) showToast(data.message, !data.ok);
+            refreshState(false);
+            if (actionName === "set_ai_enabled") refreshAi(false);
+            if (cb) cb(data);
+        });
+    }
+
+    function sendAiMessage(text) {
+        const clean = String(text || "").trim();
+        if (!clean || aiBusy) return;
+        // Optimistic user bubble
+        const next = aiHistory.slice();
+        next.push({ role: "user", text: clean, timestamp: Qt.formatTime(new Date(), "hh:mm"), actions: [], steps: [] });
+        aiHistory = next;
+        aiBusy = true;
+        liveStatus = "Sending…";
+        aiHistoryUpdated();
+
+        request("POST", "/api/ai/send", { text: clean, session_id: aiSession.id || "" }, function(code, data) {
+            if (code !== 200 || !data || !data.ok) {
+                aiBusy = false;
+                liveStatus = "";
+                showToast((data && data.error) || "Failed to send message", true);
+                refreshAi(false);
+            }
+        });
+    }
+
+    function aiSessionAction(action, id, title) {
+        request("POST", "/api/ai/session", { action: action, id: id || "", title: title || "" }, function(code, data) {
+            if (code === 200 && data && data.ok) {
+                _applyAiPayload(data);
+                if (action === "delete") showToast("Chat deleted", false);
+                else if (action === "rename") showToast("Chat renamed", false);
+            }
+        });
+    }
+
+    function saveAiConfig(patch, toastMsg) {
+        request("POST", "/api/ai/config", patch || {}, function(code, data) {
+            if (code === 200 && data && data.ok) {
+                _applyAiPayload(data);
+                if (toastMsg) showToast(toastMsg, false);
+            } else {
+                showToast((data && data.error) || "Failed to save AI settings", true);
+            }
+        });
+    }
+
+    function refreshAiModels() {
+        showToast("Refreshing models…", false);
+        request("POST", "/api/ai/models", {}, function(code, data) {
+            if (code === 200 && data && data.ok) {
+                _applyAiPayload(data);
+                showToast("Models updated", false);
+            }
+        });
+    }
+
+    function startOpenAiOAuth() {
+        oauthBusy = true;
+        showToast("Opening OpenAI sign-in in browser…", false);
+        request("POST", "/api/ai/oauth", {}, function(code, data) {
+            if (code !== 200 || !data || !data.ok) {
+                oauthBusy = false;
+                showToast((data && data.error) || "Could not start OpenAI sign-in", true);
+            }
+        });
+    }
+
+    function saveMemory(title, content, filename) {
+        request("POST", "/api/ai/memory", { action: "save", title: title, content: content, filename: filename || "" }, function(code, data) {
+            if (code === 200 && data && data.ok) {
+                _applyAiPayload(data);
+                showToast("Memory saved", false);
+            } else {
+                showToast((data && data.error) || "Could not save memory", true);
+            }
+        });
+    }
+
+    function deleteMemory(filename) {
+        request("POST", "/api/ai/memory", { action: "delete", filename: filename }, function(code, data) {
+            if (code === 200 && data && data.ok) {
+                _applyAiPayload(data);
+                showToast("Memory deleted", false);
+            }
+        });
+    }
+}

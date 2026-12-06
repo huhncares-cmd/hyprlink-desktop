@@ -61,16 +61,15 @@ class HyprLinkDesktopTests(unittest.TestCase):
         self.assertEqual(cls_cur, [["hyprctl", "dispatch", "movecursor", "500", "300"]])
 
     def test_standalone_capabilities_and_ai_toggle(self) -> None:
-        # Standalone default: no ai_agent configured -> ai is unavailable and disabled
+        # Standalone default: built-in AI backend is available, but disabled until user enables it
         caps = config.capabilities()
-        self.assertFalse(caps["ai_available"])
+        self.assertTrue(caps["ai_available"])
         self.assertFalse(caps["ai"])
 
-        # Configure dummy agent script -> available & enabled by default
-        dummy = self.tmp / "dummy-ai.py"
-        dummy.write_text("#!/usr/bin/env python3\nprint('{}')\n", encoding="utf-8")
-        config.save_user_config({"ai_agent": str(dummy)})
-        self.assertTrue(config.capabilities()["ai_available"])
+        # Enable AI via toggle (no dotfiles required!)
+        res = config.set_ai_enabled(True)
+        self.assertTrue(res["ai_available"])
+        self.assertTrue(res["ai_enabled"])
         self.assertTrue(config.capabilities()["ai"])
 
         # Disable AI via toggle
@@ -79,10 +78,28 @@ class HyprLinkDesktopTests(unittest.TestCase):
         self.assertFalse(res["ai_enabled"])
         self.assertFalse(config.capabilities()["ai"])
 
-        # Re-enable AI
-        res = config.set_ai_enabled(True)
-        self.assertTrue(res["ai_enabled"])
-        self.assertTrue(config.capabilities()["ai"])
+        # Built-in AI storage: session create, rename, delete + credential config update
+        from hyprlink_desktop import ai_storage, theme as theme_mod
+
+        s1 = ai_storage.create_session()
+        ai_storage.rename_session(s1["id"], "My Standalone Chat")
+        loaded = ai_storage.load_session(s1["id"])
+        self.assertEqual(loaded["title"], "My Standalone Chat")
+        ai_storage.delete_session(s1["id"])
+        self.assertIsNone(ai_storage.load_session(s1["id"]))
+
+        cfg, refetch = ai_storage.apply_config_update(
+            {"provider": "custom", "base_url": "http://localhost:11434/v1", "api_keys": {"custom": "test-key"}}
+        )
+        self.assertTrue(refetch)
+        self.assertEqual(cfg["provider"], "custom")
+        self.assertEqual(cfg["base_url"], "http://localhost:11434/v1")
+        self.assertEqual(cfg["api_keys"]["custom"], "test-key")
+
+        pal = theme_mod.resolve_theme()
+        self.assertIn("bgBase", pal)
+        self.assertIn("accent", pal)
+        self.assertIn("source", pal)
 
     def test_tokens_rate_limiter_and_ec_vault_pairing(self) -> None:
         cfg = sec.load_config()

@@ -5,16 +5,16 @@
 <h1 align="center">hyprlink-desktop</h1>
 
 <p align="center">
-  Standalone HTTPS/TLS desktop daemon, native GTK4/Libadwaita GUI, and CLI for Hyprland and the <a href="https://github.com/huhncares-cmd/hyprlink">HyprLink</a> Android app.
+  Standalone HTTPS/TLS desktop daemon, native Qt6/QML desktop app, and CLI for Hyprland and the <a href="https://github.com/huhncares-cmd/hyprlink">HyprLink</a> Android app.
 </p>
 
 <p align="center">
-  <code>Python 3</code> · <code>GTK4 / Libadwaita GUI</code> · <code>Hyprland Lua &amp; Classic</code> · <code>TLS-Pinned</code> · <code>PAM + EC P-256 Vault</code> · <code>GPLv3</code>
+  <code>Python 3</code> · <code>Qt6 / QML GUI</code> · <code>Built-in AI Assistant</code> · <code>Hyprland Lua &amp; Classic</code> · <code>TLS-Pinned</code> · <code>GPLv3</code>
 </p>
 
 ---
 
-Connect your Android phone directly to your Hyprland Linux desktop over your local network — no cloud relay, no trackers, no third-party servers. Includes a background `systemd --user` service, a native GTK4/Libadwaita desktop app (`hyprlink gui`), interactive desktop notifications, and a full CLI.
+Connect your Android phone directly to your Hyprland Linux desktop over your local network — no cloud relay, no trackers, no third-party servers. Includes a background `systemd --user` service, a native Qt6/QML desktop app (`hyprlink gui`) that automatically adapts to your desktop theme, a built-in standalone AI Assistant (OpenAI OAuth, OpenAI API, Gemini, Ollama/OpenRouter), interactive desktop notifications, and a full CLI.
 
 > **Looking for the most seamless desktop experience?** Pair `hyprlink-desktop` with [`huhncares-cmd/dotfiles`](https://github.com/huhncares-cmd/dotfiles) for native Quickshell top-bar integration, inline notification replies, dynamic wallpaper palette sync across phone & desktop, calendar sync, and the local AI assistant sidebar. You can install just the Quickshell bar via `./stow_all.sh quickshell hyprlink`.
 
@@ -23,8 +23,8 @@ Connect your Android phone directly to your Hyprland Linux desktop over your loc
 <table>
   <tr>
     <td width="54%" valign="top">
-      <img src="assets/screenshots/desktop-gui.png" alt="HyprLink Desktop GTK4/Libadwaita companion app">
-      <p align="center"><sub>Standalone GTK4 / Libadwaita desktop app (<code>hyprlink gui</code>)</sub></p>
+      <img src="assets/screenshots/desktop-gui.png" alt="HyprLink Desktop Qt6/QML companion app">
+      <p align="center"><sub>Standalone Qt6 / QML desktop app (<code>hyprlink gui</code>) with automatic theme sync</sub></p>
     </td>
     <td width="46%" valign="top">
       <img src="assets/screenshots/desktop-notification.png" alt="Mirrored Android notification with clickable quick actions">
@@ -62,7 +62,7 @@ Connect your Android phone directly to your Hyprland Linux desktop over your loc
 
 ```mermaid
 flowchart LR
-    Phone["HyprLink Android App\n(F-Droid)"] <-->|"HTTPS :8765 (TLS-pinned)\nUDP :8766 (LAN Discovery)"| Daemon["hyprlink-desktop\nDaemon · GTK4 GUI · CLI"]
+    Phone["HyprLink Android App\n(F-Droid)"] <-->|"HTTPS :8765 (TLS-pinned)\nUDP :8766 (LAN Discovery)"| Daemon["hyprlink-desktop\nDaemon · Qt6/QML GUI · CLI"]
 
     subgraph Core ["Standalone Desktop Bridge"]
         Daemon --> Input["/dev/uinput Mouse & Keyboard\n+ Hyprland Lua / Classic Dispatch"]
@@ -81,7 +81,7 @@ flowchart LR
 
 | Category | Capabilities |
 |---|---|
-| **Desktop GUI & System Tray** | Native GTK4 / Libadwaita app (`hyprlink gui`) with Overview, searchable Clipboard, AI Assistant chat, and Settings — plus a native `StatusNotifierItem` system-tray icon with quick actions for Waybar, KDE, GNOME, and any desktop without Quickshell |
+| **Desktop GUI & System Tray** | Native Qt6 / QML studio app (`hyprlink gui`) that auto-syncs with your desktop theme (Quickshell, pywal, KDE, XDG Portal), featuring Overview, searchable Clipboard, full standalone AI Assistant (sessions, credentials, OAuth, memory), and Settings — plus a native `StatusNotifierItem` system-tray icon |
 | **Input & Control** | Virtual `/dev/uinput` mouse, touchpad, scroll, and keyboard; Hyprland window/workspace control (auto-detects `hyprland.lua` vs `hyprland.conf`); custom Macro Pad profiles |
 | **Live Screen & Audio** | Low-latency MJPEG desktop stream via `grim` (per-monitor or focused output) and raw PCM desktop audio capture via PipeWire |
 | **Clipboard Bridge** | Native Wayland `wlr-data-control` reader/writer for text, images, and copied files; automatically ignores password-manager secrets (`x-kde-passwordManagerHint`) |
@@ -99,7 +99,7 @@ flowchart LR
 
 ### Arch Linux (AUR)
 
-Install `hyprlink-desktop` with `yay` — all runtime and GTK4 GUI dependencies are handled automatically:
+Install `hyprlink-desktop` with `yay` — all runtime and Qt6/QML GUI dependencies are handled automatically:
 
 ```bash
 yay -S hyprlink-desktop
@@ -123,7 +123,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput
 ## CLI reference
 
 ```bash
-hyprlink gui                      # Launch the GTK4 / Libadwaita desktop app
+hyprlink gui                      # Launch the Qt6 / QML desktop app
 hyprlink serve                    # Run HTTPS server (:8765) + UDP discovery (:8766) in foreground
 hyprlink start | stop | restart   # Manage background daemon
 hyprlink status                   # Print URL, LAN IPs, TLS fingerprint, paired devices, capabilities

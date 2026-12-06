@@ -1,0 +1,5 @@
+module HyprViews
+OverviewView 1.0 OverviewView.qml
+ClipboardView 1.0 ClipboardView.qml
+AssistantView 1.0 AssistantView.qml
+SettingsView 1.0 SettingsView.qml

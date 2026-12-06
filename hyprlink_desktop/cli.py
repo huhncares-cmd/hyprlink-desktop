@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> None:
         description="HyprLink Desktop daemon & CLI (HTTPS/TLS bridge for Hyprland + Android)",
     )
     p.add_argument("--version", action="version", version=f"hyprlink-desktop {VERSION}")
-    p.add_argument("--gui", action="store_true", help="open the GTK4/Libadwaita desktop app")
+    p.add_argument("--gui", action="store_true", help="open the Qt6/QML desktop app")
     p.add_argument("--send-file", action="store_true", help="with --gui, open the Send File dialog immediately")
     p.add_argument("--tray", action="store_true", help="run the StatusNotifierItem system-tray icon")
     p.add_argument("--serve", action="store_true", help="run the HTTPS server in the foreground")
