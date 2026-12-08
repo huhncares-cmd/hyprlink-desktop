@@ -62,7 +62,7 @@ Connect your Android phone directly to your Hyprland Linux desktop over your loc
 
 ```mermaid
 flowchart LR
-    Phone["HyprLink Android App\n(F-Droid)"] <-->|"HTTPS :8765 (TLS-pinned)\nUDP :8766 (LAN Discovery)"| Daemon["hyprlink-desktop\nDaemon · Qt6/QML GUI · CLI"]
+    Phone["HyprLink Android App\n(Flutter + Kotlin)"] <-->|"HTTPS :8765 (TLS-pinned)\nUDP :8766 (LAN Discovery)"| Daemon["hyprlink-desktop\nDaemon · Qt6/QML GUI · CLI"]
 
     subgraph Core ["Standalone Desktop Bridge"]
         Daemon --> Input["/dev/uinput Mouse & Keyboard\n+ Hyprland Lua / Classic Dispatch"]
@@ -111,7 +111,7 @@ Launch the desktop app from your application launcher (**HyprLink**) or run `hyp
 
 ### Android App
 
-Install [**HyprLink**](https://github.com/huhncares-cmd/hyprlink) on your phone via **F-Droid**. Open the app on the same Wi-Fi network — it discovers your desktop automatically over LAN UDP (`:8766`).
+Build and install [**HyprLink**](https://github.com/huhncares-cmd/hyprlink) on your phone from source (see the build instructions in its README). Open the app on the same Wi-Fi network — it discovers your desktop automatically over LAN UDP (`:8766`).
 
 ## CLI reference
 
