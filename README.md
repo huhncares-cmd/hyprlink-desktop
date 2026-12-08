@@ -97,24 +97,17 @@ flowchart LR
 
 ## Installation
 
-### Arch Linux (AUR)
+### Arch Linux (via `makepkg -si`)
 
-Install `hyprlink-desktop` with `yay` — all runtime and Qt6/QML GUI dependencies are handled automatically:
-
-```bash
-yay -S hyprlink-desktop
-systemctl --user enable --now hyprlink.service
-```
-
-Launch the desktop app from your application launcher (**HyprLink**) or run `hyprlink gui`.
-
-### Manual installation (from source)
+Clone the repository and build/install the native Arch package with `makepkg -si` — it resolves all runtime and Qt6/QML GUI dependencies automatically, installs the `/dev/uinput` udev rule, and registers `hyprlink-desktop` cleanly in `pacman` (so you can inspect or uninstall it anytime via `pacman -R hyprlink-desktop`):
 
 ```bash
 git clone https://github.com/huhncares-cmd/hyprlink-desktop.git
 cd hyprlink-desktop/packaging/aur && makepkg -si
 systemctl --user enable --now hyprlink.service
 ```
+
+Launch the desktop app from your application launcher (**HyprLink**) or run `hyprlink gui`.
 
 ### Android App
 
@@ -139,7 +132,7 @@ hyprlink phone status | scrcpy    # Connected phone info or launch scrcpy
 hyprlink clipboard list           # Desktop clipboard history
 ```
 
-## Dotfiles integration hooks (`~/.config/hyprlink/config.json`)
+## Quickshell integration hooks (`~/.config/hyprlink/config.json`)
 
 Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant disabled until toggled on in Settings. The hooks below connect `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) (`./stow_all.sh quickshell hyprlink`) to integrate the Quickshell bar, live wallpaper palette sync, calendar, and docked AI sidebar:
 

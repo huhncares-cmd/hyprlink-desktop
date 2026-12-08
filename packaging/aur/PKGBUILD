@@ -1,4 +1,4 @@
-# Maintainer: huhncares <https://github.com/huhncares-cmd>
+# Maintainer: Raphael Matjeschk <https://github.com/huhncares-cmd>
 pkgname=hyprlink-desktop
 pkgver=1.0.0
 pkgrel=1
@@ -24,6 +24,11 @@ depends=(
   'android-tools'
   'wofi'
   'wl-clipboard'
+)
+optdepends=(
+  'python-pillow: resize desktop screen captures for the built-in AI assistant'
+  'brightnessctl: fallback display brightness control'
+  'avahi: mDNS discovery for one-click Wireless ADB pairing'
 )
 makedepends=(
   'python-build'
