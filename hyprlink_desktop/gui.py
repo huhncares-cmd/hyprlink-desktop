@@ -221,10 +221,26 @@ def _handle_action(body: dict) -> dict:
         subprocess.Popen(["xdg-open", str(d)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=qc.wayland_env())
         return {"ok": True, "message": f"Opened {d}"}
     if act == "copy_text":
+        media_id = str(body.get("media_id") or "").strip()
+        if media_id:
+            info = desk.clipboard_media_file(media_id)
+            if info:
+                p, mime, fname = info
+                res = desk.write_clipboard_media(p.read_bytes(), mime, fname, source="desktop")
+                return {"ok": bool(res.get("ok")), "message": f"Copied {fname}" if res.get("ok") else str(res.get("error") or "Copy failed")}
+            return {"ok": False, "message": "Media no longer cached"}
         txt = str(body.get("text") or "")
         desk.write_clipboard(txt)
         return {"ok": True, "message": "Copied to clipboard"}
     if act == "send_clip_item":
+        media_id = str(body.get("media_id") or "").strip()
+        if media_id:
+            info = desk.clipboard_media_file(media_id)
+            if info:
+                p, _, fname = info
+                res = desk.phone_share_file(str(p))
+                return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or f"Sent {fname} to phone"}
+            return {"ok": False, "message": "Media no longer cached"}
         txt = str(body.get("text") or "")
         if txt:
             desk.write_clipboard(txt)
@@ -295,8 +311,11 @@ def _start_local_bridge(token: str, bs: _BridgeState) -> tuple[socketserver.Thre
         def log_message(self, *_):
             pass
 
-        def _auth_ok(self) -> bool:
-            return secrets.compare_digest(self.headers.get("X-HyprLink-UI-Token", ""), token)
+        def _auth_ok(self, query_token: str = "") -> bool:
+            hdr = self.headers.get("X-HyprLink-UI-Token", "")
+            if hdr and secrets.compare_digest(hdr, token):
+                return True
+            return bool(query_token) and secrets.compare_digest(query_token, token)
 
         def _send_json(self, code: int, payload: dict) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -318,16 +337,32 @@ def _start_local_bridge(token: str, bs: _BridgeState) -> tuple[socketserver.Thre
                 return {}
 
         def do_GET(self):
-            if not self._auth_ok():
-                self._send_json(403, {"ok": False, "error": "Forbidden"})
-                return
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
             path = parsed.path
+            qtoken = qs.get("token", [""])[0] if path == "/api/clipboard/media" else ""
+            if not self._auth_ok(qtoken):
+                self._send_json(403, {"ok": False, "error": "Forbidden"})
+                return
 
             try:
                 if path == "/api/theme":
                     self._send_json(200, {"ok": True, "theme": theme_mod.resolve_theme()})
+                elif path == "/api/clipboard/media":
+                    media_id = qs.get("id", [""])[0]
+                    info = desk.clipboard_media_file(media_id)
+                    if not info:
+                        self._send_json(404, {"ok": False, "error": "Not found"})
+                        return
+                    fpath, mime, _ = info
+                    raw = fpath.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Cache-Control", "private, max-age=300")
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
                 elif path == "/api/state":
                     full = (qs.get("full", ["0"])[0] == "1")
                     self._send_json(200, _collect_state(full=full, bs=bs))

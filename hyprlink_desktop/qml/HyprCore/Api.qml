@@ -66,6 +66,11 @@ QtObject {
         toastSeq += 1;
     }
 
+    function clipboardMediaUrl(mediaId) {
+        if (!baseUrl || !mediaId) return "";
+        return baseUrl + "/api/clipboard/media?id=" + encodeURIComponent(String(mediaId)) + "&token=" + encodeURIComponent(token);
+    }
+
     function request(method, path, body, cb) {
         if (!baseUrl) return;
         const xhr = new XMLHttpRequest();
