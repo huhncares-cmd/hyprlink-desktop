@@ -2,4 +2,8 @@ module HyprViews
 OverviewView 1.0 OverviewView.qml
 ClipboardView 1.0 ClipboardView.qml
 AssistantView 1.0 AssistantView.qml
+AssistantSessionsSidebar 1.0 AssistantSessionsSidebar.qml
+AssistantSettingsPanel 1.0 AssistantSettingsPanel.qml
+AssistantMemoryPanel 1.0 AssistantMemoryPanel.qml
+AssistantChatPanel 1.0 AssistantChatPanel.qml
 SettingsView 1.0 SettingsView.qml

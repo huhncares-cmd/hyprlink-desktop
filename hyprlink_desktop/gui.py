@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
+from typing import Callable
 
 from . import ai_agent
 from . import ai_storage
@@ -75,7 +76,6 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         pid = int((config.runtime_dir() / "bridge.pid").read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         pid = None
-    # Refresh full ADB check when requested or when cached ADB status is older than 12s
     stale_adb = bs is not None and (bs.adb_checked_at > 0 and (time.time() - bs.adb_checked_at) > 12.0)
     if full or stale_adb:
         phone = desk.phone_status()
@@ -87,9 +87,6 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         phone = _fast_phone_snapshot(bs)
     raw_notifs = desk.phone_notifications()
     notifs = raw_notifs.get("notifications") if isinstance(raw_notifs, dict) else (raw_notifs if isinstance(raw_notifs, list) else [])
-    pending = sec.pending_pair_requests()
-    devices = sec.list_devices()
-    clip = desk.clipboard_history()
     cfg = config.load_user_config()
     return {
         "ok": True,
@@ -103,9 +100,9 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         },
         "phone": phone,
         "notifications": notifs[:25],
-        "pending_pairs": pending,
-        "devices": devices,
-        "clipboard": clip[:40],
+        "pending_pairs": sec.pending_pair_requests(),
+        "devices": sec.list_devices(),
+        "clipboard": desk.clipboard_history()[:40],
         "settings": {
             "tray_icon": config.tray_icon_enabled(),
             "theme_sync": config.theme_sync_enabled(),
@@ -174,363 +171,433 @@ def _ai_state_snapshot(bs: _BridgeState, fetch_models: bool = False) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Declarative action dispatch for POST /api/action
+# ---------------------------------------------------------------------------
+def _strip_file_url(raw: str) -> str:
+    val = (raw or "").strip()
+    return urllib.parse.unquote(urllib.parse.urlparse(val).path) if val.startswith("file://") else val
+
+
+def _act_daemon_start(_body: dict) -> dict:
+    res = server_mod.start_daemon(force=True)
+    return {"ok": True, "message": "Daemon started" if res.get("running") else "Could not start daemon"}
+
+
+def _act_daemon_stop(_body: dict) -> dict:
+    server_mod.stop_daemon(disable=False)
+    return {"ok": True, "message": "Daemon stopped"}
+
+
+def _act_daemon_restart(_body: dict) -> dict:
+    server_mod.stop_daemon(disable=False)
+    res = server_mod.start_daemon(force=True)
+    return {"ok": True, "message": "Daemon restarted" if res.get("running") else "Restart failed"}
+
+
+def _act_send_file(body: dict) -> dict:
+    res = desk.phone_share_file(_strip_file_url(str(body.get("path") or "")))
+    return {"ok": True, "message": res.get("action_message") or "File queued"}
+
+
+def _act_scrcpy(body: dict) -> dict:
+    pkg = str(body.get("package") or "").strip()
+    app_name = str(body.get("app_name") or "").strip()
+    res = desk.launch_scrcpy(package=pkg, app_name=app_name) if pkg else desk.launch_scrcpy()
+    return {
+        "ok": bool(res.get("ok", True)),
+        "adb_missing": bool(res.get("adb_missing")),
+        "message": res.get("action_message") or res.get("error") or f"Opening {app_name or pkg or 'phone'}",
+    }
+
+
+def _act_copy_text(body: dict) -> dict:
+    media_id = str(body.get("media_id") or "").strip()
+    if media_id:
+        info = desk.clipboard_media_file(media_id)
+        if not info:
+            return {"ok": False, "message": "Media no longer cached"}
+        p, mime, fname = info
+        res = desk.write_clipboard_media(p.read_bytes(), mime, fname, source="desktop")
+        return {"ok": bool(res.get("ok")), "message": f"Copied {fname}" if res.get("ok") else str(res.get("error") or "Copy failed")}
+    desk.write_clipboard(str(body.get("text") or ""))
+    return {"ok": True, "message": "Copied to clipboard"}
+
+
+def _act_send_clip_item(body: dict) -> dict:
+    media_id = str(body.get("media_id") or "").strip()
+    if media_id:
+        info = desk.clipboard_media_file(media_id)
+        if not info:
+            return {"ok": False, "message": "Media no longer cached"}
+        p, _, fname = info
+        res = desk.phone_share_file(str(p))
+        return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or f"Sent {fname} to phone"}
+    txt = str(body.get("text") or "")
+    if txt:
+        desk.write_clipboard(txt)
+        desk.phone_send_clipboard()
+    return {"ok": True, "message": "Sent to phone"}
+
+
+def _act_pair_decision(body: dict, *, approve: bool) -> dict:
+    rid = str(body.get("id") or "")
+    res = sec.decide_pair_request(rid, approve=approve)
+    if res.get("ok"):
+        sec.audit("desktop-gui", "PAIR_APPROVED" if approve else "PAIR_DENIED", rid)
+    msg = ("Device paired!" if res.get("ok") else str(res.get("error") or "Failed")) if approve else "Pairing denied"
+    return {"ok": bool(res.get("ok")), "message": msg}
+
+
+def _act_set_module(body: dict) -> dict:
+    mod = str(body.get("module") or "").strip()
+    enabled = bool(body.get("enabled"))
+    if mod not in config.DEFAULT_MODULES:
+        return {"ok": False, "message": f"Unknown module: {mod}"}
+    config.set_module_enabled(mod, enabled)
+    return {"ok": True, "modules": config.modules(), "message": f"{mod.replace('_', ' ').title()} {'enabled' if enabled else 'disabled'}"}
+
+
+def _act_set_shared_dir(body: dict) -> dict:
+    raw_dir = _strip_file_url(str(body.get("path") or ""))
+    if not raw_dir:
+        return {"ok": False, "message": "No folder selected"}
+    target = Path(raw_dir).expanduser().resolve()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "message": f"Cannot use folder: {exc}"}
+    config.save_user_config({"shared_dir": str(target)})
+    return {"ok": True, "message": f"Received files folder set to {target}"}
+
+
+def _act_set_hyprland_mode(body: dict) -> dict:
+    mode = str(body.get("mode") or "auto").strip().lower()
+    if mode not in ("auto", "lua", "classic"):
+        return {"ok": False, "message": "Invalid mode"}
+    config.save_user_config({"hyprland_mode": mode})
+    qc._HYPR_LUA_DETECTED = None
+    return {"ok": True, "message": f"Hyprland mode set to {mode}"}
+
+
+def _act_open_shared_dir(_body: dict) -> dict:
+    d = config.shared_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    subprocess.Popen(["xdg-open", str(d)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=qc.wayland_env())
+    return {"ok": True, "message": f"Opened {d}"}
+
+
+def _act_device_revoke(body: dict) -> dict:
+    did = str(body.get("id") or "")
+    removed = sec.revoke_devices(did)
+    if removed:
+        sec.audit("desktop-gui", "DEVICE_REVOKED", did)
+    return {"ok": bool(removed), "message": "Device revoked" if removed else "Device not found"}
+
+
+def _act_set_bind_host(body: dict) -> dict:
+    ok, detail = config.set_bind_host(str(body.get("host") or ""))
+    if not ok:
+        return {"ok": False, "message": detail}
+    return {"ok": True, "bind_host": detail, "message": f"Listen address set to {detail} (restart daemon to apply)"}
+
+
+def _act_lock_vault(_body: dict) -> dict:
+    sec.rotate_vault_secret()
+    sec.audit("desktop-gui", "VAULT_LOCKED")
+    return {"ok": True, "message": "All active 2FA vault sessions locked"}
+
+
+_ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
+    "daemon_start": _act_daemon_start,
+    "daemon_stop": _act_daemon_stop,
+    "daemon_restart": _act_daemon_restart,
+    "send_clipboard": lambda _: {"ok": True, "message": desk.phone_send_clipboard().get("action_message") or "Clipboard sent"},
+    "send_file": _act_send_file,
+    "scrcpy": _act_scrcpy,
+    "scrcpy_app": _act_scrcpy,
+    "setup_uinput": lambda _: (
+        lambda r: {"ok": bool(r.get("ok")), "uinput_ready": bool(r.get("uinput_ready")), "message": r.get("message") or ""}
+    )(desk.setup_uinput_permission()),
+    "adb_pair": lambda b: (
+        lambda r: {"ok": bool(r.get("ok")), "adb_paired": bool(r.get("adb_paired")), "message": r.get("action_message") or r.get("error") or ""}
+    )(desk.pair_wireless_adb(str(b.get("host_port") or ""), str(b.get("code") or ""))),
+    "ring_phone": lambda _: {"ok": True, "message": desk.phone_ping().get("action_message") or "Ringing phone…"},
+    "open_shared_dir": _act_open_shared_dir,
+    "copy_text": _act_copy_text,
+    "send_clip_item": _act_send_clip_item,
+    "pair_approve": lambda b: _act_pair_decision(b, approve=True),
+    "pair_deny": lambda b: _act_pair_decision(b, approve=False),
+    "device_revoke": _act_device_revoke,
+    "set_tray": lambda b: (config.save_user_config({"tray_icon": bool(b.get("enabled"))}), {"ok": True, "message": "Tray icon updated (restart daemon to apply)"})[1],
+    "set_theme_sync": lambda b: (
+        lambda v: (config.save_user_config({"theme_sync": v}), {"ok": True, "message": "Automatic theme sync enabled" if v else "Automatic theme sync disabled"})[1]
+    )(bool(b.get("enabled"))),
+    "set_phone_notifications": lambda b: (
+        lambda v: (config.set_module_enabled("notifications", v), {"ok": True, "message": "Phone notifications enabled" if v else "Phone notifications muted"})[1]
+    )(bool(b.get("enabled"))),
+    "set_module": _act_set_module,
+    "reset_modules": lambda _: (config.reset_modules(), {"ok": True, "modules": config.modules(), "message": "Modules reset to defaults"})[1],
+    "set_strict_vault": lambda b: (
+        lambda v: {"ok": True, "strict_vault": v, "message": "Strict 2FA Vault enabled" if v else "Strict 2FA Vault disabled"}
+    )(config.set_strict_vault(bool(b.get("enabled")))),
+    "set_discovery": lambda b: (
+        lambda v: {"ok": True, "discovery": v, "message": "LAN auto-discovery enabled" if v else "LAN auto-discovery disabled"}
+    )(config.set_discovery_enabled(bool(b.get("enabled")))),
+    "set_bind_host": _act_set_bind_host,
+    "lock_vault": _act_lock_vault,
+    "clear_notifications": lambda _: (desk.clear_phone_notifications(), {"ok": True, "message": "Notifications cleared"})[1],
+    "set_shared_dir": _act_set_shared_dir,
+    "set_ai_enabled": lambda b: (
+        lambda v: (config.set_ai_enabled(v), {"ok": True, "message": "AI Assistant enabled" if v else "AI Assistant disabled"})[1]
+    )(bool(b.get("enabled"))),
+    "set_hyprland_mode": _act_set_hyprland_mode,
+}
+
+
 def _handle_action(body: dict) -> dict:
     act = str(body.get("action") or "").strip()
-    if act == "daemon_start":
-        res = server_mod.start_daemon(force=True)
-        return {"ok": True, "message": "Daemon started" if res.get("running") else "Could not start daemon"}
-    if act == "daemon_stop":
-        server_mod.stop_daemon(disable=False)
-        return {"ok": True, "message": "Daemon stopped"}
-    if act == "daemon_restart":
-        server_mod.stop_daemon(disable=False)
-        res = server_mod.start_daemon(force=True)
-        return {"ok": True, "message": "Daemon restarted" if res.get("running") else "Restart failed"}
-    if act == "send_clipboard":
-        res = desk.phone_send_clipboard()
-        return {"ok": True, "message": res.get("action_message") or "Clipboard sent"}
-    if act == "send_file":
-        raw_path = str(body.get("path") or "").strip()
-        if raw_path.startswith("file://"):
-            raw_path = urllib.parse.unquote(urllib.parse.urlparse(raw_path).path)
-        res = desk.phone_share_file(raw_path)
-        return {"ok": True, "message": res.get("action_message") or "File queued"}
-    if act == "scrcpy":
-        res = desk.launch_scrcpy()
-        return {
-            "ok": bool(res.get("ok", True)),
-            "adb_missing": bool(res.get("adb_missing")),
-            "message": res.get("action_message") or res.get("error") or "Opening phone screen",
-        }
-    if act == "scrcpy_app":
-        pkg = str(body.get("package") or "").strip()
-        app_name = str(body.get("app_name") or "").strip()
-        res = desk.launch_scrcpy(package=pkg, app_name=app_name)
-        return {
-            "ok": bool(res.get("ok", True)),
-            "adb_missing": bool(res.get("adb_missing")),
-            "message": res.get("action_message") or res.get("error") or f"Opening {app_name or pkg or 'phone'}",
-        }
-    if act == "setup_uinput":
-        res = desk.setup_uinput_permission()
-        return {"ok": bool(res.get("ok")), "uinput_ready": bool(res.get("uinput_ready")), "message": res.get("message") or ""}
-    if act == "adb_pair":
-        res = desk.pair_wireless_adb(str(body.get("host_port") or ""), str(body.get("code") or ""))
-        return {"ok": bool(res.get("ok")), "adb_paired": bool(res.get("adb_paired")), "message": res.get("action_message") or res.get("error") or ""}
-    if act == "ring_phone":
-        res = desk.phone_ping()
-        return {"ok": True, "message": res.get("action_message") or "Ringing phone…"}
-    if act == "open_shared_dir":
-        d = config.shared_dir()
-        d.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen(["xdg-open", str(d)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=qc.wayland_env())
-        return {"ok": True, "message": f"Opened {d}"}
-    if act == "copy_text":
-        media_id = str(body.get("media_id") or "").strip()
-        if media_id:
-            info = desk.clipboard_media_file(media_id)
-            if info:
-                p, mime, fname = info
-                res = desk.write_clipboard_media(p.read_bytes(), mime, fname, source="desktop")
-                return {"ok": bool(res.get("ok")), "message": f"Copied {fname}" if res.get("ok") else str(res.get("error") or "Copy failed")}
-            return {"ok": False, "message": "Media no longer cached"}
-        txt = str(body.get("text") or "")
-        desk.write_clipboard(txt)
-        return {"ok": True, "message": "Copied to clipboard"}
-    if act == "send_clip_item":
-        media_id = str(body.get("media_id") or "").strip()
-        if media_id:
-            info = desk.clipboard_media_file(media_id)
-            if info:
-                p, _, fname = info
-                res = desk.phone_share_file(str(p))
-                return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or f"Sent {fname} to phone"}
-            return {"ok": False, "message": "Media no longer cached"}
-        txt = str(body.get("text") or "")
-        if txt:
-            desk.write_clipboard(txt)
-            desk.phone_send_clipboard()
-        return {"ok": True, "message": "Sent to phone"}
-    if act == "pair_approve":
-        rid = str(body.get("id") or "")
-        res = sec.decide_pair_request(rid, approve=True)
-        if res.get("ok"):
-            sec.audit("desktop-gui", "PAIR_APPROVED", rid)
-        return {"ok": bool(res.get("ok")), "message": "Device paired!" if res.get("ok") else str(res.get("error") or "Failed")}
-    if act == "pair_deny":
-        rid = str(body.get("id") or "")
-        res = sec.decide_pair_request(rid, approve=False)
-        if res.get("ok"):
-            sec.audit("desktop-gui", "PAIR_DENIED", rid)
-        return {"ok": bool(res.get("ok")), "message": "Pairing denied"}
-    if act == "device_revoke":
-        did = str(body.get("id") or "")
-        removed = sec.revoke_devices(did)
-        if removed:
-            sec.audit("desktop-gui", "DEVICE_REVOKED", did)
-        return {"ok": bool(removed), "message": "Device revoked" if removed else "Device not found"}
-    if act == "set_tray":
-        enabled = bool(body.get("enabled"))
-        config.save_user_config({"tray_icon": enabled})
-        return {"ok": True, "message": "Tray icon updated (restart daemon to apply)"}
-    if act == "set_theme_sync":
-        enabled = bool(body.get("enabled"))
-        config.save_user_config({"theme_sync": enabled})
-        return {"ok": True, "message": "Automatic theme sync enabled" if enabled else "Automatic theme sync disabled"}
-    if act == "set_phone_notifications":
-        enabled = bool(body.get("enabled"))
-        config.set_module_enabled("notifications", enabled)
-        return {"ok": True, "message": "Phone notifications enabled" if enabled else "Phone notifications muted"}
-    if act == "set_module":
-        mod = str(body.get("module") or "").strip()
-        enabled = bool(body.get("enabled"))
-        if mod not in config.DEFAULT_MODULES:
-            return {"ok": False, "message": f"Unknown module: {mod}"}
-        config.set_module_enabled(mod, enabled)
-        return {"ok": True, "modules": config.modules(), "message": f"{mod.replace('_', ' ').title()} {'enabled' if enabled else 'disabled'}"}
-    if act == "reset_modules":
-        config.reset_modules()
-        return {"ok": True, "modules": config.modules(), "message": "Modules reset to defaults"}
-    if act == "set_strict_vault":
-        enabled = config.set_strict_vault(bool(body.get("enabled")))
-        return {
-            "ok": True,
-            "strict_vault": enabled,
-            "message": "Strict 2FA Vault enabled" if enabled else "Strict 2FA Vault disabled",
-        }
-    if act == "set_discovery":
-        enabled = config.set_discovery_enabled(bool(body.get("enabled")))
-        return {
-            "ok": True,
-            "discovery": enabled,
-            "message": "LAN auto-discovery enabled" if enabled else "LAN auto-discovery disabled",
-        }
-    if act == "set_bind_host":
-        ok, detail = config.set_bind_host(str(body.get("host") or ""))
-        if not ok:
-            return {"ok": False, "message": detail}
-        return {"ok": True, "bind_host": detail, "message": f"Listen address set to {detail} (restart daemon to apply)"}
-    if act == "lock_vault":
-        sec.rotate_vault_secret()
-        sec.audit("desktop-gui", "VAULT_LOCKED")
-        return {"ok": True, "message": "All active 2FA vault sessions locked"}
-    if act == "clear_notifications":
-        desk.clear_phone_notifications()
-        return {"ok": True, "message": "Notifications cleared"}
-    if act == "set_shared_dir":
-        raw_dir = str(body.get("path") or "").strip()
-        if raw_dir.startswith("file://"):
-            raw_dir = urllib.parse.unquote(urllib.parse.urlparse(raw_dir).path)
-        if not raw_dir:
-            return {"ok": False, "message": "No folder selected"}
-        target = Path(raw_dir).expanduser().resolve()
+    fn = _ACTION_HANDLERS.get(act)
+    return fn(body) if fn else {"ok": False, "message": f"Unknown action: {act}"}
+
+
+# ---------------------------------------------------------------------------
+# Declarative local bridge routes (same style as server.py)
+# ---------------------------------------------------------------------------
+_GUI_ROUTES: dict[tuple[str, str], tuple[Callable, bool]] = {}
+
+
+def _gui_route(method: str, path: str, *, allow_query_token: bool = False):
+    def deco(fn: Callable):
+        _GUI_ROUTES[(method, path)] = (fn, allow_query_token)
+        return fn
+    return deco
+
+
+@_gui_route("GET", "/api/theme")
+def _gui_theme(h: "_GuiBridgeHandler", _qs: dict, _body: dict):
+    return 200, {"ok": True, "theme": theme_mod.resolve_theme()}
+
+
+@_gui_route("GET", "/api/clipboard/media", allow_query_token=True)
+def _gui_clip_media(h: "_GuiBridgeHandler", qs: dict, _body: dict):
+    info = desk.clipboard_media_file(qs.get("id", [""])[0])
+    if not info:
+        return 404, {"ok": False, "error": "Not found"}
+    fpath, mime, _ = info
+    raw = fpath.read_bytes()
+    h.send_response(200)
+    h.send_header("Content-Type", mime)
+    h.send_header("Content-Length", str(len(raw)))
+    h.send_header("Cache-Control", "private, max-age=300")
+    h.end_headers()
+    h.wfile.write(raw)
+    return None
+
+
+@_gui_route("GET", "/api/state")
+def _gui_state(h: "_GuiBridgeHandler", qs: dict, _body: dict):
+    return 200, _collect_state(full=(qs.get("full", ["0"])[0] == "1"), bs=h.server.bs)
+
+
+@_gui_route("GET", "/api/adb/discover")
+def _gui_adb_discover(_h: "_GuiBridgeHandler", _qs: dict, _body: dict):
+    return 200, {"ok": True, "services": desk.adb_pairing_services()}
+
+
+@_gui_route("GET", "/api/ai/state")
+def _gui_ai_state(h: "_GuiBridgeHandler", qs: dict, _body: dict):
+    return 200, _ai_state_snapshot(h.server.bs, fetch_models=(qs.get("fetch_models", ["0"])[0] == "1"))
+
+
+@_gui_route("GET", "/api/ai/live")
+def _gui_ai_live(h: "_GuiBridgeHandler", _qs: dict, _body: dict):
+    bs = h.server.bs
+    live = qc.read_json(ai_agent.live_state_path(), None) if bs.ai_busy else None
+    return 200, {
+        "ok": True,
+        "busy": bs.ai_busy,
+        "oauth_busy": bs.oauth_busy,
+        "oauth_result": bs.oauth_result,
+        "live_status": (live or {}).get("live_status", ""),
+        "history": (live or {}).get("history") if isinstance(live, dict) else None,
+    }
+
+
+@_gui_route("POST", "/api/action")
+def _gui_action(_h: "_GuiBridgeHandler", _qs: dict, body: dict):
+    return 200, _handle_action(body)
+
+
+@_gui_route("POST", "/api/ai/session")
+def _gui_ai_session(h: "_GuiBridgeHandler", _qs: dict, body: dict):
+    act = str(body.get("action") or "")
+    sid = str(body.get("id") or "")
+    if act == "new":
+        cur = ai_storage.load_session(ai_storage.active_session_id())
+        if not cur or cur.get("history"):
+            ai_storage.create_session()
+    elif act == "switch" and sid and ai_storage.load_session(sid):
+        ai_storage.set_active_session(sid)
+    elif act == "delete" and sid:
+        ai_storage.delete_session(sid)
+    elif act == "rename" and sid:
+        ai_storage.rename_session(sid, str(body.get("title") or ""))
+    elif act == "clear":
+        ai_storage.save_history([])
+    return 200, _ai_state_snapshot(h.server.bs)
+
+
+@_gui_route("POST", "/api/ai/config")
+def _gui_ai_config(h: "_GuiBridgeHandler", _qs: dict, body: dict):
+    updates = dict(body)
+    if isinstance(updates.get("api_keys"), dict):
+        cleaned = {k: v.strip() for k, v in updates["api_keys"].items() if isinstance(v, str) and v.strip()}
+        if cleaned:
+            updates["api_keys"] = cleaned
+        else:
+            updates.pop("api_keys", None)
+    _, refetch = ai_storage.apply_config_update(updates)
+    return 200, _ai_state_snapshot(h.server.bs, fetch_models=refetch)
+
+
+@_gui_route("POST", "/api/ai/models")
+def _gui_ai_models(h: "_GuiBridgeHandler", _qs: dict, _body: dict):
+    return 200, _ai_state_snapshot(h.server.bs, fetch_models=True)
+
+
+@_gui_route("POST", "/api/ai/memory")
+def _gui_ai_memory(h: "_GuiBridgeHandler", _qs: dict, body: dict):
+    act = str(body.get("action") or "")
+    if act == "save":
+        ai_storage.save_memory_entry(str(body.get("title") or "Note"), str(body.get("content") or ""), str(body.get("filename") or ""))
+    elif act == "delete":
+        ai_storage.delete_memory_entry(str(body.get("filename") or ""))
+    return 200, _ai_state_snapshot(h.server.bs)
+
+
+@_gui_route("POST", "/api/ai/oauth")
+def _gui_ai_oauth(h: "_GuiBridgeHandler", _qs: dict, _body: dict):
+    bs = h.server.bs
+    with bs.lock:
+        if bs.oauth_busy:
+            return 200, {"ok": True, "oauth_busy": True}
+        bs.oauth_busy = True
+        bs.oauth_result = None
+
+    def _do_oauth() -> None:
         try:
-            target.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return {"ok": False, "message": f"Cannot use folder: {exc}"}
-        config.save_user_config({"shared_dir": str(target)})
-        return {"ok": True, "message": f"Received files folder set to {target}"}
-    if act == "set_ai_enabled":
-        enabled = bool(body.get("enabled"))
-        config.set_ai_enabled(enabled)
-        return {"ok": True, "message": "AI Assistant enabled" if enabled else "AI Assistant disabled"}
-    if act == "set_hyprland_mode":
-        mode = str(body.get("mode") or "auto").strip().lower()
-        if mode in ("auto", "lua", "classic"):
-            config.save_user_config({"hyprland_mode": mode})
-            qc._HYPR_LUA_DETECTED = None
-            return {"ok": True, "message": f"Hyprland mode set to {mode}"}
-        return {"ok": False, "message": "Invalid mode"}
-    return {"ok": False, "message": f"Unknown action: {act}"}
+            bs.oauth_result = ai_agent.run_oauth_pkce_login()
+        except Exception as exc:
+            bs.oauth_result = {"ok": False, "error": str(exc)}
+        finally:
+            bs.oauth_busy = False
+
+    threading.Thread(target=_do_oauth, daemon=True).start()
+    return 200, {"ok": True, "oauth_busy": True}
 
 
-def _start_local_bridge(token: str, bs: _BridgeState) -> tuple[socketserver.ThreadingTCPServer, int]:
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
+@_gui_route("POST", "/api/ai/send")
+def _gui_ai_send(h: "_GuiBridgeHandler", _qs: dict, body: dict):
+    text = str(body.get("text") or "").strip()
+    sid = str(body.get("session_id") or "")
+    if not text:
+        return 400, {"ok": False, "error": "Empty message"}
+    bs = h.server.bs
+    with bs.lock:
+        if bs.ai_busy:
+            return 409, {"ok": False, "error": "Assistant is already responding"}
+        bs.ai_busy = True
+        bs.last_ai_error = ""
 
-        def _auth_ok(self, query_token: str = "") -> bool:
-            hdr = self.headers.get("X-HyprLink-UI-Token", "")
-            if hdr and secrets.compare_digest(hdr, token):
-                return True
-            return bool(query_token) and secrets.compare_digest(query_token, token)
+    def _do_send() -> None:
+        try:
+            ai_agent.send_chat_message(text, sid)
+        except Exception as exc:
+            bs.last_ai_error = str(exc)
+        finally:
+            bs.ai_busy = False
 
-        def _send_json(self, code: int, payload: dict) -> None:
-            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
+    threading.Thread(target=_do_send, daemon=True).start()
+    return 200, {"ok": True, "busy": True}
 
-        def _read_body(self) -> dict:
+
+class _LocalBridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], token: str, bs: _BridgeState) -> None:
+        self.token = token
+        self.bs = bs
+        super().__init__(address, _GuiBridgeHandler)
+
+
+class _GuiBridgeHandler(http.server.BaseHTTPRequestHandler):
+    server: _LocalBridgeServer
+
+    def log_message(self, *_) -> None:
+        pass
+
+    def _auth_ok(self, query_token: str = "") -> bool:
+        tok = self.server.token
+        hdr = self.headers.get("X-HyprLink-UI-Token", "")
+        if hdr and secrets.compare_digest(hdr, tok):
+            return True
+        return bool(query_token) and secrets.compare_digest(query_token, tok)
+
+    def _send_json(self, code: int, payload: dict) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_body(self) -> dict:
+        try:
             length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > 2 * 1024 * 1024:
-                return {}
-            try:
-                data = json.loads(self.rfile.read(length).decode("utf-8"))
-                return data if isinstance(data, dict) else {}
-            except ValueError:
-                return {}
+        except ValueError:
+            return {}
+        if length <= 0 or length > 2 * 1024 * 1024:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            return data if isinstance(data, dict) else {}
+        except ValueError:
+            return {}
 
-        def do_GET(self):
-            parsed = urllib.parse.urlparse(self.path)
-            qs = urllib.parse.parse_qs(parsed.query)
-            path = parsed.path
-            qtoken = qs.get("token", [""])[0] if path == "/api/clipboard/media" else ""
-            if not self._auth_ok(qtoken):
-                self._send_json(403, {"ok": False, "error": "Forbidden"})
-                return
+    def _dispatch(self, method: str) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        entry = _GUI_ROUTES.get((method, parsed.path))
+        if not entry:
+            self._send_json(404, {"ok": False, "error": "Not found"})
+            return
+        fn, allow_qtok = entry
+        qtok = qs.get("token", [""])[0] if allow_qtok else ""
+        if not self._auth_ok(qtok):
+            self._send_json(403, {"ok": False, "error": "Forbidden"})
+            return
+        body = self._read_body() if method == "POST" else {}
+        try:
+            res = fn(self, qs, body)
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+        if res is not None:
+            code, payload = res
+            self._send_json(code, payload)
 
-            try:
-                if path == "/api/theme":
-                    self._send_json(200, {"ok": True, "theme": theme_mod.resolve_theme()})
-                elif path == "/api/clipboard/media":
-                    media_id = qs.get("id", [""])[0]
-                    info = desk.clipboard_media_file(media_id)
-                    if not info:
-                        self._send_json(404, {"ok": False, "error": "Not found"})
-                        return
-                    fpath, mime, _ = info
-                    raw = fpath.read_bytes()
-                    self.send_response(200)
-                    self.send_header("Content-Type", mime)
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.send_header("Cache-Control", "private, max-age=300")
-                    self.end_headers()
-                    self.wfile.write(raw)
-                    return
-                elif path == "/api/state":
-                    full = (qs.get("full", ["0"])[0] == "1")
-                    self._send_json(200, _collect_state(full=full, bs=bs))
-                elif path == "/api/adb/discover":
-                    self._send_json(200, {"ok": True, "services": desk.adb_pairing_services()})
-                elif path == "/api/ai/state":
-                    fetch = (qs.get("fetch_models", ["0"])[0] == "1")
-                    self._send_json(200, _ai_state_snapshot(bs, fetch_models=fetch))
-                elif path == "/api/ai/live":
-                    live = qc.read_json(ai_agent.live_state_path(), None) if bs.ai_busy else None
-                    self._send_json(
-                        200,
-                        {
-                            "ok": True,
-                            "busy": bs.ai_busy,
-                            "oauth_busy": bs.oauth_busy,
-                            "oauth_result": bs.oauth_result,
-                            "live_status": (live or {}).get("live_status", ""),
-                            "history": (live or {}).get("history") if isinstance(live, dict) else None,
-                        },
-                    )
-                else:
-                    self._send_json(404, {"ok": False, "error": "Not found"})
-            except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc)})
+    def do_GET(self) -> None:
+        self._dispatch("GET")
 
-        def do_POST(self):
-            if not self._auth_ok():
-                self._send_json(403, {"ok": False, "error": "Forbidden"})
-                return
-            path = urllib.parse.urlparse(self.path).path
-            body = self._read_body()
-            try:
-                if path == "/api/action":
-                    self._send_json(200, _handle_action(body))
-                elif path == "/api/ai/session":
-                    act = str(body.get("action") or "")
-                    sid = str(body.get("id") or "")
-                    if act == "new":
-                        cur = ai_storage.load_session(ai_storage.active_session_id())
-                        if not cur or cur.get("history"):
-                            ai_storage.create_session()
-                    elif act == "switch" and sid and ai_storage.load_session(sid):
-                        ai_storage.set_active_session(sid)
-                    elif act == "delete" and sid:
-                        ai_storage.delete_session(sid)
-                    elif act == "rename" and sid:
-                        ai_storage.rename_session(sid, str(body.get("title") or ""))
-                    elif act == "clear":
-                        ai_storage.save_history([])
-                    self._send_json(200, _ai_state_snapshot(bs))
-                elif path == "/api/ai/config":
-                    updates = dict(body)
-                    # Strip empty api_keys entries unless explicitly clearing
-                    if isinstance(updates.get("api_keys"), dict):
-                        cleaned_keys = {}
-                        for k, v in updates["api_keys"].items():
-                            if isinstance(v, str) and v.strip():
-                                cleaned_keys[k] = v.strip()
-                        if cleaned_keys:
-                            updates["api_keys"] = cleaned_keys
-                        else:
-                            updates.pop("api_keys", None)
-                    _, refetch = ai_storage.apply_config_update(updates)
-                    self._send_json(200, _ai_state_snapshot(bs, fetch_models=refetch))
-                elif path == "/api/ai/models":
-                    self._send_json(200, _ai_state_snapshot(bs, fetch_models=True))
-                elif path == "/api/ai/memory":
-                    act = str(body.get("action") or "")
-                    if act == "save":
-                        ai_storage.save_memory_entry(
-                            str(body.get("title") or "Note"),
-                            str(body.get("content") or ""),
-                            str(body.get("filename") or ""),
-                        )
-                    elif act == "delete":
-                        ai_storage.delete_memory_entry(str(body.get("filename") or ""))
-                    self._send_json(200, _ai_state_snapshot(bs))
-                elif path == "/api/ai/oauth":
-                    with bs.lock:
-                        if bs.oauth_busy:
-                            self._send_json(200, {"ok": True, "oauth_busy": True})
-                            return
-                        bs.oauth_busy = True
-                        bs.oauth_result = None
+    def do_POST(self) -> None:
+        self._dispatch("POST")
 
-                    def _do_oauth():
-                        try:
-                            res = ai_agent.run_oauth_pkce_login()
-                            bs.oauth_result = res
-                        except Exception as exc:
-                            bs.oauth_result = {"ok": False, "error": str(exc)}
-                        finally:
-                            bs.oauth_busy = False
 
-                    threading.Thread(target=_do_oauth, daemon=True).start()
-                    self._send_json(200, {"ok": True, "oauth_busy": True})
-                elif path == "/api/ai/send":
-                    text = str(body.get("text") or "").strip()
-                    sid = str(body.get("session_id") or "")
-                    if not text:
-                        self._send_json(400, {"ok": False, "error": "Empty message"})
-                        return
-                    with bs.lock:
-                        if bs.ai_busy:
-                            self._send_json(409, {"ok": False, "error": "Assistant is already responding"})
-                            return
-                        bs.ai_busy = True
-                        bs.last_ai_error = ""
-
-                    def _do_send():
-                        try:
-                            ai_agent.send_chat_message(text, sid)
-                        except Exception as exc:
-                            bs.last_ai_error = str(exc)
-                        finally:
-                            bs.ai_busy = False
-
-                    threading.Thread(target=_do_send, daemon=True).start()
-                    self._send_json(200, {"ok": True, "busy": True})
-                else:
-                    self._send_json(404, {"ok": False, "error": "Not found"})
-            except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc)})
-
-    class ThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
-        daemon_threads = True
-        allow_reuse_address = True
-
-    srv = ThreadingServer(("127.0.0.1", 0), Handler)
+def _start_local_bridge(token: str, bs: _BridgeState) -> tuple[_LocalBridgeServer, int]:
+    srv = _LocalBridgeServer(("127.0.0.1", 0), token, bs)
     port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, port
@@ -560,13 +627,7 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
     env["QT_QUICK_CONTROLS_STYLE"] = "Basic"
     env.setdefault("QML_XHR_ALLOW_FILE_READ", "1")
 
-    argv = [
-        "hyprlink",
-        "-I",
-        str(QML_DIR),
-        "--qwindowtitle",
-        "HyprLink",
-    ]
+    argv = ["hyprlink", "-I", str(QML_DIR), "--qwindowtitle", "HyprLink"]
     if ICON_PATH.is_file():
         argv += ["--qwindowicon", str(ICON_PATH)]
     argv += [

@@ -1,0 +1,36 @@
+"""Shared isolated temporary XDG/runtime environment base class for unit tests."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from hyprlink_desktop import common as qc
+from hyprlink_desktop import security as sec
+
+
+class IsolatedEnvTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self._orig_env = {
+            k: os.environ.get(k)
+            for k in ("HYPRLINK_CONFIG", "HYPRLINK_DATA_DIR", "HYPRLINK_RUNTIME_DIR")
+        }
+        os.environ["HYPRLINK_CONFIG"] = str(self.tmp / "config.json")
+        os.environ["HYPRLINK_DATA_DIR"] = str(self.tmp / "data")
+        os.environ["HYPRLINK_RUNTIME_DIR"] = str(self.tmp / "runtime")
+        qc._HYPR_LUA_DETECTED = None
+        sec._PAM_CACHE.clear()
+
+    def tearDown(self) -> None:
+        for k, v in self._orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        qc._HYPR_LUA_DETECTED = None
+        sec._PAM_CACHE.clear()
+        self._tmp.cleanup()

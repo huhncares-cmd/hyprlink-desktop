@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import shutil
@@ -16,6 +17,7 @@ from .. import config
 from .. import security as sec
 from .uinput import UINPUT_SETUP_CMD, uinput_status
 
+logger = logging.getLogger(__name__)
 _PHONE_LOCK = threading.Lock()
 _ADB_CONNECT_LOCK = threading.Lock()
 _ADB_CONNECT_LAST = 0.0
@@ -230,8 +232,8 @@ def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
     def _work() -> None:
         try:
             _connect_wireless_adb_sync(phone_ip)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Wireless ADB autoconnect failed: %s", exc)
 
     threading.Thread(target=_work, daemon=True).start()
 

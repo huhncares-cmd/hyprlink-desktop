@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import http.server
 import json
+import logging
 import os
 import signal
 import socket
@@ -25,6 +26,7 @@ from . import security as sec
 from .routes import LIMITER, PKG_DIR, ROUTES, Request, lan_ips, run_agent
 from .version import APP_NAME, SERVICE_ID, VERSION
 
+logger = logging.getLogger(__name__)
 MAX_BODY = 48 * 1024 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
 
@@ -338,8 +340,8 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
         while True:
             try:
                 desk.read_clipboard_item()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Clipboard watcher poll failed: %s", exc)
             time.sleep(1.0)
 
     threading.Thread(target=watch_clipboard, daemon=True).start()

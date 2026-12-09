@@ -6,6 +6,7 @@ Works across Waybar, Quickshell SystemTray, KDE Plasma, GNOME AppIndicator, and 
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -18,6 +19,8 @@ from . import common as qc
 from . import config
 from . import desktop as desk
 from . import security as sec
+
+logger = logging.getLogger(__name__)
 
 SNI_XML = """
 <node>
@@ -189,8 +192,8 @@ class HyprLinkTray:
             if st.get("connected") and name:
                 bat_str = f" · {bat}%{' (charging)' if charging else ''}" if bat >= 0 else ""
                 return f"{name}{bat_str}"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Tray phone status lookup failed: %s", exc)
         return "Bridge active · Waiting for phone"
 
     def _build_menu_items(self) -> list[tuple[int, dict[str, Any]]]:
@@ -286,7 +289,7 @@ class HyprLinkTray:
                 config.set_ai_enabled(not config.ai_enabled())
                 self._bump_layout()
             elif item_id == 23:
-                config.save_user_config({"phone_notifications": not config.phone_notifications_enabled()})
+                config.set_module_enabled("notifications", not config.phone_notifications_enabled())
                 self._bump_layout()
             elif item_id == 31:
                 srv.stop_daemon()
@@ -315,8 +318,8 @@ class HyprLinkTray:
                 "NewToolTip",
                 None,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Tray D-Bus signal emit failed: %s", exc)
 
     def _handle_sni_method(self, conn, sender, obj_path, iface, method, params, invocation) -> None:
         if method in ("Activate", "SecondaryActivate"):
@@ -421,8 +424,8 @@ class HyprLinkTray:
                 None,
                 None,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("StatusNotifierWatcher registration failed: %s", exc)
 
     def _periodic_refresh(self) -> bool:
         try:
@@ -430,8 +433,8 @@ class HyprLinkTray:
             if summary != self._last_summary:
                 self._last_summary = summary
                 self._bump_layout()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Tray periodic refresh failed: %s", exc)
         return True
 
     def run(self) -> None:
@@ -439,7 +442,8 @@ class HyprLinkTray:
         GLib = self.GLib
         try:
             self._conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Tray could not connect to session D-Bus: %s", exc)
             return
 
         sni_node = Gio.DBusNodeInfo.new_for_xml(SNI_XML)
@@ -490,8 +494,8 @@ class HyprLinkTray:
         try:
             if self._loop and self._loop.is_running():
                 self._loop.quit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Tray loop quit failed: %s", exc)
         if self._watch_id:
             try:
                 self.Gio.bus_unwatch_name(self._watch_id)
@@ -514,10 +518,11 @@ class HyprLinkTray:
 
 
 def start_tray_background() -> HyprLinkTray | None:
-    """Starts the StatusNotifierItem tray icon in a daemon thread (fails silently if D-Bus/GI unavailable)."""
+    """Starts the StatusNotifierItem tray icon in a daemon thread (fails gracefully if D-Bus/GI unavailable)."""
     try:
         tray = HyprLinkTray()
-    except Exception:
+    except Exception as exc:
+        logger.debug("System tray unavailable: %s", exc)
         return None
     threading.Thread(target=tray.run, name="hyprlink-tray", daemon=True).start()
     return tray
