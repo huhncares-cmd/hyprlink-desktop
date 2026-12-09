@@ -1127,7 +1127,7 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
         )
     else:
         subprocess.Popen(
-            ["scrcpy", "-s", serial, f"--window-title={title}", "--turn-screen-off", "--stay-awake"],
+            ["scrcpy", "-s", serial, f"--window-title={title}", "--stay-awake"],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
