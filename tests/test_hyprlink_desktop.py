@@ -227,28 +227,42 @@ class HyprLinkDesktopTests(unittest.TestCase):
             self.assertEqual(len(m_res["macros"]), 1)
             self.assertEqual(m_res["macros"][0]["label"], "Mute")
 
-            # 5. Disabling a module enforces HTTP 403 feature_disabled
-            orig_cfg = os.environ.get("HYPRLINK_CONFIG")
-            cfg_path = Path(self.tmp.name) / "config.json"
-            os.environ["HYPRLINK_CONFIG"] = str(cfg_path)
-            try:
-                config.set_module_enabled("macropad", False)
-                self.assertFalse(config.module_enabled("macropad"))
-                self.assertFalse(config.capabilities()["modules"]["macropad"])
-                blocked_req = urllib.request.Request(
-                    f"https://127.0.0.1:{port}/api/v1/macros",
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-                with self.assertRaises(urllib.error.HTTPError) as m_ctx:
-                    urllib.request.urlopen(blocked_req, context=unverified, timeout=5)
-                self.assertEqual(m_ctx.exception.code, 403)
-                config.reset_modules()
-                self.assertTrue(config.module_enabled("macropad"))
-            finally:
-                if orig_cfg is None:
-                    os.environ.pop("HYPRLINK_CONFIG", None)
-                else:
-                    os.environ["HYPRLINK_CONFIG"] = orig_cfg
+            # 5. Disabling modules enforces HTTP 403 feature_disabled on the server
+            config.set_module_enabled("macropad", False)
+            self.assertFalse(config.module_enabled("macropad"))
+            self.assertFalse(config.capabilities()["modules"]["macropad"])
+            blocked_req = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/v1/macros",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as m_ctx:
+                urllib.request.urlopen(blocked_req, context=unverified, timeout=5)
+            self.assertEqual(m_ctx.exception.code, 403)
+
+            config.set_module_enabled("media", False)
+            media_req = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/v1/media",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as media_ctx:
+                urllib.request.urlopen(media_req, context=unverified, timeout=5)
+            self.assertEqual(media_ctx.exception.code, 403)
+
+            config.set_module_enabled("notifications", False)
+            notif_req = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/v1/phone/notification",
+                data=json.dumps({"title": "Test", "text": "Hello"}).encode(),
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as notif_ctx:
+                urllib.request.urlopen(notif_req, context=unverified, timeout=5)
+            self.assertEqual(notif_ctx.exception.code, 403)
+
+            config.reset_modules()
+            self.assertTrue(config.module_enabled("macropad"))
+            self.assertTrue(config.module_enabled("media"))
+            self.assertTrue(config.module_enabled("notifications"))
         finally:
             server.shutdown()
             server.server_close()

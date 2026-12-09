@@ -1,0 +1,266 @@
+"""Virtual input (/dev/uinput) mouse, keyboard, and udev permission setup."""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import shlex
+import shutil
+import struct
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from .. import common as qc
+
+
+class UInput:
+    UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT, UI_DEV_CREATE = 0x40045564, 0x40045565, 0x40045566, 0x5501
+    EV_SYN, EV_KEY, EV_REL = 0, 1, 2
+    REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0, 1, 6, 8
+    BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
+    KEYS = {
+        "esc": 1, "escape": 1, "-": 12, "minus": 12, "=": 13, "equal": 13, "backspace": 14, "bs": 14, "tab": 15,
+        "[": 26, "]": 27, "enter": 28, "return": 28, "ctrl": 29, "lctrl": 29, ";": 39, "'": 40, "`": 41,
+        "shift": 42, "lshift": 42, "\\": 43, ",": 51, ".": 52, "/": 53, "alt": 56, "lalt": 56, "space": 57, " ": 57,
+        "capslock": 58, "f11": 87, "f12": 88, "home": 102, "up": 103, "pageup": 104, "pgup": 104, "left": 105,
+        "right": 106, "end": 107, "down": 108, "pagedown": 109, "pgdn": 109, "insert": 110, "delete": 111, "del": 111,
+        "mute": 113, "volumedown": 114, "volumeup": 115, "super": 125, "meta": 125, "win": 125,
+        **{str(d): 2 + i for i, d in enumerate("1234567890")},
+        **{c: code for row, start in (("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)) for code, c in enumerate(row, start)},
+        **{f"f{i}": 58 + i for i in range(1, 11)},
+    }
+    SHIFTED = dict(zip('!@#$%^&*()_+{}|:"<>?~', "1234567890-=[]\\;',./`"))
+
+    def __init__(self) -> None:
+        self._fd: int | None = None
+        self._lock = threading.Lock()
+        self._rem = [0.0, 0.0, 0.0, 0.0]
+
+    def _open(self) -> int | None:
+        if self._fd is not None:
+            return self._fd
+        try:
+            fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+            for ev in (self.EV_SYN, self.EV_KEY, self.EV_REL):
+                fcntl.ioctl(fd, self.UI_SET_EVBIT, ev)
+            for code in list(self.BUTTONS.values()) + list(range(1, 248)):
+                fcntl.ioctl(fd, self.UI_SET_KEYBIT, code)
+            for rel in (self.REL_X, self.REL_Y, self.REL_WHEEL, self.REL_HWHEEL):
+                fcntl.ioctl(fd, self.UI_SET_RELBIT, rel)
+            os.write(fd, struct.pack("80sHHHHI", b"HyprLink Remote Input", 0x03, 0x1234, 0x5678, 1, 0) + b"\0" * 1024)
+            fcntl.ioctl(fd, self.UI_DEV_CREATE)
+            time.sleep(0.2)
+            self._fd = fd
+        except OSError:
+            self._fd = None
+        return self._fd
+
+    def _emit(self, events: list[tuple[int, int, int]]) -> bool:
+        fd = self._open()
+        if fd is None:
+            return False
+        try:
+            now = time.time()
+            for ev_type, code, value in events + [(self.EV_SYN, 0, 0)]:
+                os.write(fd, struct.pack("llHHi", int(now), int(now % 1 * 1e6), ev_type, code, int(value)))
+            return True
+        except OSError:
+            self._fd = None
+            return False
+
+    def warm_up(self) -> None:
+        with self._lock:
+            self._open()
+
+    def move(self, dx: float, dy: float) -> bool:
+        return self._relative(0, 1, dx, dy, self.REL_X, self.REL_Y)
+
+    def scroll(self, sy: float, sx: float = 0.0) -> bool:
+        return self._relative(2, 3, sy, sx, self.REL_WHEEL, self.REL_HWHEEL)
+
+    def _relative(self, ia: int, ib: int, a: float, b: float, code_a: int, code_b: int) -> bool:
+        with self._lock:
+            self._rem[ia] += a
+            self._rem[ib] += b
+            ia_int, ib_int = int(self._rem[ia]), int(self._rem[ib])
+            self._rem[ia] -= ia_int
+            self._rem[ib] -= ib_int
+            events = [(self.EV_REL, code_a, ia_int)] if ia_int else []
+            events += [(self.EV_REL, code_b, ib_int)] if ib_int else []
+            return self._emit(events) if events else True
+
+    def click(self, button: str = "left", action: str = "click") -> bool:
+        code = self.BUTTONS.get(button, self.BUTTONS["left"])
+        with self._lock:
+            if action in ("down", "up"):
+                return self._emit([(self.EV_KEY, code, 1 if action == "down" else 0)])
+            ok = True
+            for _ in range(2 if action in ("double", "double_click", "doubleclick") else 1):
+                ok = self._emit([(self.EV_KEY, code, 1)]) and ok
+                time.sleep(0.012)
+                ok = self._emit([(self.EV_KEY, code, 0)]) and ok
+                time.sleep(0.03)
+            return ok
+
+    def key(self, key: str, modifiers: list[str] | None = None) -> bool:
+        mods = [m.strip().lower() for m in modifiers or [] if m.strip()]
+        name = key.strip().lower() if len(key.strip()) > 1 else key.lower()
+        if key in self.SHIFTED:
+            name = self.SHIFTED[key]
+            mods.append("shift")
+        elif len(key) == 1 and key.isupper():
+            mods.append("shift")
+        code = self.KEYS.get(name)
+        if code is None:
+            return False
+        mod_codes = [self.KEYS[m] for m in dict.fromkeys(mods) if m in self.KEYS]
+        with self._lock:
+            ok = self._emit([(self.EV_KEY, m, 1) for m in mod_codes]) if mod_codes else True
+            ok = self._emit([(self.EV_KEY, code, 1)]) and ok
+            time.sleep(0.01)
+            ok = self._emit([(self.EV_KEY, code, 0)]) and ok
+            if mod_codes:
+                ok = self._emit([(self.EV_KEY, m, 0) for m in reversed(mod_codes)]) and ok
+            return ok
+
+    def type_text(self, text: str) -> bool:
+        ok = True
+        for ch in text:
+            ok = self.key({"\n": "enter", "\t": "tab"}.get(ch, ch)) and ok
+            time.sleep(0.005)
+        return ok
+
+
+UINPUT = UInput()
+
+UINPUT_UDEV_RULE = 'KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"'
+UINPUT_SETUP_CMD = (
+    f"printf '%s\\n' '{UINPUT_UDEV_RULE}' | sudo tee /etc/udev/rules.d/70-hyprlink-uinput.rules >/dev/null && "
+    "printf 'uinput\\n' | sudo tee /etc/modules-load.d/hyprlink-uinput.conf >/dev/null && "
+    "sudo modprobe uinput && "
+    "sudo udevadm control --reload-rules && "
+    "sudo udevadm trigger --sysname-match=uinput"
+)
+
+_POLKIT_AGENTS = (
+    "hyprpolkitagent",
+    "polkit-gnome-au",
+    "polkit-kde-auth",
+    "lxpolkit",
+    "lxqt-policykit-",
+    "mate-polkit",
+    "xfce-polkit",
+    "pantheon-agent-",
+    "soteria",
+    "gnome-shell",
+    "plasmashell",
+    "cinnamon",
+    "cosmic-osd",
+)
+
+
+def _has_graphical_polkit_agent() -> bool:
+    try:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip().lower()
+            except OSError:
+                continue
+            if any(comm.startswith(a) for a in _POLKIT_AGENTS):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def uinput_status() -> dict:
+    p = Path("/dev/uinput")
+    exists = p.exists()
+    writable = exists and os.access(p, os.W_OK)
+    return {
+        "ready": bool(writable),
+        "exists": bool(exists),
+        "writable": bool(writable),
+        "command": UINPUT_SETUP_CMD,
+    }
+
+
+def setup_uinput_permission() -> dict:
+    """Installs a systemd uaccess rule for /dev/uinput (uses graphical polkit if running, else opens a terminal)."""
+    if uinput_status()["ready"]:
+        return {"ok": True, "uinput_ready": True, "message": "Virtual input (/dev/uinput) is already enabled"}
+
+    root_script = (
+        f"printf '%s\\n' '{UINPUT_UDEV_RULE}' > /etc/udev/rules.d/70-hyprlink-uinput.rules && "
+        "printf 'uinput\\n' > /etc/modules-load.d/hyprlink-uinput.conf && "
+        "modprobe uinput 2>/dev/null || true; "
+        "udevadm control --reload-rules && "
+        "udevadm trigger --sysname-match=uinput"
+    )
+
+    use_pkexec = bool(shutil.which("pkexec")) and _has_graphical_polkit_agent()
+    if use_pkexec:
+        try:
+            proc = subprocess.run(
+                ["pkexec", "sh", "-c", root_script],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                start_new_session=True,
+                env=qc.wayland_env(),
+            )
+            if proc.returncode == 0:
+                time.sleep(0.25)
+                ready = uinput_status()["ready"]
+                return {
+                    "ok": ready,
+                    "uinput_ready": ready,
+                    "message": "Virtual mouse & keyboard enabled!" if ready else "Rule installed, waiting for udev",
+                }
+            if proc.returncode == 126:
+                return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": "Authentication cancelled"}
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    banner = (
+        'printf "\\nHyprLink · Enable Virtual Mouse & Keyboard (/dev/uinput)\\n'
+        '--------------------------------------------------------\\n'
+        'Command to run:\\n\\n  %s\\n\\n" '
+        + shlex.quote(UINPUT_SETUP_CMD)
+        + "; "
+        + UINPUT_SETUP_CMD
+        + ' && { printf "\\nDone! /dev/uinput is now enabled.\\n"; sleep 1.2; }'
+        + ' || { printf "\\nFailed or cancelled. Press Enter to close…"; read -r _; exit 1; }'
+    )
+    term_cmd = None
+    for term, args in (
+        ("kitty", ["--title", "HyprLink · Enable Virtual Input", "sh", "-c", banner]),
+        ("foot", ["-T", "HyprLink · Enable Virtual Input", "sh", "-c", banner]),
+        ("alacritty", ["-t", "HyprLink · Enable Virtual Input", "-e", "sh", "-c", banner]),
+        ("wezterm", ["start", "--", "sh", "-c", banner]),
+        ("ghostty", ["-e", "sh", "-c", banner]),
+        ("xterm", ["-T", "HyprLink · Enable Virtual Input", "-e", "sh", "-c", banner]),
+    ):
+        if shutil.which(term):
+            term_cmd = [term, *args]
+            break
+    if not term_cmd:
+        return {
+            "ok": False,
+            "uinput_ready": False,
+            "message": "No Polkit agent or terminal found — copy the command and run it in your shell",
+        }
+    try:
+        subprocess.run(term_cmd, timeout=180, env=qc.wayland_env())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": f"Terminal setup failed: {exc}"}
+    time.sleep(0.3)
+    ready = uinput_status()["ready"]
+    if ready:
+        return {"ok": True, "uinput_ready": True, "message": "Virtual mouse & keyboard enabled!"}
+    return {"ok": False, "uinput_ready": False, "message": "Permission not granted"}

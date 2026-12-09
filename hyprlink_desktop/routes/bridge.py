@@ -1,0 +1,301 @@
+"""Clipboard, sharing, phone notifications, scrcpy, calendar, KDE Connect, terminal, and file routes."""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+
+from .. import common as qc
+from .. import config
+from .. import desktop as desk
+from .. import security as sec
+from .. import terminal as term
+from . import Request, route
+
+
+@route("GET", "/api/v1/calendar")
+def calendar(r: Request):
+    cmd = config.calendar_agent_cmd()
+    if not cmd:
+        return 503, {"ok": False, "error": "Calendar integration is not configured."}
+    out = subprocess.run([*cmd, "--status"], capture_output=True, text=True, timeout=25, env=qc.wayland_env()).stdout
+    return json.loads(out or "{}")
+
+
+@route("POST", "/api/v1/calendar/event")
+def calendar_event(r: Request):
+    cmd = config.calendar_agent_cmd()
+    if not cmd:
+        return 503, {"ok": False, "error": "Calendar integration is not configured."}
+    payload = json.dumps({k: str(r.body.get(k) or "")[:200] for k in ("title", "date", "start", "end", "location")})
+    out = subprocess.run([*cmd, "--add-event", payload], capture_output=True, text=True, timeout=20, env=qc.wayland_env()).stdout
+    return json.loads(out or "{}")
+
+
+@route("GET", "/api/v1/kdeconnect")
+def kdeconnect(r: Request):
+    return {"ok": True, "devices": desk.kde_devices()}
+
+
+@route("POST", "/api/v1/kdeconnect/push")
+def kdeconnect_push(r: Request):
+    res = desk.kde_push(
+        str(r.b("device_id") or ""),
+        str(r.b("text") or ""),
+        str(r.b("url") or ""),
+        str(r.b("ping_msg") or ""),
+    )
+    return (200 if res.get("ok") else 400), res
+
+
+@route("GET", "/api/v1/clipboard", module="clipboard")
+def clipboard(r: Request):
+    item = desk.read_clipboard_item()
+    history = desk.clipboard_history()
+    text = str(item.get("text") or "") if item.get("kind") == "text" else ""
+    if item.get("kind") == "text" and not text and history:
+        first = history[0]
+        if first.get("kind", "text") == "text":
+            text = str(first.get("text") or "")
+            item = {"kind": "text", "mime": "text/plain", "text": text}
+        else:
+            item = {k: v for k, v in first.items() if k != "path"}
+    else:
+        item = {k: v for k, v in item.items() if k != "path"}
+    return {
+        "ok": True,
+        "text": text,
+        "item": item,
+        "history": [{k: v for k, v in h.items() if k != "path"} for h in history],
+    }
+
+
+@route("GET", "/api/v1/clipboard/media", module="clipboard")
+def clipboard_media(r: Request):
+    found = desk.clipboard_media_file(r.q("id"))
+    if not found:
+        return 404, {"ok": False, "error": "Clipboard media no longer available"}
+    path, mime, name = found
+    r.h.send_bytes(200, path.read_bytes(), mime, {"Content-Disposition": qc.content_disposition("inline", name)})
+
+
+@route("POST", "/api/v1/clipboard", module="clipboard")
+def clipboard_set(r: Request):
+    action = str(r.b("action") or "")
+    if action in ("pin", "delete", "clear"):
+        return {
+            "ok": True,
+            "history": [{k: v for k, v in h.items() if k != "path"} for h in desk.clipboard_action(action, str(r.b("id") or ""))],
+        }
+    if r.b("data_base64"):
+        try:
+            raw = base64.b64decode(str(r.b("data_base64")))
+        except ValueError:
+            return 400, {"ok": False, "error": "Invalid media payload"}
+        res = desk.write_clipboard_media(
+            raw,
+            str(r.b("mime") or "application/octet-stream"),
+            str(r.b("filename") or ""),
+            source="phone",
+        )
+        if not res.get("ok"):
+            return 400, res
+        if r.b("notify", False):
+            qc.notify("Clipboard from phone", str(res["item"].get("filename") or "Image/File"))
+        return {
+            "ok": True,
+            "item": {k: v for k, v in res["item"].items() if k != "path"},
+            "history": [{k: v for k, v in h.items() if k != "path"} for h in desk.clipboard_history()],
+        }
+    text = str(r.b("text") or "")
+    if not text:
+        return 400, {"ok": False, "error": "Clipboard is empty"}
+    desk.write_clipboard(text, source="phone")
+    if r.b("notify", False) and text.strip():
+        qc.notify("Clipboard from phone", text[:180])
+    return {
+        "ok": True,
+        "text": text,
+        "history": [{k: v for k, v in h.items() if k != "path"} for h in desk.clipboard_history()],
+    }
+
+
+@route("POST", "/api/v1/share", module="files")
+def share(r: Request):
+    result: dict = {"ok": True}
+    open_after = bool(r.b("open_on_desktop", True))
+    if r.b("data_base64"):
+        dest = desk.save_incoming_file(str(r.b("filename") or ""), base64.b64decode(str(r.b("data_base64"))))
+        result.update(saved_file=str(dest), filename=dest.name)
+        qc.notify("File from phone", f"{dest.name} → ~/Downloads/HyprLink")
+        if open_after:
+            desk.xdg_open(str(dest))
+    text = str(r.b("text") or "").strip()
+    if text:
+        desk.write_clipboard(text)
+        url = next((w for w in text.split() if w.startswith(("https://", "http://"))), "")
+        if open_after and url:
+            desk.xdg_open(url)
+            result["opened"] = url
+        subject = str(r.b("subject") or "")
+        qc.notify("Shared from phone" + (f": {subject}" if subject else ""), text[:220])
+    return result
+
+
+@route("GET", "/api/v1/push/file", module="files")
+def push_file(r: Request):
+    path = desk.pushed_file(r.q("id"))
+    if not path:
+        return 404, {"ok": False, "error": "File is no longer available"}
+    r.h.send_file(path)
+
+
+@route("POST", "/api/v1/phone/notification", module="notifications")
+def phone_notification(r: Request):
+    return desk.handle_phone_notification(r.body)
+
+
+@route("GET", "/api/v1/phone/notifications", module="notifications")
+def phone_notifications_list(r: Request):
+    return {"ok": True, "notifications": desk.phone_notifications()}
+
+
+@route("POST", "/api/v1/phone/scrcpy", module="scrcpy")
+def phone_scrcpy(r: Request):
+    return desk.launch_scrcpy(str(r.b("package") or ""), str(r.b("app_name") or ""))
+
+
+@route("POST", "/api/v1/phone/reply", module="notifications")
+def phone_reply(r: Request):
+    return desk.queue_phone_reply(str(r.b("key") or ""), str(r.b("text") or ""))
+
+
+@route("POST", "/api/v1/phone/action", module="notifications")
+def phone_action(r: Request):
+    try:
+        idx = int(r.b("index", -1))
+    except (TypeError, ValueError):
+        idx = -1
+    return desk.queue_phone_action(str(r.b("key") or ""), idx)
+
+
+@route("POST", "/api/v1/phone/dismiss", module="notifications")
+def phone_dismiss(r: Request):
+    return desk.queue_phone_dismiss(str(r.b("key") or ""))
+
+
+@route("GET", "/api/v1/phone/actions/wait")
+def phone_actions_wait(r: Request):
+    try:
+        timeout = float(r.q("timeout", "25"))
+    except ValueError:
+        timeout = 25.0
+    return {"ok": True, "commands": desk.wait_phone_commands(timeout)}
+
+
+def _term(r: Request):
+    sess = term.get(str(r.b("id") or r.q("id")))
+    return sess if sess and sess.alive else None
+
+
+@route("POST", "/api/v1/term/open", vault=True, module="terminal")
+def term_open(r: Request):
+    existing = term.get(str(r.b("id") or ""))
+    sess = term.open_session(int(r.b("cols") or 80), int(r.b("rows") or 24), str(r.b("id") or ""))
+    if sess is not existing:
+        sec.audit(r.ip, "TERMINAL_OPENED", sess.id)
+    return {"ok": True, **sess.info()}
+
+
+@route("GET", "/api/v1/term/stream", vault=True, module="terminal")
+def term_stream(r: Request):
+    sess = term.get(r.q("id"))
+    if not sess:
+        return 404, {"ok": False, "error": "Terminal closed."}
+    try:
+        offset = max(0, int(r.q("offset", "0")))
+    except ValueError:
+        offset = 0
+    h = r.h
+    h.close_connection = True
+    h.send_response(200)
+    h.send_header("Content-Type", "text/event-stream")
+    h.send_header("Cache-Control", "no-cache")
+    h.send_header("Connection", "close")
+    h.end_headers()
+    try:
+        while h.vault_open({}):
+            data, offset = sess.read(offset, 15)
+            if data:
+                h.wfile.write(f'data: {{"o": {offset}, "d": "{base64.b64encode(data).decode()}"}}\n\n'.encode())
+            elif not sess.alive:
+                h.wfile.write(f'data: {{"exit": {sess.exit_code if sess.exit_code is not None else 0}}}\n\n'.encode())
+                h.wfile.flush()
+                break
+            else:
+                h.wfile.write(b": ping\n\n")
+            h.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+
+
+@route("POST", "/api/v1/term/input", vault=True, module="terminal")
+def term_input(r: Request):
+    sess = _term(r)
+    if not sess:
+        return 404, {"ok": False, "error": "Terminal closed."}
+    sess.write(str(r.b("data") or ""))
+    return {"ok": True}
+
+
+@route("POST", "/api/v1/term/resize", vault=True, module="terminal")
+def term_resize(r: Request):
+    sess = _term(r)
+    if not sess:
+        return 404, {"ok": False, "error": "Terminal closed."}
+    sess.resize(int(r.b("cols") or 80), int(r.b("rows") or 24))
+    return {"ok": True}
+
+
+@route("POST", "/api/v1/term/close", vault=True, module="terminal")
+def term_close(r: Request):
+    closed = term.close_session(str(r.b("id") or ""))
+    if closed:
+        sec.audit(r.ip, "TERMINAL_CLOSED", str(r.b("id")))
+    return {"ok": True, "closed": closed}
+
+
+@route("GET", "/api/v1/files", vault=True, module="files")
+def files(r: Request):
+    return desk.list_directory(r.q("dir"))
+
+
+@route("GET", "/api/v1/files/download", vault=True, module="files")
+def file_download(r: Request):
+    path = desk.safe_user_path(r.q("path"))
+    if not path or not path.is_file():
+        return 404, {"ok": False, "error": "File not found or blocked"}
+    r.h.send_file(path)
+
+
+@route("POST", "/api/v1/files/upload", vault=True, module="files")
+def file_upload(r: Request):
+    data = base64.b64decode(str(r.b("data_base64"))) if r.b("data_base64") else str(r.b("text") or "").encode()
+    dest = desk.save_incoming_file(str(r.b("filename") or ""), data)
+    qc.notify("File from phone", f"{dest.name} ({len(data):,} B) → ~/Downloads/HyprLink")
+    if r.b("open_on_desktop") or r.b("open"):
+        desk.xdg_open(str(dest))
+    return {"ok": True, "filename": dest.name, "path": str(dest), "size": len(data)}
+
+
+@route("POST", "/api/v1/files/open", vault=True, module="files")
+def file_open(r: Request):
+    target = str(r.b("path") or r.b("url") or "").strip()
+    if not target.startswith(("https://", "http://")):
+        path = desk.safe_user_path(target)
+        if not path or not path.exists():
+            return 403, {"ok": False, "error": "Only URLs or existing files inside ~ are allowed"}
+        target = str(path)
+    desk.xdg_open(target)
+    return {"ok": True, "opened": target}
