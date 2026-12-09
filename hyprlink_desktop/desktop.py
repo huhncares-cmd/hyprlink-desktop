@@ -15,7 +15,7 @@ from .system.files import (
     xdg_open,
 )
 from .system.hyprland import (
-    _fast_grim_scale,
+    _fast_grim_scale,  # noqa: F401
     active_window_brief,
     brightness,
     delete_macro,
@@ -48,8 +48,8 @@ from .system.notifications import (
     wait_phone_commands,
 )
 from .system.phone import (
-    _adb_device,
-    _phone_state,
+    _adb_device,  # noqa: F401
+    _phone_state,  # noqa: F401
     adb_pairing_services,
     announce_pair_request,
     kde_devices,

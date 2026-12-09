@@ -35,8 +35,8 @@ def _hex_to_hls(hex_col: str) -> tuple[float, float, float]:
     return colorsys.rgb_to_hls(r, g, b)
 
 
-def _hls_to_hex(h: float, l: float, s: float) -> str:
-    r, g, b = colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, l)), max(0.0, min(1.0, s)))
+def _hls_to_hex(h: float, lightness: float, s: float) -> str:
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, lightness)), max(0.0, min(1.0, s)))
     return f"#{int(round(r * 255)):02x}{int(round(g * 255)):02x}{int(round(b * 255)):02x}"
 
 
@@ -116,8 +116,8 @@ def _try_quickshell_palette() -> dict | None:
                 nh = _norm_hex(v) if isinstance(v, str) else None
                 if nh:
                     pal[k] = nh
-            _, l, _ = _hex_to_hls(pal["bgBase"])
-            pal["isDark"] = l < 0.5
+            _, lightness, _ = _hex_to_hls(pal["bgBase"])
+            pal["isDark"] = lightness < 0.5
             pal["mode"] = str(data.get("mode") or ("dark" if pal["isDark"] else "light"))
             pal["source"] = f"Quickshell ({pal['mode']})"
             return pal
