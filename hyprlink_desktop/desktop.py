@@ -650,7 +650,7 @@ def _remember_adb_endpoint(ip: str, port: str) -> None:
 
 
 def _adb_device(include_battery: bool = True) -> dict:
-    res = qc.run(["adb", "devices", "-l"], timeout=0.6)
+    res = qc.run(["adb", "devices", "-l"], timeout=1.2)
     for line in (res.stdout.splitlines()[1:] if res else []):
         parts = line.split()
         if len(parts) >= 2 and parts[1] == "device":
@@ -666,7 +666,7 @@ def _adb_device(include_battery: bool = True) -> dict:
                     info["battery"] = cached.get("battery")
                     info["charging"] = cached.get("charging")
                 else:
-                    bat = qc.run(["adb", "-s", parts[0], "shell", "dumpsys", "battery"], timeout=0.6)
+                    bat = qc.run(["adb", "-s", parts[0], "shell", "dumpsys", "battery"], timeout=2.0)
                     if bat and bat.returncode == 0:
                         level = re.search(r"level:\s*(\d+)", bat.stdout)
                         info["battery"] = int(level.group(1)) if level else None
@@ -978,13 +978,21 @@ def phone_status(message: str = "") -> dict:
     kde = next((d for d in kde_devices() if d["reachable"]), None)
     modes = [m for m, on in (("HyprLink", app_recent), ("ADB", bool(adb)), ("KDE Connect", bool(kde))) if on]
     battery = st.get("battery", -1) if has_app_bat else (adb.get("battery") if adb.get("battery") is not None else st.get("battery", -1))
+    charging = bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False)))
+    if not has_app_bat and adb.get("battery") is not None:
+        with _PHONE_LOCK:
+            cur = _phone_state()
+            if cur.get("battery") != adb["battery"] or bool(cur.get("charging", False)) != charging:
+                cur["battery"] = adb["battery"]
+                cur["charging"] = charging
+                qc.write_json(_phone_path(), cur)
     return {
         "ok": True,
         "connected": bool(modes),
         "name": st.get("name") or adb.get("name") or (kde["name"] if kde else "") or "Smartphone",
         "ip": st.get("ip") or adb.get("ip", ""),
         "battery": battery if battery is not None else -1,
-        "charging": bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False))),
+        "charging": charging,
         "connection_type": " · ".join(modes) or "Disconnected",
         "last_seen": st.get("last_seen", 0),
         "action_message": message,
