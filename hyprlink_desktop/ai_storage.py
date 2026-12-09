@@ -33,8 +33,8 @@ DEFAULT_CONFIG = {
         "custom": "kimi-k2.6",
     },
     "screen_context": True,
-    "attach_screenshot": True,
-    "system_actions": True,
+    "attach_screenshot": False,
+    "system_actions": False,
 }
 PROVIDER_MODELS = {
     "openai_oauth": [

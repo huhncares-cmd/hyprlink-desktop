@@ -17,7 +17,12 @@ QtObject {
     property var pendingPairs: []
     property var devices: []
     property var clipboard: []
-    property var settings: ({ tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false, modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "", uinput_ready: true, uinput_command: "" })
+    property var settings: ({
+        tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false,
+        strict_vault: false, discovery: true, bind_host: "0.0.0.0",
+        modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "",
+        uinput_ready: true, uinput_command: ""
+    })
     property var adbPairingServices: []
     property bool adbDiscovering: false
 
@@ -25,7 +30,7 @@ QtObject {
     property bool aiEnabled: false
     property var aiConfig: ({
         provider: "openai_oauth", model: "gpt-6.1-sol", base_url: "https://api.openai.com/v1",
-        provider_models: ({}), screen_context: true, attach_screenshot: true, system_actions: true,
+        provider_models: ({}), screen_context: true, attach_screenshot: false, system_actions: false,
         api_keys_set: ({ openai_api: false, gemini_api: false, custom: false })
     })
     property var aiOauth: ({ connected: false, email: "", plan: "" })
@@ -47,15 +52,32 @@ QtObject {
     signal openFolderPickerRequested()
     signal aiHistoryUpdated()
 
+    function _readLocalFile(path) {
+        try {
+            const xhr = new XMLHttpRequest();
+            xhr.open("GET", "file://" + path, false);
+            xhr.send();
+            if (xhr.status === 200 || xhr.status === 0) {
+                return String(xhr.responseText || "").trim();
+            }
+        } catch (e) {}
+        return "";
+    }
+
     function initFromArgs() {
         const args = Qt.application.arguments || [];
+        let tokenFile = "";
         for (let i = 0; i < args.length; i++) {
             const a = String(args[i]);
             if (a.startsWith("--url=")) baseUrl = a.slice(6);
+            else if (a.startsWith("--token-file=")) tokenFile = a.slice(13);
             else if (a.startsWith("--token=")) token = a.slice(8);
             else if (a.startsWith("--icon=")) iconPath = a.slice(7);
             else if (a.startsWith("--page=")) initialPage = a.slice(7);
             else if (a === "--send-file") openSendFileOnStart = true;
+        }
+        if (tokenFile && !token) {
+            token = _readLocalFile(tokenFile);
         }
     }
 

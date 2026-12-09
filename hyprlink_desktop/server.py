@@ -26,6 +26,7 @@ from .routes import LIMITER, PKG_DIR, ROUTES, Request, lan_ips, run_agent
 from .version import APP_NAME, SERVICE_ID, VERSION
 
 MAX_BODY = 48 * 1024 * 1024
+MAX_PUBLIC_BODY = 64 * 1024
 
 # Register all HTTP endpoints at module import time
 _routes.register_all()
@@ -46,10 +47,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+        self.wfile.flush()
+
+    def _reject_before_body(self, code: int, payload: dict) -> None:
+        """Rejects a request before reading large bodies while draining tiny ones (<=4 KiB) to avoid TCP RST."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if 0 < length <= 4096:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
+        else:
+            self.close_connection = True
+        self.send_json(code, payload)
 
     def send_json(self, code: int, payload: dict) -> None:
         self.send_bytes(code, desk.json_dumps(payload), "application/json; charset=utf-8")
@@ -70,12 +89,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch("POST")
 
-    def _read_body(self) -> dict | None:
+    def _read_body(self, limit: int = MAX_BODY) -> dict | None:
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
-        if length < 0 or length > MAX_BODY:
+        if length < 0 or length > limit:
             self.close_connection = True
             self.send_json(413, {"ok": False, "error": "Request body too large"})
             return None
@@ -87,18 +106,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = {}
         return data if isinstance(data, dict) else {}
 
-    def _authorized(self, query: dict) -> bool:
-        cfg = sec.load_config()
+    def _has_valid_session_token(self, query: dict, cfg: dict) -> bool:
         header = (self.headers.get("Authorization") or "").strip()
         if header.lower().startswith("bearer "):
             return sec.verify_session_token(header[7:].strip(), cfg)
-        if header.lower().startswith("basic "):
-            try:
-                user, _, password = base64.b64decode(header[6:]).decode("utf-8", errors="replace").partition(":")
-            except ValueError:
-                return False
-            return sec.verify_password(user, password, cfg)
-        return sec.verify_session_token((query.get("token") or [""])[0], cfg)
+        tok = (query.get("token") or [""])[0]
+        return bool(tok) and sec.verify_session_token(tok, cfg)
+
+    def _has_valid_basic_auth(self, cfg: dict) -> bool:
+        header = (self.headers.get("Authorization") or "").strip()
+        if not header.lower().startswith("basic "):
+            return False
+        try:
+            user, _, password = base64.b64decode(header[6:]).decode("utf-8", errors="replace").partition(":")
+        except ValueError:
+            return False
+        return sec.verify_password(user, password, cfg)
 
     def vault_open(self, body: dict) -> bool:
         token = (self.headers.get("X-Shell-Token") or str(body.get("shell_token") or "")).strip()
@@ -107,30 +130,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
-        body = self._read_body() if method == "POST" else {}
-        if body is None:
-            return
         entry = ROUTES.get((method, parsed.path))
         if not entry:
-            self.send_json(404, {"ok": False, "error": f"Unknown endpoint: {parsed.path}"})
+            self._reject_before_body(404, {"ok": False, "error": f"Unknown endpoint: {parsed.path}"})
             return
-        fn, needs_auth, needs_vault, req_module = entry
+        fn, needs_auth, needs_vault, req_module, req_strict_vault = entry
         ip = self.client_address[0]
         if needs_auth:
-            if LIMITER.blocked(ip):
-                self.send_json(429, {"ok": False, "error": "Too many failed attempts — please try again later."})
-                return
-            if not self._authorized(query):
-                LIMITER.fail(ip)
-                self.send_json(401, {"ok": False, "error": "Not signed in."})
-                return
+            cfg = sec.load_config()
+            # Valid HMAC-signed session tokens are immune to brute-force and must not be locked out by other IPs.
+            if not self._has_valid_session_token(query, cfg):
+                if LIMITER.blocked(ip):
+                    self._reject_before_body(429, {"ok": False, "error": "Too many failed attempts — please try again later."})
+                    return
+                if not self._has_valid_basic_auth(cfg):
+                    LIMITER.fail(ip)
+                    self._reject_before_body(401, {"ok": False, "error": "Not signed in."})
+                    return
         if req_module and not config.module_enabled(req_module):
-            self.send_json(
+            self._reject_before_body(
                 403,
                 {"ok": False, "feature_disabled": True, "module": req_module, "error": f"Module '{req_module}' is disabled on desktop."},
             )
             return
-        if needs_vault and not self.vault_open(body):
+        body_limit = MAX_BODY if needs_auth else MAX_PUBLIC_BODY
+        body = self._read_body(limit=body_limit) if method == "POST" else {}
+        if body is None:
+            return
+        effective_vault = needs_vault or (req_strict_vault and config.strict_vault_enabled())
+        if effective_vault and not self.vault_open(body):
             self.send_json(403, {"ok": False, "requires_2fa": True, "shell_locked": True, "error": "Vault is locked."})
             return
         try:
@@ -197,9 +225,15 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
                 pass
 
 
-def is_running(port: int) -> bool:
+def _local_connect_host(cfg: dict | None = None) -> str:
+    host = str((cfg or sec.load_config()).get("host") or "0.0.0.0").strip()
+    return "127.0.0.1" if host in ("", "0.0.0.0", "::", "*") else host
+
+
+def is_running(port: int, host: str = "") -> bool:
+    target = host or _local_connect_host()
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.8):
+        with socket.create_connection((target, port), timeout=0.8):
             return True
     except OSError:
         return False
@@ -211,11 +245,13 @@ def local_api_post(path: str, payload: dict, timeout: float = 3.0) -> dict | Non
 
     cfg = sec.load_config()
     port = int(cfg.get("port", sec.DEFAULT_PORT))
-    if not is_running(port):
+    host = _local_connect_host(cfg)
+    if not is_running(port, host):
         return None
     token = sec.create_session_token(cfg, ttl=300)
+    url_host = f"[{host}]" if ":" in host else host
     req = urllib.request.Request(
-        f"https://127.0.0.1:{port}{path}",
+        f"https://{url_host}:{port}{path}",
         data=desk.json_dumps(payload),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
@@ -231,15 +267,18 @@ def local_api_post(path: str, payload: dict, timeout: float = 3.0) -> dict | Non
 def bridge_info() -> dict:
     cfg = sec.load_config()
     port = int(cfg.get("port", sec.DEFAULT_PORT))
+    host = str(cfg.get("host") or "0.0.0.0").strip() or "0.0.0.0"
     ips = lan_ips()
+    display_ip = (ips[0] if ips else "127.0.0.1") if host in ("0.0.0.0", "::", "*") else host
     return {
         "ok": True,
         "version": VERSION,
         "enabled": bool(cfg.get("enabled", True)),
-        "running": is_running(port),
+        "running": is_running(port, _local_connect_host(cfg)),
+        "host": host,
         "port": port,
         "lan_ips": ips,
-        "base_url": f"https://{ips[0] if ips else '127.0.0.1'}:{port}",
+        "base_url": f"https://{display_ip}:{port}",
         "username": sec.CURRENT_USER,
         "hostname": socket.gethostname(),
         "cert_sha256": sec.ensure_tls()[2],
@@ -265,6 +304,8 @@ def _serve_udp_discovery(https_port: int) -> None:
             except OSError:
                 break
             if not data or not data.startswith(b"HYPRLINK_DISCOVER"):
+                continue
+            if not config.discovery_enabled():
                 continue
             payload = {
                 "service": SERVICE_ID,

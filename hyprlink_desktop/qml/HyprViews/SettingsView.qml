@@ -12,6 +12,7 @@ Flickable {
     clip: true
 
     property string moduleTab: "control"
+    property bool customBindOpen: false
 
     readonly property var moduleCatalog: ({
         control: [
@@ -315,6 +316,155 @@ Flickable {
                                     checked: modTile.isOn
                                     onToggled: (v) => Api.runAction("set_module", { module: modTile.modelData.id, enabled: v })
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- SECURITY & NETWORK -------------------------------------------
+        SectionLabel { text: "SECURITY & NETWORK" }
+
+        StudioCard {
+            Layout.fillWidth: true
+            implicitHeight: secCol.implicitHeight + 24
+
+            ColumnLayout {
+                id: secCol
+                anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 16; rightMargin: 16; topMargin: 12 }
+                spacing: 12
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Strict 2FA Vault"
+                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Also require biometric 2FA vault for trackpad, keyboard, macros, windows & clipboard"
+                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+                    StudioButton {
+                        text: "Lock Now"
+                        icon: "󰌾"
+                        compact: true
+                        onClicked: Api.runAction("lock_vault")
+                    }
+                    StudioSwitch {
+                        checked: Boolean(Api.settings.strict_vault)
+                        onToggled: (v) => Api.runAction("set_strict_vault", { enabled: v })
+                    }
+                }
+
+                RowDivider {}
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "LAN Auto-Discovery (UDP)"
+                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Advertise this PC via UDP broadcast and include username/IPs in /api/v1/health"
+                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+                    StudioSwitch {
+                        checked: Api.settings.discovery !== false
+                        onToggled: (v) => Api.runAction("set_discovery", { enabled: v })
+                    }
+                }
+
+                RowDivider {}
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Listen Address"
+                                font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Current: " + (Api.settings.bind_host || "0.0.0.0") + "  ·  restrict to 127.0.0.1 or a VPN/Tailscale IP if desired"
+                                font.family: Theme.fontMono; font.pixelSize: 11; color: Theme.textMuted
+                                elide: Text.ElideRight
+                            }
+                        }
+                        RowLayout {
+                            spacing: 5
+                            StudioChip {
+                                text: "All LAN"
+                                active: !root.customBindOpen && (Api.settings.bind_host || "0.0.0.0") === "0.0.0.0"
+                                onClicked: {
+                                    root.customBindOpen = false;
+                                    Api.runAction("set_bind_host", { host: "0.0.0.0" });
+                                }
+                            }
+                            StudioChip {
+                                text: "Localhost"
+                                active: !root.customBindOpen && (Api.settings.bind_host || "0.0.0.0") === "127.0.0.1"
+                                onClicked: {
+                                    root.customBindOpen = false;
+                                    Api.runAction("set_bind_host", { host: "127.0.0.1" });
+                                }
+                            }
+                            StudioChip {
+                                text: "Custom IP"
+                                active: root.customBindOpen || ((Api.settings.bind_host || "0.0.0.0") !== "0.0.0.0" && (Api.settings.bind_host || "0.0.0.0") !== "127.0.0.1")
+                                onClicked: {
+                                    root.customBindOpen = !root.customBindOpen;
+                                    if (root.customBindOpen) bindHostField.text = Api.settings.bind_host || "";
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        visible: root.customBindOpen
+                        Layout.fillWidth: true
+                        spacing: 8
+                        StudioInput {
+                            id: bindHostField
+                            Layout.fillWidth: true
+                            mono: true
+                            placeholder: "e.g. 100.64.0.10 or 192.168.1.20"
+                            onAccepted: {
+                                Api.runAction("set_bind_host", { host: text });
+                                root.customBindOpen = false;
+                            }
+                        }
+                        StudioButton {
+                            text: "Apply"
+                            primary: true
+                            compact: true
+                            onClicked: {
+                                Api.runAction("set_bind_host", { host: bindHostField.text });
+                                root.customBindOpen = false;
                             }
                         }
                     }

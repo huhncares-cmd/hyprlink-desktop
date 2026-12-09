@@ -43,17 +43,18 @@ def apk(r: Request):
 @route("GET", "/api/v1/health", auth=False)
 def health(r: Request):
     cfg = sec.load_config()
+    disc = config.discovery_enabled()
     return {
         "ok": True,
         "service": SERVICE_ID,
         "app": APP_NAME,
         "version": VERSION,
         "hostname": socket.gethostname(),
-        "username": sec.CURRENT_USER,
+        "username": sec.CURRENT_USER if disc else "",
         "auth_mode": "linux_pam",
         "busy": chat_busy(),
         "port": int(cfg.get("port", sec.DEFAULT_PORT)),
-        "ips": lan_ips(),
+        "ips": lan_ips() if disc else [],
         "cert_sha256": sec.ensure_tls()[2],
         "capabilities": config.capabilities(),
     }
@@ -128,15 +129,17 @@ def live(r: Request):
         desk.maybe_autoconnect_adb(r.ip, trusted=True)
     caps = config.capabilities()
     mods = caps.get("modules") or {}
-    live_state = qc.read_json(config.runtime_dir() / "ai-live.json", None) if (caps["ai"] and r.h.vault_open({})) else None
+    vault_ok = r.h.vault_open({})
+    allow_sensitive = vault_ok or not caps.get("strict_vault", False)
+    live_state = qc.read_json(config.runtime_dir() / "ai-live.json", None) if (caps["ai"] and vault_ok) else None
     return {
         "ok": True,
         "busy": chat_busy() if caps["ai"] else False,
         "live": live_state,
         "capabilities": caps,
         "media": desk.media_state() if mods.get("media", True) else {},
-        "active_window": desk.active_window_brief() if mods.get("macropad", True) else {},
-        "clipboard": desk.clipboard_live_state() if mods.get("clipboard", True) else {"seq": 0, "kind": "text", "text": ""},
+        "active_window": desk.active_window_brief() if (mods.get("macropad", True) and allow_sensitive) else {},
+        "clipboard": desk.clipboard_live_state() if (mods.get("clipboard", True) and allow_sensitive) else {"seq": 0, "kind": "text", "text": ""},
         "desktop_push": desk.take_pending_pushes(),
     }
 
@@ -167,6 +170,8 @@ def vault_challenge(r: Request):
 
 @route("POST", "/api/v1/shell/unlock")
 def vault_unlock(r: Request):
+    if LIMITER.blocked(r.ip):
+        return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
     device_id = str(r.b("device_id") or "")
     ok = sec.verify_challenge(device_id, str(r.b("challenge_id") or ""), str(r.b("signature") or ""))
     if not ok:
@@ -182,6 +187,7 @@ def vault_unlock(r: Request):
 
 @route("POST", "/api/v1/shell/lock")
 def vault_lock(r: Request):
+    sec.rotate_vault_secret()
     sec.audit(r.ip, "VAULT_LOCKED")
     return {"ok": True, "locked": True}
 

@@ -47,12 +47,13 @@ def media_wait(r: Request):
         clip_seq = int(r.q("clip_seq", "-1"))
     except ValueError:
         clip_seq = -1
+    allow_clip = config.module_enabled("clipboard") and (r.h.vault_open({}) or not config.strict_vault_enabled())
     return desk.wait_for_media_change(
         r.q("since")[:32],
         timeout,
         clip_seq,
         include_media=config.module_enabled("media"),
-        include_clipboard=config.module_enabled("clipboard"),
+        include_clipboard=allow_clip,
     )
 
 
@@ -84,7 +85,7 @@ def display_set(r: Request):
     return {"ok": True, "brightness": desk.brightness(int(r.b("brightness", 50)))}
 
 
-@route("POST", "/api/v1/input/mouse")
+@route("POST", "/api/v1/input/mouse", strict_vault=True)
 def input_mouse(r: Request):
     is_screen_click = r.b("norm_x", None) is not None and r.b("norm_y", None) is not None
     if is_screen_click:
@@ -108,7 +109,7 @@ def input_mouse(r: Request):
     return {"ok": ok, "coords": coords}
 
 
-@route("POST", "/api/v1/input/keyboard", module="keyboard")
+@route("POST", "/api/v1/input/keyboard", module="keyboard", strict_vault=True)
 def input_keyboard(r: Request):
     mods = r.b("modifiers", None) or r.b("mods", None) or []
     ok = True
@@ -121,12 +122,12 @@ def input_keyboard(r: Request):
     return {"ok": ok}
 
 
-@route("GET", "/api/v1/macros", module="macropad")
+@route("GET", "/api/v1/macros", module="macropad", strict_vault=True)
 def get_macros(r: Request):
     return {"ok": True, "macros": desk.list_macros()}
 
 
-@route("POST", "/api/v1/macros", module="macropad")
+@route("POST", "/api/v1/macros", module="macropad", strict_vault=True)
 def post_macros(r: Request):
     act = str(r.b("action") or "save").strip().lower()
     if act == "delete":
@@ -137,17 +138,19 @@ def post_macros(r: Request):
 @route("POST", "/api/v1/desktop/action")
 def desktop_action(r: Request):
     action = str(r.b("action") or "").strip()
+    if action in MEDIA_ACTION_ALIASES:
+        if not (config.module_enabled("media") or config.module_enabled("quick_actions")):
+            return 403, {"ok": False, "feature_disabled": True, "module": "media", "error": "Media controls are disabled on desktop."}
+        desk.media_control(MEDIA_ACTION_ALIASES[action])
+        return {"ok": True, "action": action}
+    if config.strict_vault_enabled() and not r.h.vault_open(r.body):
+        return 403, {"ok": False, "requires_2fa": True, "shell_locked": True, "error": "Vault is locked (Strict Vault)."}
     if action.startswith("workspace_") and action[10:].isdigit():
         if not config.module_enabled("workspaces"):
             return 403, {"ok": False, "feature_disabled": True, "module": "workspaces", "error": "Workspaces are disabled on desktop."}
         ws = int(action[10:])
         if 1 <= ws <= 10:
             return {"ok": qc.hypr_action("workspace", workspace=ws), "action": action}
-    if action in MEDIA_ACTION_ALIASES:
-        if not (config.module_enabled("media") or config.module_enabled("quick_actions")):
-            return 403, {"ok": False, "feature_disabled": True, "module": "media", "error": "Media controls are disabled on desktop."}
-        desk.media_control(MEDIA_ACTION_ALIASES[action])
-        return {"ok": True, "action": action}
     if not config.module_enabled("quick_actions"):
         return 403, {"ok": False, "feature_disabled": True, "module": "quick_actions", "error": "Quick actions are disabled on desktop."}
     if action in ("monitors_on", "fullscreen", "close_window"):
@@ -163,12 +166,12 @@ def desktop_action(r: Request):
     }
 
 
-@route("GET", "/api/v1/windows", module="windows")
+@route("GET", "/api/v1/windows", module="windows", strict_vault=True)
 def windows(r: Request):
     return {"ok": True, "windows": desk.hypr_windows(), "processes": desk.top_processes()}
 
 
-@route("POST", "/api/v1/windows/action", module="windows")
+@route("POST", "/api/v1/windows/action", module="windows", strict_vault=True)
 def window_action(r: Request):
     action = str(r.b("action") or "")
     if action == "kill_process":
@@ -187,7 +190,7 @@ def window_action(r: Request):
     return {"ok": True, "action": action, "windows": desk.hypr_windows(), "processes": desk.top_processes()}
 
 
-@route("GET", "/api/v1/system", module="windows")
+@route("GET", "/api/v1/system", module="windows", strict_vault=True)
 def system(r: Request):
     return {"ok": True, "busy": chat_busy(), **desk.system_info()}
 

@@ -35,9 +35,16 @@ MEDIA_ACTION_ALIASES = {
 ROUTES: dict[tuple[str, str], tuple] = {}
 
 
-def route(method: str, path: str, auth: bool = True, vault: bool = False, module: str | None = None):
+def route(
+    method: str,
+    path: str,
+    auth: bool = True,
+    vault: bool = False,
+    module: str | None = None,
+    strict_vault: bool = False,
+):
     def deco(fn):
-        ROUTES[(method, path)] = (fn, auth, vault, module)
+        ROUTES[(method, path)] = (fn, auth, vault, module, strict_vault)
         return fn
     return deco
 

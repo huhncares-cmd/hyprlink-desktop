@@ -19,6 +19,7 @@ from .uinput import UINPUT_SETUP_CMD, uinput_status
 _PHONE_LOCK = threading.Lock()
 _ADB_CONNECT_LOCK = threading.Lock()
 _ADB_CONNECT_LAST = 0.0
+_ANDROID_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 
 
 def kde_devices() -> list[dict]:
@@ -414,6 +415,9 @@ def _ensure_adb_serial() -> str:
 
 
 def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool = False) -> dict:
+    pkg = (package or "").strip()
+    if pkg and not _ANDROID_PKG_RE.fullmatch(pkg):
+        return {"ok": False, "error": "Invalid Android package name"}
     if not shutil.which("scrcpy"):
         qc.notify("scrcpy not installed", "Install scrcpy to mirror your phone screen.")
         return {"ok": False, "error": "scrcpy is not installed"}
@@ -428,7 +432,6 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
             "action_message": "ADB not connected — pair Wireless ADB or authorize via USB",
         }
 
-    pkg = (package or "").strip()
     label = (app_name or pkg or "Phone").strip()
     title = f"HyprLink · {label}"
     env = qc.wayland_env()

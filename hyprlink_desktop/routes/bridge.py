@@ -49,7 +49,7 @@ def kdeconnect_push(r: Request):
     return (200 if res.get("ok") else 400), res
 
 
-@route("GET", "/api/v1/clipboard", module="clipboard")
+@route("GET", "/api/v1/clipboard", module="clipboard", strict_vault=True)
 def clipboard(r: Request):
     item = desk.read_clipboard_item()
     history = desk.clipboard_history()
@@ -71,7 +71,7 @@ def clipboard(r: Request):
     }
 
 
-@route("GET", "/api/v1/clipboard/media", module="clipboard")
+@route("GET", "/api/v1/clipboard/media", module="clipboard", strict_vault=True)
 def clipboard_media(r: Request):
     found = desk.clipboard_media_file(r.q("id"))
     if not found:
@@ -80,7 +80,7 @@ def clipboard_media(r: Request):
     r.h.send_bytes(200, path.read_bytes(), mime, {"Content-Disposition": qc.content_disposition("inline", name)})
 
 
-@route("POST", "/api/v1/clipboard", module="clipboard")
+@route("POST", "/api/v1/clipboard", module="clipboard", strict_vault=True)
 def clipboard_set(r: Request):
     action = str(r.b("action") or "")
     if action in ("pin", "delete", "clear"):
@@ -121,7 +121,7 @@ def clipboard_set(r: Request):
     }
 
 
-@route("POST", "/api/v1/share", module="files")
+@route("POST", "/api/v1/share", module="files", strict_vault=True)
 def share(r: Request):
     result: dict = {"ok": True}
     open_after = bool(r.b("open_on_desktop", True))
@@ -143,7 +143,7 @@ def share(r: Request):
     return result
 
 
-@route("GET", "/api/v1/push/file", module="files")
+@route("GET", "/api/v1/push/file", module="files", strict_vault=True)
 def push_file(r: Request):
     path = desk.pushed_file(r.q("id"))
     if not path:
@@ -161,7 +161,7 @@ def phone_notifications_list(r: Request):
     return {"ok": True, "notifications": desk.phone_notifications()}
 
 
-@route("POST", "/api/v1/phone/scrcpy", module="scrcpy")
+@route("POST", "/api/v1/phone/scrcpy", module="scrcpy", strict_vault=True)
 def phone_scrcpy(r: Request):
     return desk.launch_scrcpy(str(r.b("package") or ""), str(r.b("app_name") or ""))
 

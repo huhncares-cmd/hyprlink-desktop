@@ -11,6 +11,7 @@ optional hooks cleanly in `~/.config/hyprlink/config.json`.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sys
@@ -326,6 +327,50 @@ def reset_modules() -> dict[str, bool]:
     return modules()
 
 
+def strict_vault_enabled() -> bool:
+    """When enabled, also requires the 2FA biometric vault for input, macros, actions, windows, and clipboard."""
+    cfg = load_user_config()
+    if "strict_vault" in cfg:
+        return bool(cfg["strict_vault"])
+    return False
+
+
+def set_strict_vault(enabled: bool) -> bool:
+    val = bool(enabled)
+    save_user_config({"strict_vault": val})
+    return val
+
+
+def discovery_enabled() -> bool:
+    """UDP LAN auto-discovery and unauthenticated host metadata on /api/v1/health (enabled by default)."""
+    cfg = load_user_config()
+    if "discovery" in cfg:
+        return bool(cfg["discovery"])
+    return True
+
+
+def set_discovery_enabled(enabled: bool) -> bool:
+    val = bool(enabled)
+    save_user_config({"discovery": val})
+    return val
+
+
+def bind_host() -> str:
+    """Configured listen address for the HTTPS server (default: 0.0.0.0)."""
+    host = str(load_user_config().get("host") or "").strip()
+    return host or "0.0.0.0"
+
+
+def set_bind_host(host: str) -> tuple[bool, str]:
+    clean = (host or "").strip() or "0.0.0.0"
+    try:
+        ipaddress.ip_address(clean)
+    except ValueError:
+        return False, "Enter a valid IPv4 or IPv6 address (e.g. 0.0.0.0, 127.0.0.1, or a Tailscale IP)"
+    save_user_config({"host": clean})
+    return True, clean
+
+
 def capabilities() -> dict:
     mods = modules()
     return {
@@ -334,5 +379,7 @@ def capabilities() -> dict:
         "ai_available": ai_available(),
         "calendar": calendar_agent_cmd() is not None,
         "theme_sync": theme_sync_enabled(),
+        "strict_vault": strict_vault_enabled(),
+        "discovery": discovery_enabled(),
         "modules": mods,
     }

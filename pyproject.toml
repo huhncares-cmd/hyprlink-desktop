@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hyprlink-desktop"
-version = "1.0.0"
+dynamic = ["version"]
 description = "Authenticated HTTPS desktop bridge for Hyprland and the HyprLink Android companion app"
 readme = "README.md"
 authors = [{ name = "Raphael Matjeschk" }]
@@ -26,8 +26,19 @@ classifiers = [
 [project.scripts]
 hyprlink = "hyprlink_desktop.cli:main"
 
+[tool.setuptools.dynamic]
+version = { attr = "hyprlink_desktop.version.VERSION" }
+
 [tool.setuptools.packages.find]
 include = ["hyprlink_desktop*"]
 
 [tool.setuptools.package-data]
 hyprlink_desktop = ["web/*.html", "assets/*", "qml/*.qml", "qml/*/*"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]

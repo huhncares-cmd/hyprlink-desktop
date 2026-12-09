@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime & lint dependencies
+        run: python -m pip install --upgrade pip cryptography ruff
+
+      - name: Lint with ruff
+        run: ruff check hyprlink_desktop tests
+
+      - name: Run unit and integration tests
+        run: python -m unittest discover -s tests -v

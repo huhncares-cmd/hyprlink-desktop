@@ -64,6 +64,7 @@ def load_config() -> dict:
             "host": "0.0.0.0",
             "port": DEFAULT_PORT,
             "hmac_secret": "",
+            "vault_secret": "",
             "default_kde_device": "",
         }
         for key, value in defaults.items():
@@ -72,6 +73,9 @@ def load_config() -> dict:
                 changed = True
         if not cfg["hmac_secret"]:
             cfg["hmac_secret"] = secrets.token_hex(32)
+            changed = True
+        if not cfg["vault_secret"]:
+            cfg["vault_secret"] = secrets.token_hex(32)
             changed = True
         for dead in ("api_token", "pin", "auth_mode", "username"):
             if cfg.pop(dead, None) is not None:
@@ -102,8 +106,16 @@ def rotate_secret() -> None:
     """Invalidates every session and shell token at once."""
     cfg = load_config()
     cfg["hmac_secret"] = secrets.token_hex(32)
+    cfg["vault_secret"] = secrets.token_hex(32)
     save_config(cfg)
     _PAM_CACHE.clear()
+
+
+def rotate_vault_secret() -> None:
+    """Invalidates every issued 2FA vault (shell) token immediately without signing out sessions."""
+    cfg = load_config()
+    cfg["vault_secret"] = secrets.token_hex(32)
+    save_config(cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +187,7 @@ def verify_password(username: str, password: str, cfg: dict) -> bool:
         return True
     with _PAM_LOCK:
         ok = _pam_authenticate(username, password)
-        if not ok:
+        if ok is None:
             ok = _unix_chkpwd(username, password)
     if ok:
         _PAM_CACHE[key] = time.time() + 600
@@ -216,17 +228,18 @@ class RateLimiter:
 # ---------------------------------------------------------------------------
 # Signed tokens (session + shell vault)
 # ---------------------------------------------------------------------------
-def _sign(cfg: dict, payload: str) -> str:
-    return hmac.new(cfg["hmac_secret"].encode(), payload.encode(), hashlib.sha256).hexdigest()
+def _sign(cfg: dict, payload: str, secret_key: str = "hmac_secret") -> str:
+    secret = cfg.get(secret_key) or cfg["hmac_secret"]
+    return hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
-def _make_token(prefix: str, cfg: dict, kind: str, ttl: int) -> str:
+def _make_token(prefix: str, cfg: dict, kind: str, ttl: int, secret_key: str = "hmac_secret") -> str:
     payload = f"{kind}:{CURRENT_USER}:{int(time.time()) + ttl}"
-    raw = f"{payload}:{_sign(cfg, payload)}".encode()
+    raw = f"{payload}:{_sign(cfg, payload, secret_key)}".encode()
     return prefix + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _check_token(token: str, prefix: str, cfg: dict, kind: str) -> bool:
+def _check_token(token: str, prefix: str, cfg: dict, kind: str, secret_key: str = "hmac_secret") -> bool:
     if not token or not token.startswith(prefix):
         return False
     try:
@@ -235,25 +248,25 @@ def _check_token(token: str, prefix: str, cfg: dict, kind: str) -> bool:
         tkind, user, exp, sig = decoded.split(":", 3)
         if tkind != kind or user != CURRENT_USER or int(exp) < time.time():
             return False
-        return hmac.compare_digest(sig, _sign(cfg, f"{tkind}:{user}:{exp}"))
+        return hmac.compare_digest(sig, _sign(cfg, f"{tkind}:{user}:{exp}", secret_key))
     except (ValueError, UnicodeDecodeError):
         return False
 
 
 def create_session_token(cfg: dict, ttl: int = SESSION_TTL) -> str:
-    return _make_token("qs_sess_", cfg, "session", max(300, min(int(ttl), SESSION_TTL)))
+    return _make_token("qs_sess_", cfg, "session", max(300, min(int(ttl), SESSION_TTL)), "hmac_secret")
 
 
 def verify_session_token(token: str, cfg: dict) -> bool:
-    return _check_token(token, "qs_sess_", cfg, "session")
+    return _check_token(token, "qs_sess_", cfg, "session", "hmac_secret")
 
 
 def create_shell_token(cfg: dict) -> str:
-    return _make_token("qs_shell_", cfg, "shell", SHELL_TOKEN_TTL)
+    return _make_token("qs_shell_", cfg, "shell", SHELL_TOKEN_TTL, "vault_secret")
 
 
 def verify_shell_token(token: str, cfg: dict) -> bool:
-    return _check_token(token, "qs_shell_", cfg, "shell")
+    return _check_token(token, "qs_shell_", cfg, "shell", "vault_secret")
 
 
 # ---------------------------------------------------------------------------

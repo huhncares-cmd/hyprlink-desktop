@@ -96,6 +96,7 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         "daemon": {
             "running": bool(st.get("running")),
             "pid": pid if st.get("running") else None,
+            "host": st.get("host", "0.0.0.0"),
             "port": st.get("port", 8765),
             "ips": st.get("lan_ips") or st.get("ips") or [],
             "fingerprint": st.get("cert_sha256") or st.get("tls_fingerprint") or st.get("fingerprint") or "",
@@ -110,6 +111,9 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "theme_sync": config.theme_sync_enabled(),
             "phone_notifications": config.phone_notifications_enabled(),
             "ai_enabled": config.ai_enabled(),
+            "strict_vault": config.strict_vault_enabled(),
+            "discovery": config.discovery_enabled(),
+            "bind_host": config.bind_host(),
             "modules": config.modules(),
             "hyprland_mode": config.hyprland_mode(),
             "shared_dir": str(config.shared_dir()),
@@ -287,6 +291,29 @@ def _handle_action(body: dict) -> dict:
     if act == "reset_modules":
         config.reset_modules()
         return {"ok": True, "modules": config.modules(), "message": "Modules reset to defaults"}
+    if act == "set_strict_vault":
+        enabled = config.set_strict_vault(bool(body.get("enabled")))
+        return {
+            "ok": True,
+            "strict_vault": enabled,
+            "message": "Strict 2FA Vault enabled" if enabled else "Strict 2FA Vault disabled",
+        }
+    if act == "set_discovery":
+        enabled = config.set_discovery_enabled(bool(body.get("enabled")))
+        return {
+            "ok": True,
+            "discovery": enabled,
+            "message": "LAN auto-discovery enabled" if enabled else "LAN auto-discovery disabled",
+        }
+    if act == "set_bind_host":
+        ok, detail = config.set_bind_host(str(body.get("host") or ""))
+        if not ok:
+            return {"ok": False, "message": detail}
+        return {"ok": True, "bind_host": detail, "message": f"Listen address set to {detail} (restart daemon to apply)"}
+    if act == "lock_vault":
+        sec.rotate_vault_secret()
+        sec.audit("desktop-gui", "VAULT_LOCKED")
+        return {"ok": True, "message": "All active 2FA vault sessions locked"}
     if act == "clear_notifications":
         desk.clear_phone_notifications()
         return {"ok": True, "message": "Notifications cleared"}
@@ -521,6 +548,11 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
         return 1
 
     token = secrets.token_urlsafe(32)
+    token_file = qc.runtime_path(f"gui-token-{os.getpid()}")
+    fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(token)
+
     bs = _BridgeState()
     srv, port = _start_local_bridge(token, bs)
 
@@ -541,7 +573,7 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
         str(main_qml),
         "--",
         f"--url=http://127.0.0.1:{port}",
-        f"--token={token}",
+        f"--token-file={token_file}",
         f"--icon={ICON_PATH}",
     ]
     if initial_page in ("overview", "clipboard", "assistant", "settings"):
@@ -553,6 +585,7 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
         proc = subprocess.Popen(argv, executable=qml_bin, env=env)
         return proc.wait()
     finally:
+        token_file.unlink(missing_ok=True)
         srv.shutdown()
         srv.server_close()
 

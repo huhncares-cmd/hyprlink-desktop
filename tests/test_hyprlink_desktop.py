@@ -13,6 +13,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from unittest import mock
+
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -166,6 +168,31 @@ class HyprLinkDesktopTests(unittest.TestCase):
         self.assertEqual(sec.revoke_devices(dev_id), 1)
         self.assertIsNone(sec.new_challenge(dev_id))
 
+        # PAM rejection (False) must NOT fall back to unix_chkpwd; only missing PAM (None) may fall back
+        sec._PAM_CACHE.clear()
+        with mock.patch.object(sec, "_pam_authenticate", return_value=False), \
+             mock.patch.object(sec, "_unix_chkpwd", return_value=True) as mock_chkpwd:
+            self.assertFalse(sec.verify_password(sec.CURRENT_USER, "secret", cfg))
+            mock_chkpwd.assert_not_called()
+        with mock.patch.object(sec, "_pam_authenticate", return_value=None), \
+             mock.patch.object(sec, "_unix_chkpwd", return_value=True) as mock_chkpwd:
+            self.assertTrue(sec.verify_password(sec.CURRENT_USER, "secret", cfg))
+            mock_chkpwd.assert_called_once()
+        sec._PAM_CACHE.clear()
+
+        # scrcpy rejects shell-injection package names
+        bad = desk.launch_scrcpy(package="com.example.app; id")
+        self.assertFalse(bad["ok"])
+        self.assertIn("Invalid Android package name", bad["error"])
+
+        # Bind host validation
+        ok, host = config.set_bind_host("127.0.0.1")
+        self.assertTrue(ok)
+        self.assertEqual(host, "127.0.0.1")
+        bad_ok, _ = config.set_bind_host("not-an-ip")
+        self.assertFalse(bad_ok)
+        config.set_bind_host("0.0.0.0")
+
     def test_otp_extraction(self) -> None:
         self.assertEqual(desk.extract_otp("GitHub", "Your 2FA code is 482-910"), "482910")
         self.assertEqual(desk.extract_otp("Bank", "TAN Bestätigung: 912044"), "912044")
@@ -263,6 +290,76 @@ class HyprLinkDesktopTests(unittest.TestCase):
             self.assertTrue(config.module_enabled("macropad"))
             self.assertTrue(config.module_enabled("media"))
             self.assertTrue(config.module_enabled("notifications"))
+
+            # 6. Strict Vault blocks macros/clipboard without X-Shell-Token and allows with X-Shell-Token
+            config.set_strict_vault(True)
+            self.assertTrue(config.strict_vault_enabled())
+            self.assertTrue(config.capabilities()["strict_vault"])
+            strict_blocked = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/v1/macros",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as sv_ctx:
+                urllib.request.urlopen(strict_blocked, context=unverified, timeout=5)
+            self.assertEqual(sv_ctx.exception.code, 403)
+
+            fresh_shell = sec.create_shell_token(sec.load_config())
+            strict_allowed = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/v1/macros",
+                headers={"Authorization": f"Bearer {token}", "X-Shell-Token": fresh_shell},
+            )
+            with urllib.request.urlopen(strict_allowed, context=unverified, timeout=5) as r:
+                self.assertTrue(json.loads(r.read())["ok"])
+
+            # 7. POST /api/v1/shell/lock immediately invalidates issued X-Shell-Tokens server-side
+            lock_req = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/v1/shell/lock",
+                data=b"{}",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(lock_req, context=unverified, timeout=5) as r:
+                self.assertTrue(json.loads(r.read())["locked"])
+
+            with self.assertRaises(urllib.error.HTTPError) as locked_ctx:
+                urllib.request.urlopen(strict_allowed, context=unverified, timeout=5)
+            self.assertEqual(locked_ctx.exception.code, 403)
+            config.set_strict_vault(False)
+
+            # 8. Discovery off hides username & LAN IPs on unauthenticated /api/v1/health
+            config.set_discovery_enabled(False)
+            with urllib.request.urlopen(f"https://127.0.0.1:{port}/api/v1/health", context=unverified, timeout=5) as r:
+                h_priv = json.loads(r.read())
+            self.assertEqual(h_priv["username"], "")
+            self.assertEqual(h_priv["ips"], [])
+            config.set_discovery_enabled(True)
+
+            # 9. Global rate-limit exhaustion from other IPs must NOT lock out valid Bearer sessions
+            orig_fails = dict(srv.LIMITER._fails)
+            try:
+                for idx in range(10):
+                    for _ in range(5):
+                        srv.LIMITER.fail(f"198.51.100.{idx}")
+                ok_req = urllib.request.Request(
+                    f"https://127.0.0.1:{port}/api/v1/auth/me",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                with urllib.request.urlopen(ok_req, context=unverified, timeout=5) as r:
+                    self.assertTrue(json.loads(r.read())["ok"])
+            finally:
+                srv.LIMITER._fails.clear()
+                srv.LIMITER._fails.update(orig_fails)
+
+            # 10. Unauthenticated POST with oversized Content-Length is rejected with 401 before body read
+            unauth_big = urllib.request.Request(
+                f"https://127.0.0.1:{port}/api/v1/macros",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as unauth_ctx:
+                urllib.request.urlopen(unauth_big, context=unverified, timeout=5)
+            self.assertEqual(unauth_ctx.exception.code, 401)
         finally:
             server.shutdown()
             server.server_close()
