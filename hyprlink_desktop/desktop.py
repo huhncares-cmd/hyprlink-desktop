@@ -1200,20 +1200,34 @@ def queue_phone_dismiss(key: str) -> dict:
 
 
 def _prompt_reply_text(app_name: str, header: str) -> str:
-    css = ASSETS_DIR / "wofi-notif.css"
-    if shutil.which("wofi"):
+    qml_bin = shutil.which("qml6") or shutil.which("qml")
+    qml_dir = Path(__file__).resolve().parent / "qml"
+    reply_qml = qml_dir / "ReplyPopup.qml"
+    if qml_bin and reply_qml.is_file():
+        from . import theme as theme_mod
+
+        env = qc.wayland_env()
+        env["QT_QUICK_CONTROLS_STYLE"] = "Basic"
         cmd = [
-            "wofi", "--dmenu",
-            f"--prompt=Reply ({app_name})",
-            "--width=440", "--height=74", "--lines=1",
-            "--hide-scroll", "--cache-file=/dev/null",
+            qml_bin,
+            "-I", str(qml_dir),
+            "--qwindowtitle", f"Reply ({app_name})",
+            str(reply_qml),
+            "--",
+            f"--app={app_name}",
+            f"--header={header}",
+            f"--theme={json.dumps(theme_mod.resolve_theme(), separators=(',', ':'))}",
         ]
-        if css.is_file():
-            cmd.append(f"--style={css}")
-        res = qc.run(cmd, input="", timeout=120)
-        if res and res.returncode == 0:
-            return res.stdout.strip()
-        return ""
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
+            combined = f"{res.stdout}\n{res.stderr}"
+            for line in combined.splitlines():
+                idx = line.find("HYPRLINK_REPLY:")
+                if idx >= 0:
+                    return urllib.parse.unquote(line[idx + len("HYPRLINK_REPLY:"):]).strip()
+            return ""
+        except (OSError, subprocess.SubprocessError):
+            pass
     if shutil.which("rofi"):
         res = qc.run(["rofi", "-dmenu", "-p", f"Reply ({app_name})", "-lines", "0"], input="", timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""

@@ -22,7 +22,6 @@ depends=(
   'libnotify'
   'scrcpy'
   'android-tools'
-  'wofi'
   'wl-clipboard'
 )
 optdepends=(

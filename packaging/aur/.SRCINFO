@@ -24,7 +24,6 @@ pkgbase = hyprlink-desktop
 	depends = libnotify
 	depends = scrcpy
 	depends = android-tools
-	depends = wofi
 	depends = wl-clipboard
 	optdepends = python-pillow: resize desktop screen captures for the built-in AI assistant
 	optdepends = brightnessctl: fallback display brightness control
