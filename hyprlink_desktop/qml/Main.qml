@@ -222,7 +222,10 @@ ApplicationWindow {
                 }
 
                 NavItem { pageId: "overview"; icon: "󰄜"; label: "Overview"; badge: Api.pendingPairs.length }
-                NavItem { pageId: "clipboard"; icon: "󰅍"; label: "Clipboard" }
+                NavItem {
+                    visible: !Api.settings.modules || Api.settings.modules.clipboard !== false
+                    pageId: "clipboard"; icon: "󰅍"; label: "Clipboard"
+                }
                 NavItem { pageId: "assistant"; icon: "󰚩"; label: "Assistant" }
                 NavItem { pageId: "settings"; icon: "󰒓"; label: "Settings" }
 

@@ -17,7 +17,7 @@ QtObject {
     property var pendingPairs: []
     property var devices: []
     property var clipboard: []
-    property var settings: ({ tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false, hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "", uinput_ready: true, uinput_command: "" })
+    property var settings: ({ tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false, modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "", uinput_ready: true, uinput_command: "" })
     property var adbPairingServices: []
     property bool adbDiscovering: false
 
@@ -170,7 +170,7 @@ QtObject {
             if (data && data.message) showToast(data.message, !data.ok);
             const needFull = (actionName === "adb_pair" || actionName === "scrcpy" || actionName === "scrcpy_app");
             refreshState(needFull);
-            if (actionName === "set_ai_enabled") refreshAi(false);
+            if (actionName === "set_ai_enabled" || actionName === "set_module" || actionName === "reset_modules") refreshAi(false);
             if (actionName === "set_theme_sync") refreshTheme();
             if (cb) cb(data);
         });

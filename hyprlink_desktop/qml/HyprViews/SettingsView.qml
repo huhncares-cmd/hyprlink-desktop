@@ -11,6 +11,52 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
     clip: true
 
+    property string moduleTab: "control"
+
+    readonly property var moduleCatalog: ({
+        control: [
+            { id: "trackpad",   icon: "󰟸", title: "Trackpad",        hint: "Touchpad & mouse" },
+            { id: "keyboard",   icon: "󰌌", title: "Keyboard",        hint: "Text & shortcut keys" },
+            { id: "macropad",   icon: "󰌧", title: "Macro Pad",       hint: "Context-aware macros" },
+            { id: "workspaces", icon: "󰖲", title: "Workspaces",      hint: "Switch Hyprland WS" },
+            { id: "media",      icon: "󰎆", title: "Media & Display", hint: "Volume, brightness, MPRIS" }
+        ],
+        files: [
+            { id: "clipboard",  icon: "󰅍", title: "Clipboard Sync",  hint: "Text, images & files" },
+            { id: "files",      icon: "󰉋", title: "Files & Browser", hint: "Send/receive & browse ~" }
+        ],
+        pc: [
+            { id: "terminal",      icon: "󰆍", title: "Terminal (PTY)",  hint: "Interactive login shell" },
+            { id: "screen",        icon: "󰍹", title: "Live Screen",     hint: "MJPEG stream & audio" },
+            { id: "windows",       icon: "󰖯", title: "Windows & Sys",   hint: "Windows, procs & info" },
+            { id: "quick_actions", icon: "󰉁", title: "Quick Actions",   hint: "Lock, monitors, theme" },
+            { id: "scrcpy",        icon: "󰄜", title: "Phone Mirror",    hint: "Launch scrcpy on PC" },
+            { id: "notifications", icon: "󰂚", title: "Notifications",   hint: "Mirror phone alerts" }
+        ],
+        assistant: [
+            { id: "ai",            icon: "󰚩", title: "AI Assistant",    hint: "Desktop & phone chat" }
+        ]
+    })
+
+    function modEnabled(id) {
+        const mods = Api.settings.modules;
+        if (mods && mods[id] !== undefined) return Boolean(mods[id]);
+        return id === "ai" ? Boolean(Api.aiEnabled) : true;
+    }
+
+    function countEnabled() {
+        const groups = ["control", "files", "pc", "assistant"];
+        let active = 0, total = 0;
+        for (let g = 0; g < groups.length; g++) {
+            const items = moduleCatalog[groups[g]];
+            for (let i = 0; i < items.length; i++) {
+                total++;
+                if (modEnabled(items[i].id)) active++;
+            }
+        }
+        return active + " / " + total;
+    }
+
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
     component SectionLabel: Text {
@@ -50,63 +96,228 @@ Flickable {
 
         StudioCard {
             Layout.fillWidth: true
-            implicitHeight: svcRow.implicitHeight + 24
+            implicitHeight: svcCol.implicitHeight + 24
 
-            RowLayout {
-                id: svcRow
-                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 16; rightMargin: 16 }
+            ColumnLayout {
+                id: svcCol
+                anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 16; rightMargin: 16; topMargin: 12 }
                 spacing: 12
 
-                Rectangle {
-                    width: 9; height: 9; radius: 5
-                    color: Api.daemon.running ? Theme.success : Theme.danger
-                }
-
-                ColumnLayout {
+                RowLayout {
                     Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        Layout.fillWidth: true
-                        text: Api.daemon.running ? "Daemon Running" : "Daemon Stopped"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                        color: Theme.textPrimary
+                    spacing: 12
+
+                    Rectangle {
+                        width: 9; height: 9; radius: 5
+                        color: Api.daemon.running ? Theme.success : Theme.danger
                     }
-                    Text {
+
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: Api.daemon.running
-                            ? ("HTTPS :" + Api.daemon.port + (Api.daemon.ips && Api.daemon.ips.length ? "  ·  " + Api.daemon.ips[0] : "") + (Api.daemon.pid ? "  ·  PID " + Api.daemon.pid : ""))
-                            : "Start the daemon so your phone can discover this PC"
-                        font.family: Theme.fontMono
-                        font.pixelSize: 11
-                        color: Theme.textMuted
-                        elide: Text.ElideRight
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: Api.daemon.running ? "Daemon Running" : "Daemon Stopped"
+                            font.family: Theme.fontSans
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: Api.daemon.running
+                                ? ("HTTPS :" + Api.daemon.port + (Api.daemon.ips && Api.daemon.ips.length ? "  ·  " + Api.daemon.ips[0] : "") + (Api.daemon.pid ? "  ·  PID " + Api.daemon.pid : ""))
+                                : "Start the daemon so your phone can discover this PC"
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                            color: Theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    StudioButton {
+                        visible: !Api.daemon.running
+                        text: "Start"
+                        icon: "󰐊"
+                        primary: true
+                        compact: true
+                        onClicked: Api.runAction("daemon_start")
+                    }
+                    StudioButton {
+                        visible: Api.daemon.running
+                        text: "Restart"
+                        icon: "󰑐"
+                        compact: true
+                        onClicked: Api.runAction("daemon_restart")
+                    }
+                    StudioButton {
+                        visible: Api.daemon.running
+                        text: "Stop"
+                        icon: "󰓛"
+                        danger: true
+                        compact: true
+                        onClicked: Api.runAction("daemon_stop")
                     }
                 }
 
-                StudioButton {
-                    visible: !Api.daemon.running
-                    text: "Start"
-                    icon: "󰐊"
-                    primary: true
-                    compact: true
-                    onClicked: Api.runAction("daemon_start")
+                RowDivider {}
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "System Tray Icon"
+                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Disable when using a Quickshell bar with built-in HyprLink controls"
+                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+                    StudioSwitch {
+                        checked: Boolean(Api.settings.tray_icon)
+                        onToggled: (v) => Api.runAction("set_tray", { enabled: v })
+                    }
                 }
-                StudioButton {
-                    visible: Api.daemon.running
-                    text: "Restart"
-                    icon: "󰑐"
-                    compact: true
-                    onClicked: Api.runAction("daemon_restart")
+            }
+        }
+
+        // ---- MODULES (Compact, Category-Tabbed Per-Tile Control) ----------
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            spacing: 8
+            Text {
+                Layout.leftMargin: 2
+                text: "MODULES"
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.8
+                color: Theme.textMuted
+            }
+            Text {
+                text: "·  " + root.countEnabled() + " active"
+                font.family: Theme.fontMono
+                font.pixelSize: 11
+                color: Theme.textMuted
+            }
+            Item { Layout.fillWidth: true }
+            Text {
+                text: "Hidden on phone & blocked on server when off"
+                font.family: Theme.fontSans
+                font.pixelSize: 11
+                color: Theme.textMuted
+            }
+        }
+
+        StudioCard {
+            Layout.fillWidth: true
+            implicitHeight: modCol.implicitHeight + 24
+
+            ColumnLayout {
+                id: modCol
+                anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 16; rightMargin: 16; topMargin: 12 }
+                spacing: 12
+
+                // Category filter strip + compact Reset button
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: [
+                            { id: "control",   label: "Control" },
+                            { id: "files",     label: "Files" },
+                            { id: "pc",        label: "PC & Bridge" },
+                            { id: "assistant", label: "Assistant" }
+                        ]
+                        delegate: StudioChip {
+                            required property var modelData
+                            text: modelData.label
+                            active: root.moduleTab === modelData.id
+                            onClicked: root.moduleTab = modelData.id
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    StudioIconBtn {
+                        icon: "󰑐"
+                        size: 26
+                        iconSize: 13
+                        tooltip: "Reset modules to defaults"
+                        onClicked: Api.runAction("reset_modules")
+                    }
                 }
-                StudioButton {
-                    visible: Api.daemon.running
-                    text: "Stop"
-                    icon: "󰓛"
-                    danger: true
-                    compact: true
-                    onClicked: Api.runAction("daemon_stop")
+
+                // 2-column compact tile toggle grid for the selected category
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    columnSpacing: 10
+                    rowSpacing: 8
+
+                    Repeater {
+                        model: root.moduleCatalog[root.moduleTab] || []
+                        delegate: Rectangle {
+                            id: modTile
+                            required property var modelData
+                            readonly property bool isOn: root.modEnabled(modelData.id)
+
+                            Layout.fillWidth: true
+                            implicitHeight: 50
+                            radius: Theme.radiusSm
+                            color: isOn ? Theme.bgElevated : Theme.alpha(Theme.bgBase, 0.55)
+                            border.width: 1
+                            border.color: isOn ? Theme.alpha(Theme.borderSubtle, 0.9) : Theme.alpha(Theme.borderSubtle, 0.45)
+
+                            RowLayout {
+                                anchors { fill: parent; leftMargin: 11; rightMargin: 10 }
+                                spacing: 10
+
+                                Text {
+                                    text: modTile.modelData.icon
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 15
+                                    color: modTile.isOn ? Theme.accent : Theme.textMuted
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: modTile.modelData.title
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 12
+                                        font.weight: Font.Medium
+                                        color: modTile.isOn ? Theme.textPrimary : Theme.textMuted
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: modTile.modelData.hint
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 10
+                                        color: Theme.textMuted
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                StudioSwitch {
+                                    checked: modTile.isOn
+                                    onToggled: (v) => Api.runAction("set_module", { module: modTile.modelData.id, enabled: v })
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -172,96 +383,6 @@ Flickable {
                 StudioSwitch {
                     checked: Boolean(Api.settings.theme_sync)
                     onToggled: (v) => Api.runAction("set_theme_sync", { enabled: v })
-                }
-            }
-        }
-
-        // ---- FEATURES -----------------------------------------------------
-        SectionLabel { text: "FEATURES" }
-
-        StudioCard {
-            Layout.fillWidth: true
-            implicitHeight: featCol.implicitHeight + 24
-
-            ColumnLayout {
-                id: featCol
-                anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 16; rightMargin: 16; topMargin: 12 }
-                spacing: 12
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Phone Notifications"
-                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Show incoming Android notifications as desktop popups"
-                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
-                            elide: Text.ElideRight
-                        }
-                    }
-                    StudioSwitch {
-                        checked: Boolean(Api.settings.phone_notifications)
-                        onToggled: (v) => Api.runAction("set_phone_notifications", { enabled: v })
-                    }
-                }
-
-                RowDivider {}
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Text {
-                            Layout.fillWidth: true
-                            text: "AI Assistant"
-                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Enable built-in AI chat in this app and on your paired phone"
-                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
-                            elide: Text.ElideRight
-                        }
-                    }
-                    StudioSwitch {
-                        checked: Api.aiEnabled
-                        onToggled: (v) => Api.runAction("set_ai_enabled", { enabled: v })
-                    }
-                }
-
-                RowDivider {}
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Text {
-                            Layout.fillWidth: true
-                            text: "System Tray Icon"
-                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: "Disable when using a supported Quickshell bar with HyprLink controls"
-                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
-                            elide: Text.ElideRight
-                        }
-                    }
-                    StudioSwitch {
-                        checked: Boolean(Api.settings.tray_icon)
-                        onToggled: (v) => Api.runAction("set_tray", { enabled: v })
-                    }
                 }
             }
         }

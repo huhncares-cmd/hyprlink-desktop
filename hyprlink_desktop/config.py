@@ -250,18 +250,89 @@ def theme_sync_enabled() -> bool:
     return True
 
 
+DEFAULT_MODULES: dict[str, bool] = {
+    "trackpad": True,
+    "keyboard": True,
+    "macropad": True,
+    "workspaces": True,
+    "media": True,
+    "clipboard": True,
+    "files": True,
+    "terminal": True,
+    "quick_actions": True,
+    "screen": True,
+    "windows": True,
+    "scrcpy": True,
+    "notifications": True,
+    "ai": False,
+}
+
+
 def phone_notifications_enabled() -> bool:
     """Desktop popups for incoming Android notifications (enabled by default; can be muted in Settings)."""
     cfg = load_user_config()
+    mods = cfg.get("modules")
+    if isinstance(mods, dict) and "notifications" in mods:
+        return bool(mods["notifications"])
     if "phone_notifications" in cfg:
         return bool(cfg["phone_notifications"])
     return True
 
 
-def capabilities() -> dict[str, bool]:
+def modules() -> dict[str, bool]:
+    """Returns effective enabled/disabled state for every modular HyprLink feature/tile."""
+    cfg = load_user_config()
+    raw = cfg.get("modules") if isinstance(cfg.get("modules"), dict) else {}
+    out: dict[str, bool] = {}
+    for key, default in DEFAULT_MODULES.items():
+        if key == "ai":
+            out[key] = ai_enabled()
+        elif key == "notifications":
+            out[key] = phone_notifications_enabled()
+        elif key in raw:
+            out[key] = bool(raw[key])
+        else:
+            out[key] = default
+    return out
+
+
+def module_enabled(name: str) -> bool:
+    if name not in DEFAULT_MODULES:
+        return True
+    return modules().get(name, DEFAULT_MODULES[name])
+
+
+def set_module_enabled(name: str, enabled: bool) -> dict[str, bool]:
+    if name not in DEFAULT_MODULES:
+        return modules()
+    val = bool(enabled)
+    if name == "ai":
+        set_ai_enabled(val)
+        return modules()
+    cfg = load_user_config()
+    mods = dict(cfg.get("modules")) if isinstance(cfg.get("modules"), dict) else {}
+    mods[name] = val
+    patch: dict = {"modules": mods}
+    if name == "notifications":
+        patch["phone_notifications"] = val
+    save_user_config(patch)
+    return modules()
+
+
+def reset_modules() -> dict[str, bool]:
+    """Restores all modules to their clean defaults (everything on except opt-in AI)."""
+    set_ai_enabled(False)
+    save_user_config({"modules": {k: v for k, v in DEFAULT_MODULES.items() if k != "ai"}, "phone_notifications": True})
+    return modules()
+
+
+def capabilities() -> dict:
+    mods = modules()
     return {
+        **mods,
         "ai": ai_enabled(),
         "ai_available": ai_available(),
         "calendar": calendar_agent_cmd() is not None,
         "theme_sync": theme_sync_enabled(),
+        "modules": mods,
     }

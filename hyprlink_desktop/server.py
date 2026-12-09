@@ -82,9 +82,9 @@ def _ai_disabled_response():
 ROUTES: dict[tuple[str, str], tuple] = {}
 
 
-def route(method: str, path: str, auth: bool = True, vault: bool = False):
+def route(method: str, path: str, auth: bool = True, vault: bool = False, module: str | None = None):
     def deco(fn):
-        ROUTES[(method, path)] = (fn, auth, vault)
+        ROUTES[(method, path)] = (fn, auth, vault, module)
         return fn
     return deco
 
@@ -184,7 +184,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not entry:
             self.send_json(404, {"ok": False, "error": f"Unknown endpoint: {parsed.path}"})
             return
-        fn, needs_auth, needs_vault = entry
+        fn, needs_auth, needs_vault, req_module = entry
         ip = self.client_address[0]
         if needs_auth:
             if LIMITER.blocked(ip):
@@ -194,6 +194,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 LIMITER.fail(ip)
                 self.send_json(401, {"ok": False, "error": "Not signed in."})
                 return
+        if req_module and not config.module_enabled(req_module):
+            self.send_json(
+                403,
+                {"ok": False, "feature_disabled": True, "module": req_module, "error": f"Module '{req_module}' is disabled on desktop."},
+            )
+            return
         if needs_vault and not self.vault_open(body):
             self.send_json(403, {"ok": False, "requires_2fa": True, "shell_locked": True, "error": "Vault is locked."})
             return
@@ -357,25 +363,26 @@ def live(r: Request):
     if sec.list_devices():
         desk.maybe_autoconnect_adb(r.ip, trusted=True)
     caps = config.capabilities()
+    mods = caps.get("modules") or {}
     live_state = qc.read_json(config.runtime_dir() / "ai-live.json", None) if (caps["ai"] and r.h.vault_open({})) else None
     return {
         "ok": True,
         "busy": _CHAT_BUSY if caps["ai"] else False,
         "live": live_state,
         "capabilities": caps,
-        "media": desk.media_state(),
-        "active_window": desk.active_window_brief(),
-        "clipboard": desk.clipboard_live_state(),
+        "media": desk.media_state() if mods.get("media", True) else {},
+        "active_window": desk.active_window_brief() if mods.get("macropad", True) else {},
+        "clipboard": desk.clipboard_live_state() if mods.get("clipboard", True) else {"seq": 0, "kind": "text", "text": ""},
         "desktop_push": desk.take_pending_pushes(),
     }
 
 
-@route("GET", "/api/v1/macros")
+@route("GET", "/api/v1/macros", module="macropad")
 def get_macros(r: Request):
     return {"ok": True, "macros": desk.list_macros()}
 
 
-@route("POST", "/api/v1/macros")
+@route("POST", "/api/v1/macros", module="macropad")
 def post_macros(r: Request):
     act = str(r.b("action") or "save").strip().lower()
     if act == "delete":
@@ -513,7 +520,7 @@ def media_wait(r: Request):
     return desk.wait_for_media_change(r.q("since")[:32], timeout, clip_seq)
 
 
-@route("GET", "/api/v1/media/art")
+@route("GET", "/api/v1/media/art", module="media")
 def media_art(r: Request):
     art = desk.media_art()
     if not art:
@@ -521,7 +528,7 @@ def media_art(r: Request):
     r.h.send_bytes(200, art[0], art[1])
 
 
-@route("POST", "/api/v1/media")
+@route("POST", "/api/v1/media", module="media")
 def media_control(r: Request):
     volume, position = r.b("volume", None), r.b("position", None)
     return desk.media_control(
@@ -531,20 +538,26 @@ def media_control(r: Request):
     )
 
 
-@route("GET", "/api/v1/display")
+@route("GET", "/api/v1/display", module="media")
 def display(r: Request):
     return {"ok": True, "brightness": desk.brightness()}
 
 
-@route("POST", "/api/v1/display")
+@route("POST", "/api/v1/display", module="media")
 def display_set(r: Request):
     return {"ok": True, "brightness": desk.brightness(int(r.b("brightness", 50)))}
 
 
 @route("POST", "/api/v1/input/mouse")
 def input_mouse(r: Request):
+    is_screen_click = r.b("norm_x", None) is not None and r.b("norm_y", None) is not None
+    if is_screen_click:
+        if not (config.module_enabled("screen") or config.module_enabled("trackpad")):
+            return 403, {"ok": False, "feature_disabled": True, "module": "screen", "error": "Live screen input is disabled on desktop."}
+    elif not config.module_enabled("trackpad"):
+        return 403, {"ok": False, "feature_disabled": True, "module": "trackpad", "error": "Trackpad is disabled on desktop."}
     ok, coords = True, None
-    if r.b("norm_x", None) is not None and r.b("norm_y", None) is not None:
+    if is_screen_click:
         coords = desk.move_cursor_normalized(float(r.b("norm_x")), float(r.b("norm_y")), str(r.b("output") or "")[:32] or None)
         ok = coords is not None
         time.sleep(0.02)
@@ -559,7 +572,7 @@ def input_mouse(r: Request):
     return {"ok": ok, "coords": coords}
 
 
-@route("POST", "/api/v1/input/keyboard")
+@route("POST", "/api/v1/input/keyboard", module="keyboard")
 def input_keyboard(r: Request):
     mods = r.b("modifiers", None) or r.b("mods", None) or []
     ok = True
@@ -575,15 +588,21 @@ def input_keyboard(r: Request):
 @route("POST", "/api/v1/desktop/action")
 def desktop_action(r: Request):
     action = str(r.b("action") or "").strip()
-    if action in MEDIA_ACTION_ALIASES:
-        desk.media_control(MEDIA_ACTION_ALIASES[action])
-        return {"ok": True, "action": action}
-    if action in ("monitors_on", "fullscreen", "close_window"):
-        return {"ok": qc.hypr_action(action), "action": action}
     if action.startswith("workspace_") and action[10:].isdigit():
+        if not config.module_enabled("workspaces"):
+            return 403, {"ok": False, "feature_disabled": True, "module": "workspaces", "error": "Workspaces are disabled on desktop."}
         ws = int(action[10:])
         if 1 <= ws <= 10:
             return {"ok": qc.hypr_action("workspace", workspace=ws), "action": action}
+    if action in MEDIA_ACTION_ALIASES:
+        if not (config.module_enabled("media") or config.module_enabled("quick_actions")):
+            return 403, {"ok": False, "feature_disabled": True, "module": "media", "error": "Media controls are disabled on desktop."}
+        desk.media_control(MEDIA_ACTION_ALIASES[action])
+        return {"ok": True, "action": action}
+    if not config.module_enabled("quick_actions"):
+        return 403, {"ok": False, "feature_disabled": True, "module": "quick_actions", "error": "Quick actions are disabled on desktop."}
+    if action in ("monitors_on", "fullscreen", "close_window"):
+        return {"ok": qc.hypr_action(action), "action": action}
     actions_map = config.desktop_actions_map()
     if action not in actions_map:
         return 400, {"ok": False, "error": f"Unknown desktop action: {action}"}
@@ -595,12 +614,12 @@ def desktop_action(r: Request):
     }
 
 
-@route("GET", "/api/v1/windows")
+@route("GET", "/api/v1/windows", module="windows")
 def windows(r: Request):
     return {"ok": True, "windows": desk.hypr_windows(), "processes": desk.top_processes()}
 
 
-@route("POST", "/api/v1/windows/action")
+@route("POST", "/api/v1/windows/action", module="windows")
 def window_action(r: Request):
     action = str(r.b("action") or "")
     if action == "kill_process":
@@ -619,12 +638,12 @@ def window_action(r: Request):
     return {"ok": True, "action": action, "windows": desk.hypr_windows(), "processes": desk.top_processes()}
 
 
-@route("GET", "/api/v1/system")
+@route("GET", "/api/v1/system", module="windows")
 def system(r: Request):
     return {"ok": True, "busy": _CHAT_BUSY, **desk.system_info()}
 
 
-@route("GET", "/api/v1/screenshot.jpg", vault=True)
+@route("GET", "/api/v1/screenshot.jpg", vault=True, module="screen")
 def screenshot(r: Request):
     try:
         scale, quality = float(r.q("scale", "1")), int(r.q("q", "75"))
@@ -636,7 +655,7 @@ def screenshot(r: Request):
     r.h.send_bytes(200, data, "image/jpeg")
 
 
-@route("GET", "/api/v1/screen/stream", vault=True)
+@route("GET", "/api/v1/screen/stream", vault=True, module="screen")
 def screen_stream(r: Request):
     try:
         scale = float(r.q("scale", "0.75"))
@@ -708,7 +727,7 @@ def screen_stream(r: Request):
             pass
 
 
-@route("GET", "/api/v1/audio/stream", vault=True)
+@route("GET", "/api/v1/audio/stream", vault=True, module="screen")
 def audio_stream(r: Request):
     try:
         rate = max(16000, min(48000, int(r.q("rate", "48000"))))
@@ -793,7 +812,7 @@ def kdeconnect_push(r: Request):
 # ---------------------------------------------------------------------------
 # Clipboard & sharing
 # ---------------------------------------------------------------------------
-@route("GET", "/api/v1/clipboard")
+@route("GET", "/api/v1/clipboard", module="clipboard")
 def clipboard(r: Request):
     item = desk.read_clipboard_item()
     history = desk.clipboard_history()
@@ -810,7 +829,7 @@ def clipboard(r: Request):
     return {"ok": True, "text": text, "item": item, "history": [{k: v for k, v in h.items() if k != "path"} for h in history]}
 
 
-@route("GET", "/api/v1/clipboard/media")
+@route("GET", "/api/v1/clipboard/media", module="clipboard")
 def clipboard_media(r: Request):
     found = desk.clipboard_media_file(r.q("id"))
     if not found:
@@ -819,7 +838,7 @@ def clipboard_media(r: Request):
     r.h.send_bytes(200, path.read_bytes(), mime, {"Content-Disposition": qc.content_disposition("inline", name)})
 
 
-@route("POST", "/api/v1/clipboard")
+@route("POST", "/api/v1/clipboard", module="clipboard")
 def clipboard_set(r: Request):
     action = str(r.b("action") or "")
     if action in ("pin", "delete", "clear"):
@@ -848,7 +867,7 @@ def clipboard_set(r: Request):
     return {"ok": True, "text": text, "history": [{k: v for k, v in h.items() if k != "path"} for h in desk.clipboard_history()]}
 
 
-@route("POST", "/api/v1/share")
+@route("POST", "/api/v1/share", module="files")
 def share(r: Request):
     result: dict = {"ok": True}
     open_after = bool(r.b("open_on_desktop", True))
@@ -870,7 +889,7 @@ def share(r: Request):
     return result
 
 
-@route("GET", "/api/v1/push/file")
+@route("GET", "/api/v1/push/file", module="files")
 def push_file(r: Request):
     path = desk.pushed_file(r.q("id"))
     if not path:
@@ -888,7 +907,7 @@ def phone_notifications_list(r: Request):
     return {"ok": True, "notifications": desk.phone_notifications()}
 
 
-@route("POST", "/api/v1/phone/scrcpy")
+@route("POST", "/api/v1/phone/scrcpy", module="scrcpy")
 def phone_scrcpy(r: Request):
     return desk.launch_scrcpy(str(r.b("package") or ""), str(r.b("app_name") or ""))
 
@@ -979,7 +998,7 @@ def _term(r: Request):
     return sess if sess and sess.alive else None
 
 
-@route("POST", "/api/v1/term/open", vault=True)
+@route("POST", "/api/v1/term/open", vault=True, module="terminal")
 def term_open(r: Request):
     existing = term.get(str(r.b("id") or ""))
     sess = term.open_session(int(r.b("cols") or 80), int(r.b("rows") or 24), str(r.b("id") or ""))
@@ -988,11 +1007,11 @@ def term_open(r: Request):
     return {"ok": True, **sess.info()}
 
 
-@route("GET", "/api/v1/term/stream", vault=True)
+@route("GET", "/api/v1/term/stream", vault=True, module="terminal")
 def term_stream(r: Request):
     sess = term.get(r.q("id"))
     if not sess:
-        return 404, {"ok": False, "error": "Terminal beendet."}
+        return 404, {"ok": False, "error": "Terminal closed."}
     try:
         offset = max(0, int(r.q("offset", "0")))
     except ValueError:
@@ -1020,25 +1039,25 @@ def term_stream(r: Request):
         pass
 
 
-@route("POST", "/api/v1/term/input", vault=True)
+@route("POST", "/api/v1/term/input", vault=True, module="terminal")
 def term_input(r: Request):
     sess = _term(r)
     if not sess:
-        return 404, {"ok": False, "error": "Terminal beendet."}
+        return 404, {"ok": False, "error": "Terminal closed."}
     sess.write(str(r.b("data") or ""))
     return {"ok": True}
 
 
-@route("POST", "/api/v1/term/resize", vault=True)
+@route("POST", "/api/v1/term/resize", vault=True, module="terminal")
 def term_resize(r: Request):
     sess = _term(r)
     if not sess:
-        return 404, {"ok": False, "error": "Terminal beendet."}
+        return 404, {"ok": False, "error": "Terminal closed."}
     sess.resize(int(r.b("cols") or 80), int(r.b("rows") or 24))
     return {"ok": True}
 
 
-@route("POST", "/api/v1/term/close", vault=True)
+@route("POST", "/api/v1/term/close", vault=True, module="terminal")
 def term_close(r: Request):
     closed = term.close_session(str(r.b("id") or ""))
     if closed:
@@ -1061,12 +1080,12 @@ def vault_revoke(r: Request):
     return {"ok": True, "removed": removed}
 
 
-@route("GET", "/api/v1/files", vault=True)
+@route("GET", "/api/v1/files", vault=True, module="files")
 def files(r: Request):
     return desk.list_directory(r.q("dir"))
 
 
-@route("GET", "/api/v1/files/download", vault=True)
+@route("GET", "/api/v1/files/download", vault=True, module="files")
 def file_download(r: Request):
     path = desk.safe_user_path(r.q("path"))
     if not path or not path.is_file():
@@ -1074,7 +1093,7 @@ def file_download(r: Request):
     r.h.send_file(path)
 
 
-@route("POST", "/api/v1/files/upload", vault=True)
+@route("POST", "/api/v1/files/upload", vault=True, module="files")
 def file_upload(r: Request):
     data = base64.b64decode(str(r.b("data_base64"))) if r.b("data_base64") else str(r.b("text") or "").encode()
     dest = desk.save_incoming_file(str(r.b("filename") or ""), data)
@@ -1084,7 +1103,7 @@ def file_upload(r: Request):
     return {"ok": True, "filename": dest.name, "path": str(dest), "size": len(data)}
 
 
-@route("POST", "/api/v1/files/open", vault=True)
+@route("POST", "/api/v1/files/open", vault=True, module="files")
 def file_open(r: Request):
     target = str(r.b("path") or r.b("url") or "").strip()
     if not target.startswith(("https://", "http://")):

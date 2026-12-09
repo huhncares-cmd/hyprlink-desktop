@@ -226,6 +226,29 @@ class HyprLinkDesktopTests(unittest.TestCase):
                 m_res = json.loads(r.read())
             self.assertEqual(len(m_res["macros"]), 1)
             self.assertEqual(m_res["macros"][0]["label"], "Mute")
+
+            # 5. Disabling a module enforces HTTP 403 feature_disabled
+            orig_cfg = os.environ.get("HYPRLINK_CONFIG")
+            cfg_path = Path(self.tmp.name) / "config.json"
+            os.environ["HYPRLINK_CONFIG"] = str(cfg_path)
+            try:
+                config.set_module_enabled("macropad", False)
+                self.assertFalse(config.module_enabled("macropad"))
+                self.assertFalse(config.capabilities()["modules"]["macropad"])
+                blocked_req = urllib.request.Request(
+                    f"https://127.0.0.1:{port}/api/v1/macros",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as m_ctx:
+                    urllib.request.urlopen(blocked_req, context=unverified, timeout=5)
+                self.assertEqual(m_ctx.exception.code, 403)
+                config.reset_modules()
+                self.assertTrue(config.module_enabled("macropad"))
+            finally:
+                if orig_cfg is None:
+                    os.environ.pop("HYPRLINK_CONFIG", None)
+                else:
+                    os.environ["HYPRLINK_CONFIG"] = orig_cfg
         finally:
             server.shutdown()
             server.server_close()

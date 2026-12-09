@@ -110,6 +110,7 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "theme_sync": config.theme_sync_enabled(),
             "phone_notifications": config.phone_notifications_enabled(),
             "ai_enabled": config.ai_enabled(),
+            "modules": config.modules(),
             "hyprland_mode": config.hyprland_mode(),
             "shared_dir": str(config.shared_dir()),
             "data_dir": str(config.data_dir()),
@@ -274,8 +275,18 @@ def _handle_action(body: dict) -> dict:
         return {"ok": True, "message": "Automatic theme sync enabled" if enabled else "Automatic theme sync disabled"}
     if act == "set_phone_notifications":
         enabled = bool(body.get("enabled"))
-        config.save_user_config({"phone_notifications": enabled})
+        config.set_module_enabled("notifications", enabled)
         return {"ok": True, "message": "Phone notifications enabled" if enabled else "Phone notifications muted"}
+    if act == "set_module":
+        mod = str(body.get("module") or "").strip()
+        enabled = bool(body.get("enabled"))
+        if mod not in config.DEFAULT_MODULES:
+            return {"ok": False, "message": f"Unknown module: {mod}"}
+        config.set_module_enabled(mod, enabled)
+        return {"ok": True, "modules": config.modules(), "message": f"{mod.replace('_', ' ').title()} {'enabled' if enabled else 'disabled'}"}
+    if act == "reset_modules":
+        config.reset_modules()
+        return {"ok": True, "modules": config.modules(), "message": "Modules reset to defaults"}
     if act == "clear_notifications":
         desk.clear_phone_notifications()
         return {"ok": True, "message": "Notifications cleared"}
