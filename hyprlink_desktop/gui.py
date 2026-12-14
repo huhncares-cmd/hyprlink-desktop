@@ -46,22 +46,24 @@ class _BridgeState:
         self.last_ai_error = ""
         self.adb_connected: bool | None = None
         self.adb_serial: str = ""
+        self.adb_name: str = ""
         self.adb_checked_at: float = 0.0
 
 
-def _fast_phone_snapshot(bs: _BridgeState | None = None) -> dict:
-    st = desk._phone_state()
-    app_recent = time.time() - st.get("last_seen", 0) < 45
+def _fast_phone_snapshot(bs: _BridgeState | None = None, *, has_paired: bool = False) -> dict:
+    st = desk._phone_state() if has_paired else {}
+    app_recent = has_paired and (time.time() - st.get("last_seen", 0) < 45)
     cached_adb = bool(bs.adb_connected) if (bs is not None and bs.adb_connected is not None) else False
     modes = [m for m, on in (("HyprLink", app_recent), ("ADB", cached_adb)) if on]
     return {
+        "paired": has_paired,
         "connected": bool(modes),
-        "name": st.get("name") or "Smartphone",
-        "ip": st.get("ip") or "",
-        "battery": int(st.get("battery", -1)) if st.get("battery") is not None else -1,
-        "charging": bool(st.get("charging", False)),
-        "connection_type": " · ".join(modes) or "Checking…",
-        "last_seen": st.get("last_seen", 0),
+        "name": (st.get("name") or "") if has_paired else (bs.adb_name if (bs is not None and cached_adb) else ""),
+        "ip": st.get("ip") or "" if has_paired else "",
+        "battery": int(st.get("battery", -1)) if (has_paired and st.get("battery") is not None) else -1,
+        "charging": bool(st.get("charging", False)) if has_paired else False,
+        "connection_type": " · ".join(modes) or ("Not paired" if not has_paired else "Checking…"),
+        "last_seen": st.get("last_seen", 0) if has_paired else 0,
         "adb_connected": cached_adb,
         "adb_serial": (bs.adb_serial if bs is not None else ""),
         "adb_installed": bool(shutil.which("adb")),
@@ -72,6 +74,8 @@ def _fast_phone_snapshot(bs: _BridgeState | None = None) -> dict:
 
 def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
     st = server_mod.bridge_info()
+    devices = sec.list_devices()
+    has_paired = bool(devices)
     pid = None
     try:
         pid = int((config.runtime_dir() / "bridge.pid").read_text(encoding="utf-8").strip())
@@ -83,10 +87,11 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         if bs is not None:
             bs.adb_connected = bool(phone.get("adb_connected"))
             bs.adb_serial = str(phone.get("adb_serial") or "")
+            bs.adb_name = str(phone.get("name") or "") if bs.adb_connected else ""
             bs.adb_checked_at = time.time()
     else:
-        phone = _fast_phone_snapshot(bs)
-    raw_notifs = desk.phone_notifications()
+        phone = _fast_phone_snapshot(bs, has_paired=has_paired)
+    raw_notifs = desk.phone_notifications() if has_paired else []
     notifs = raw_notifs.get("notifications") if isinstance(raw_notifs, dict) else (raw_notifs if isinstance(raw_notifs, list) else [])
     cfg = config.load_user_config()
     return {
@@ -103,7 +108,7 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         "notifications": notifs[:25],
         "pending_pairs": sec.pending_pair_requests(),
         "pairing_session": sec.active_pairing_session(),
-        "devices": sec.list_devices(),
+        "devices": devices,
         "clipboard": desk.clipboard_history()[:40],
         "settings": {
             "tray_icon": config.tray_icon_enabled(),
@@ -299,6 +304,11 @@ def _act_device_revoke(body: dict) -> dict:
     removed = sec.revoke_devices(did)
     if removed:
         sec.audit("desktop-gui", "DEVICE_REVOKED", did)
+        if not sec.list_devices():
+            from .system import phone as phone_mod
+
+            phone_mod.clear_phone_state()
+            desk.clear_phone_notifications()
     return {"ok": bool(removed), "message": "Device revoked" if removed else "Device not found"}
 
 

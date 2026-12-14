@@ -329,16 +329,24 @@ def pair_wireless_adb(host_port: str, code: str) -> dict:
     return {**phone_status("Wireless ADB paired! Make sure Wireless Debugging stays on."), "ok": True, "adb_paired": True}
 
 
+def clear_phone_state() -> None:
+    """Clears cached phone telemetry when no paired devices remain."""
+    with _PHONE_LOCK:
+        _phone_path().unlink(missing_ok=True)
+    _adb_cache_path().unlink(missing_ok=True)
+
+
 def phone_status(message: str = "") -> dict:
-    st = _phone_state()
-    app_recent = time.time() - st.get("last_seen", 0) < 45
+    has_paired = bool(sec.list_devices())
+    st = _phone_state() if has_paired else {}
+    app_recent = has_paired and (time.time() - st.get("last_seen", 0) < 45)
     has_app_bat = app_recent and st.get("battery") is not None and int(st.get("battery", -1)) >= 0
     adb = _adb_device(include_battery=not has_app_bat)
-    kde = next((d for d in kde_devices() if d["reachable"]), None)
+    kde = next((d for d in kde_devices() if d["reachable"]), None) if has_paired else None
     modes = [m for m, on in (("HyprLink", app_recent), ("ADB", bool(adb)), ("KDE Connect", bool(kde))) if on]
-    battery = st.get("battery", -1) if has_app_bat else (adb.get("battery") if adb.get("battery") is not None else st.get("battery", -1))
-    charging = bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False)))
-    if not has_app_bat and adb.get("battery") is not None:
+    battery = st.get("battery", -1) if has_app_bat else (adb.get("battery") if adb.get("battery") is not None else (-1 if not has_paired else st.get("battery", -1)))
+    charging = bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False) if has_paired else False))
+    if has_paired and not has_app_bat and adb.get("battery") is not None:
         with _PHONE_LOCK:
             cur = _phone_state()
             if cur.get("battery") != adb["battery"] or bool(cur.get("charging", False)) != charging:
@@ -347,13 +355,14 @@ def phone_status(message: str = "") -> dict:
                 qc.write_json(_phone_path(), cur)
     return {
         "ok": True,
+        "paired": has_paired,
         "connected": bool(modes),
-        "name": st.get("name") or adb.get("name") or (kde["name"] if kde else "") or "Smartphone",
-        "ip": st.get("ip") or adb.get("ip", ""),
-        "battery": battery if battery is not None else -1,
-        "charging": charging,
-        "connection_type": " · ".join(modes) or "Disconnected",
-        "last_seen": st.get("last_seen", 0),
+        "name": (st.get("name") or adb.get("name") or (kde["name"] if kde else "")) if (has_paired or adb) else "",
+        "ip": (st.get("ip") or adb.get("ip", "")) if (has_paired or adb) else "",
+        "battery": battery if (battery is not None and (has_paired or adb)) else -1,
+        "charging": charging if (has_paired or adb) else False,
+        "connection_type": " · ".join(modes) or ("Not paired" if not has_paired else "Disconnected"),
+        "last_seen": st.get("last_seen", 0) if has_paired else 0,
         "action_message": message,
         "ai_available": config.ai_available(),
         "ai_enabled": config.ai_enabled(),

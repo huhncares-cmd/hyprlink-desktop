@@ -218,6 +218,7 @@ class HyprLinkTray:
         def sep(mid: int):
             return (mid, {"type": GLib.Variant("s", "separator"), "visible": GLib.Variant("b", True)})
 
+        has_paired = bool(sec.list_devices())
         rows: list[tuple[int, dict[str, Any]]] = [
             item(1, summary, enabled=False),
         ]
@@ -228,17 +229,22 @@ class HyprLinkTray:
         rows.extend([
             sep(10),
             item(11, "Open HyprLink", icon="preferences-system"),
-            item(12, "Send File to Phone…", icon="mail-send"),
-            item(13, "Send Clipboard to Phone", icon="edit-paste"),
-            item(14, "Phone Screen (scrcpy)", icon="phone"),
-            item(15, "Ring Phone", icon="audio-volume-high"),
-            sep(20),
             item(24, "Pair Phone (QR)…", icon="security-high"),
-            item(25, "Lock All Vaults", icon="system-lock-screen"),
-            item(23, "Phone Notification Popups", toggle_state=1 if config.phone_notifications_enabled() else 0),
         ])
-        if caps.get("ai_available"):
-            rows.append(item(22, "AI Assistant on Phone", toggle_state=1 if caps.get("ai") else 0))
+        if has_paired:
+            rows.extend([
+                item(12, "Send File to Phone…", icon="mail-send"),
+                item(13, "Send Clipboard to Phone", icon="edit-paste"),
+                item(14, "Phone Screen (scrcpy)", icon="phone"),
+                item(15, "Ring Phone", icon="audio-volume-high"),
+                sep(20),
+                item(25, "Lock All Vaults", icon="system-lock-screen"),
+                item(23, "Phone Notification Popups", toggle_state=1 if config.phone_notifications_enabled() else 0),
+            ])
+            if caps.get("ai_available"):
+                rows.append(item(22, "AI Assistant on Phone", toggle_state=1 if caps.get("ai") else 0))
+        else:
+            rows.append(item(14, "Phone Screen (ADB)", icon="phone"))
         rows.extend([
             sep(30),
             item(31, "Restart Bridge", icon="view-refresh"),
