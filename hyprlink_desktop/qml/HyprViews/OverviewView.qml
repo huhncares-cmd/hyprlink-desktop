@@ -662,23 +662,95 @@ Flickable {
                                 font.weight: Font.DemiBold
                                 color: Theme.textPrimary
                             }
+                            StudioButton {
+                                text: Api.pairingSession ? "Hide QR" : "Pair Phone"
+                                icon: "󰐲"
+                                primary: !Api.pairingSession
+                                compact: true
+                                onClicked: Api.runAction(Api.pairingSession ? "pair_cancel" : "pair_start")
+                            }
+                        }
+
+                        // Compact inline QR pairing box (single-use token + pinned TLS fingerprint)
+                        Rectangle {
+                            visible: Api.pairingSession !== null && Api.pairingSession !== undefined
+                            Layout.fillWidth: true
+                            implicitHeight: qrCol.implicitHeight + 20
+                            radius: Theme.radiusSm
+                            color: Theme.bgElevated
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.accent, 0.45)
+
+                            ColumnLayout {
+                                id: qrCol
+                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    width: 176; height: 176
+                                    radius: 10
+                                    color: "#ffffff"
+                                    Image {
+                                        anchors { fill: parent; margins: 6 }
+                                        source: (Api.pairingSession && Api.pairingSession.qr_svg_data_uri) ? Api.pairingSession.qr_svg_data_uri : ""
+                                        fillMode: Image.PreserveAspectFit
+                                        smooth: false
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: "Scan in HyprLink Android · single-use · expires in " + ((Api.pairingSession && Api.pairingSession.expires_in) ? Api.pairingSession.expires_in : 0) + "s"
+                                    font.family: Theme.fontSans
+                                    font.pixelSize: 11
+                                    color: Theme.textSecondary
+                                    wrapMode: Text.WordWrap
+                                }
+
+                                RowLayout {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    spacing: 6
+                                    StudioButton {
+                                        text: "Copy Code"
+                                        icon: "󰆏"
+                                        compact: true
+                                        onClicked: Api.runAction("copy_text", { text: (Api.pairingSession && Api.pairingSession.uri) ? Api.pairingSession.uri : "" })
+                                    }
+                                    StudioButton {
+                                        text: "Refresh"
+                                        icon: "󰑐"
+                                        compact: true
+                                        onClicked: Api.runAction("pair_start")
+                                    }
+                                }
+                            }
                         }
 
                         Text {
-                            visible: Api.devices.length === 0
+                            visible: Api.devices.length === 0 && !Api.pairingSession
                             Layout.fillWidth: true
-                            text: "No paired devices yet."
+                            text: "No paired devices yet. Click Pair Phone to scan a QR code."
                             font.family: Theme.fontSans
                             font.pixelSize: 12
                             color: Theme.textMuted
+                            wrapMode: Text.WordWrap
                         }
 
                         Repeater {
                             model: Api.devices
                             delegate: Rectangle {
                                 required property var modelData
+                                readonly property string hwTag: {
+                                    const v = String(modelData.vault_key_hw || "").toLowerCase();
+                                    if (v === "strongbox") return "StrongBox";
+                                    if (v === "trusted_environment" || v === "tee") return "TEE";
+                                    if (v === "software") return "SW";
+                                    return "";
+                                }
                                 Layout.fillWidth: true
-                                implicitHeight: 44
+                                implicitHeight: 46
                                 radius: Theme.radiusSm
                                 color: Theme.bgElevated
                                 border.width: 1
@@ -690,21 +762,31 @@ Flickable {
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: 1
-                                        Text {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            text: modelData.name || "Android Device"
-                                            font.family: Theme.fontSans
-                                            font.pixelSize: 12
-                                            font.weight: Font.DemiBold
-                                            color: Theme.textPrimary
-                                            elide: Text.ElideRight
+                                            spacing: 6
+                                            Text {
+                                                text: modelData.name || "Android Device"
+                                                font.family: Theme.fontSans
+                                                font.pixelSize: 12
+                                                font.weight: Font.DemiBold
+                                                color: Theme.textPrimary
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                visible: hwTag !== ""
+                                                text: hwTag
+                                                font.family: Theme.fontMono
+                                                font.pixelSize: 9
+                                                color: hwTag === "SW" ? Theme.warning : Theme.success
+                                            }
                                         }
                                         Text {
                                             Layout.fillWidth: true
-                                            text: (modelData.device_id || "").slice(0, 16)
+                                            text: (modelData.device_id || "").slice(0, 12) + (modelData.vault_unlocked ? "  ·  Vault open" : "  ·  Vault locked")
                                             font.family: Theme.fontMono
                                             font.pixelSize: 10
-                                            color: Theme.textMuted
+                                            color: modelData.vault_unlocked ? Theme.accent : Theme.textMuted
                                         }
                                     }
                                     StudioIconBtn {
@@ -712,6 +794,7 @@ Flickable {
                                         size: 26
                                         iconSize: 13
                                         danger: true
+                                        tooltip: "Revoke device & all its sessions immediately"
                                         onClicked: Api.runAction("device_revoke", { id: modelData.device_id })
                                     }
                                 }

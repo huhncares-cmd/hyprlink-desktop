@@ -1,4 +1,4 @@
-"""Public web app, health, PAM login/logout, live status, device pairing, and 2FA vault routes."""
+"""Public info, minimal health, cryptographic QR pairing, Device Key auth, and Vault routes."""
 
 from __future__ import annotations
 
@@ -9,16 +9,18 @@ from pathlib import Path
 from .. import common as qc
 from .. import config
 from .. import desktop as desk
+from .. import policy as pol
 from .. import security as sec
+from .. import sessions
 from ..version import APP_NAME, SERVICE_ID, VERSION
 from . import LIMITER, WEB_INDEX, Request, chat_busy, lan_ips, public_ai_state, route, run_agent
 
 _AI_PRIVATE_KEYS = ("history", "sessions", "memories", "session", "oauth")
 
 
-@route("GET", "/", auth=False)
+@route("GET", "/", access="public", capability="web.info", strict_exempt=True)
 def web_app(r: Request):
-    html = WEB_INDEX.read_text(encoding="utf-8").replace("__USER__", sec.CURRENT_USER)
+    html = WEB_INDEX.read_text(encoding="utf-8")
     r.h.send_bytes(
         200,
         html.encode(),
@@ -27,7 +29,7 @@ def web_app(r: Request):
     )
 
 
-@route("GET", "/apk", auth=False)
+@route("GET", "/apk", access="public", capability="apk.download", strict_exempt=True)
 def apk(r: Request):
     ucfg = config.load_user_config()
     candidates = [
@@ -40,39 +42,101 @@ def apk(r: Request):
     r.h.send_file(apk_path)
 
 
-@route("GET", "/api/v1/health", auth=False)
+@route("GET", "/api/v1/health", access="public", capability="health.minimal", strict_exempt=True)
 def health(r: Request):
-    cfg = sec.load_config()
-    disc = config.discovery_enabled()
+    """Minimal unauthenticated liveness check (no username, LAN IPs, or capability disclosure)."""
     return {
         "ok": True,
         "service": SERVICE_ID,
         "app": APP_NAME,
         "version": VERSION,
-        "hostname": socket.gethostname(),
-        "username": sec.CURRENT_USER if disc else "",
-        "auth_mode": "linux_pam",
-        "busy": chat_busy(),
-        "port": int(cfg.get("port", sec.DEFAULT_PORT)),
-        "ips": lan_ips() if disc else [],
-        "cert_sha256": sec.ensure_tls()[2],
-        "capabilities": config.capabilities(),
+        "auth_protocol": 2,
     }
 
 
-@route("POST", "/api/v1/auth/login", auth=False)
-def login(r: Request):
-    if LIMITER.blocked(r.ip):
+# ---------------------------------------------------------------------------
+# Cryptographic QR Pairing (Protocol v2 — zero Linux password)
+# ---------------------------------------------------------------------------
+@route("POST", "/api/v1/pair/complete", access="public", capability="pair.complete", strict_exempt=True)
+def pair_complete(r: Request):
+    if LIMITER.blocked("pair_complete", ip=r.ip):
+        return 429, {"ok": False, "error": "Too many pairing attempts — please try again later."}
+    try:
+        req = sec.submit_qr_pairing(
+            pair_token=str(r.b("pair_token") or ""),
+            name=str(r.b("name") or ""),
+            device_public_key_b64=str(r.b("device_public_key") or ""),
+            vault_public_key_b64=str(r.b("vault_public_key") or ""),
+            ip=r.ip,
+            device_key_hw=str(r.b("device_key_hw") or "unknown"),
+            vault_key_hw=str(r.b("vault_key_hw") or "unknown"),
+        )
+    except PermissionError as exc:
+        LIMITER.fail("pair_complete", ip=r.ip)
+        sec.audit(r.ip, "PAIR_REJECTED", str(exc))
+        return 403, {"ok": False, "error": str(exc)}
+    except (ValueError, TypeError) as exc:
+        LIMITER.fail("pair_complete", ip=r.ip)
+        return 400, {"ok": False, "error": f"Invalid pairing request: {exc}"}
+    sec.audit(r.ip, "PAIR_REQUESTED", str(r.b("name") or ""))
+    desk.announce_pair_request(str(r.b("name") or "Smartphone"), req["code"], req["request_id"])
+    return {"ok": True, **req}
+
+
+@route("GET", "/api/v1/pair/status", access="public", capability="pair.status", strict_exempt=True)
+def pair_status(r: Request):
+    rid = r.q("id")[:48]
+    psec = (r.h.headers.get("X-Pair-Secret") or r.q("secret"))[:96]
+    res = sec.poll_pair_status(rid, psec)
+    if res.get("status") == "unauthorized":
+        return 403, {"ok": False, "error": "Invalid pairing poll secret."}
+    return {"ok": True, **res}
+
+
+# ---------------------------------------------------------------------------
+# Device Key Challenge-Response Authentication (Regular Session)
+# ---------------------------------------------------------------------------
+@route("POST", "/api/v1/auth/challenge", access="public", capability="auth.device.challenge", strict_exempt=True)
+def auth_device_challenge(r: Request):
+    if LIMITER.blocked("challenge", ip=r.ip):
+        return 429, {"ok": False, "error": "Too many challenge requests — please slow down."}
+    device_id = str(r.b("device_id") or "").strip()
+    if LIMITER.blocked("device_auth", ip=r.ip, device_id=device_id):
         return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
-    cfg = sec.load_config()
-    if not sec.verify_password(str(r.b("username") or sec.CURRENT_USER).strip(), str(r.b("password") or ""), cfg):
-        LIMITER.fail(r.ip)
-        return 401, {"ok": False, "error": "Invalid username or password."}
-    token = sec.create_session_token(cfg, int(r.b("ttl_seconds") or sec.SESSION_TTL))
+    ch = sec.new_challenge(device_id, purpose="device")
+    if not ch:
+        LIMITER.fail("challenge", ip=r.ip)
+        return 401, {"ok": False, "device_unknown": True, "error": "This device is not paired."}
+    return {"ok": True, **ch}
+
+
+@route("POST", "/api/v1/auth/device", access="public", capability="auth.device.verify", strict_exempt=True)
+def auth_device_verify(r: Request):
+    device_id = str(r.b("device_id") or "").strip()
+    if LIMITER.blocked("device_auth", ip=r.ip, device_id=device_id):
+        return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
+    ok = sec.verify_challenge(
+        device_id,
+        str(r.b("challenge_id") or ""),
+        str(r.b("signature") or ""),
+        purpose="device",
+    )
+    if not ok:
+        LIMITER.fail("device_auth", ip=r.ip, device_id=device_id)
+        sec.audit(r.ip, "DEVICE_AUTH_FAILED", f"device={device_id}")
+        return 401, {
+            "ok": False,
+            "device_unknown": ok is None,
+            "error": "This device is not paired." if ok is None else "Signature invalid or expired.",
+        }
+    LIMITER.reset("device_auth", ip=r.ip, device_id=device_id)
+    token, _ = sessions.create_device_session(device_id)
+    sec.audit(r.ip, "DEVICE_AUTH_OK", f"device={device_id}")
     return {
         "ok": True,
         "token": token,
         "token_type": "Bearer",
+        "device_id": device_id,
         "expires_in": sec.SESSION_TTL,
         "username": sec.CURRENT_USER,
         "hostname": socket.gethostname(),
@@ -80,35 +144,171 @@ def login(r: Request):
     }
 
 
-@route("POST", "/api/v1/auth/logout")
+@route("POST", "/api/v1/auth/logout", access="device", capability="auth.logout", strict_exempt=True)
 def logout(r: Request):
-    sec.rotate_secret()
-    return {"ok": True, "message": "All sessions signed out."}
+    """Signs out ONLY the calling device's current session (and locks its Vault session)."""
+    sessions.revoke_device_session(r.auth.session_token)
+    if r.auth.device_id and not r.auth.is_local:
+        sessions.lock_vault(device_id=r.auth.device_id)
+    sec.audit(r.ip, "SESSION_LOGOUT", f"device={r.auth.device_id}")
+    return {"ok": True, "message": "Signed out."}
 
 
-@route("GET", "/api/v1/auth/me")
+@route("GET", "/api/v1/auth/me", access="device", capability="auth.me", strict_exempt=True)
 def me(r: Request):
-    return {"ok": True, "user": {"username": sec.CURRENT_USER, "uid": os.getuid(), "hostname": socket.gethostname()}}
+    return {
+        "ok": True,
+        "device_id": r.auth.device_id,
+        "vault_unlocked": r.auth.vault_unlocked,
+        "strict_vault": config.strict_vault_enabled(),
+        "user": {"username": sec.CURRENT_USER, "uid": os.getuid(), "hostname": socket.gethostname()},
+    }
 
 
-@route("GET", "/api/v1/status")
+# ---------------------------------------------------------------------------
+# Vault Authentication (Separate Biometric Vault Key + Time-Limited Sessions)
+# ---------------------------------------------------------------------------
+@route("POST", "/api/v1/vault/challenge", access="device", capability="vault.challenge", strict_exempt=True)
+def vault_challenge(r: Request):
+    device_id = r.auth.device_id if not r.auth.is_local else str(r.b("device_id") or "")
+    if LIMITER.blocked("challenge", ip=r.ip):
+        return 429, {"ok": False, "error": "Too many challenge requests — please slow down."}
+    if LIMITER.blocked("vault_unlock", ip=r.ip, device_id=device_id):
+        return 429, {"ok": False, "error": "Too many failed Vault attempts — please try again later."}
+    req_dev = str(r.b("device_id") or "").strip()
+    if req_dev and not r.auth.is_local and req_dev != r.auth.device_id:
+        return 403, {"ok": False, "error": "Device ID mismatch."}
+    challenge = sec.new_challenge(device_id, purpose="vault")
+    if not challenge:
+        LIMITER.fail("challenge", ip=r.ip)
+        return 401, {"ok": False, "device_unknown": True, "error": "This device is not paired."}
+    return {"ok": True, **challenge}
+
+
+def _do_vault_unlock(r: Request):
+    device_id = r.auth.device_id if not r.auth.is_local else str(r.b("device_id") or "")
+    req_dev = str(r.b("device_id") or "").strip()
+    if req_dev and not r.auth.is_local and req_dev != r.auth.device_id:
+        return 403, {"ok": False, "error": "Device ID mismatch."}
+    if LIMITER.blocked("vault_unlock", ip=r.ip, device_id=device_id):
+        return 429, {"ok": False, "error": "Too many failed Vault attempts — please try again later."}
+    ok = sec.verify_challenge(
+        device_id,
+        str(r.b("challenge_id") or ""),
+        str(r.b("signature") or ""),
+        purpose="vault",
+    )
+    if not ok:
+        LIMITER.fail("vault_unlock", ip=r.ip, device_id=device_id)
+        sec.audit(r.ip, "VAULT_UNLOCK_FAILED", f"device={device_id}")
+        return 401, {
+            "ok": False,
+            "device_unknown": ok is None,
+            "error": "This device is not paired." if ok is None else "Vault signature invalid or expired.",
+        }
+    LIMITER.reset("vault_unlock", ip=r.ip, device_id=device_id)
+    vtok, rec = sessions.create_vault_session(device_id)
+    ttl = int(rec["expires"] - rec["created"])
+    sec.audit(r.ip, "VAULT_UNLOCKED", f"device={device_id}")
+    return {
+        "ok": True,
+        "vault_token": vtok,
+        "shell_token": vtok,
+        "expires_in": ttl,
+        "idle_timeout": int(rec["idle_timeout"]),
+        "policy_epoch": int(rec["policy_epoch"]),
+    }
+
+
+@route("POST", "/api/v1/vault/unlock", access="device", capability="vault.unlock", strict_exempt=True)
+def vault_unlock_v2(r: Request):
+    return _do_vault_unlock(r)
+
+
+@route("POST", "/api/v1/shell/unlock", access="device", capability="vault.unlock", strict_exempt=True)
+def vault_unlock_compat(r: Request):
+    return _do_vault_unlock(r)
+
+
+def _do_vault_lock(r: Request):
+    if r.auth.is_local:
+        sessions.lock_vault()
+    else:
+        sessions.lock_vault(device_id=r.auth.device_id, token=r.auth.vault_token)
+    sec.audit(r.ip, "VAULT_LOCKED", f"device={r.auth.device_id}")
+    return {"ok": True, "locked": True}
+
+
+@route("POST", "/api/v1/vault/lock", access="device", capability="vault.lock", strict_exempt=True)
+def vault_lock_v2(r: Request):
+    return _do_vault_lock(r)
+
+
+@route("POST", "/api/v1/shell/lock", access="device", capability="vault.lock", strict_exempt=True)
+def vault_lock_compat(r: Request):
+    return _do_vault_lock(r)
+
+
+@route("GET", "/api/v1/vault/state", access="device", capability="vault.state", strict_exempt=True)
+def vault_state(r: Request):
+    return {
+        "ok": True,
+        "unlocked": r.auth.vault_unlocked,
+        "strict_vault": config.strict_vault_enabled(),
+        "policy_epoch": config.policy_epoch(),
+        "capabilities": config.capabilities(),
+    }
+
+
+@route("GET", "/api/v1/shell/state", access="device", capability="vault.state", strict_exempt=True)
+def shell_state(r: Request):
+    return {
+        "ok": True,
+        "unlocked": r.auth.vault_unlocked,
+        "strict_vault": config.strict_vault_enabled(),
+        "policy_epoch": config.policy_epoch(),
+    }
+
+
+@route("GET", "/api/v1/vault/devices", access="vault_always", capability="vault.devices")
+def vault_devices(r: Request):
+    return {"ok": True, "devices": sec.list_devices()}
+
+
+@route("POST", "/api/v1/vault/revoke", access="vault_always", capability="vault.revoke")
+def vault_revoke(r: Request):
+    target = str(r.b("device_id") or "").strip()
+    if not target:
+        return 400, {"ok": False, "error": "device_id required"}
+    removed = sec.revoke_devices(target)
+    sec.audit(r.ip, "DEVICE_UNPAIRED", target)
+    return {"ok": True, "removed": removed}
+
+
+# ---------------------------------------------------------------------------
+# Composite Status & Live Polling (strictly governed by centralized policy!)
+# ---------------------------------------------------------------------------
+@route("GET", "/api/v1/status", access="device", capability="status.read")
 def status(r: Request):
     if sec.list_devices():
         desk.maybe_autoconnect_adb(r.ip, trusted=True)
     caps = config.capabilities()
-    mods = caps.get("modules") or {}
-    if caps["ai"]:
+    ai_ok = pol.feature_allowed(r.auth, "ai")
+    if caps["ai"] and ai_ok:
         state = public_ai_state(run_agent(["--status"]))
-        if not r.h.vault_open({}):
-            state = {k: v for k, v in state.items() if k not in _AI_PRIVATE_KEYS}
-            state["ai_locked"] = True
+    elif caps["ai"]:
+        state = public_ai_state(run_agent(["--status"]))
+        state = {k: v for k, v in state.items() if k not in _AI_PRIVATE_KEYS}
+        state["ai_locked"] = True
     else:
         state = {"ok": True, "busy": False, "ai_disabled": True, "ai_locked": True}
     state.update(
         user={"username": sec.CURRENT_USER, "hostname": socket.gethostname()},
-        kde_devices=desk.kde_devices(),
+        device_id=r.auth.device_id,
+        vault_unlocked=r.auth.vault_unlocked,
+        kde_devices=desk.kde_devices() if pol.feature_allowed(r.auth, "quick_actions") else [],
         theme=desk.theme_palette(),
-        media=desk.media_state() if mods.get("media", True) else {},
+        media=desk.media_state() if pol.feature_allowed(r.auth, "media") else {},
         lan_ips=lan_ips(),
         port=int(sec.load_config().get("port", sec.DEFAULT_PORT)),
         capabilities=caps,
@@ -116,7 +316,7 @@ def status(r: Request):
     return state
 
 
-@route("GET", "/api/v1/live")
+@route("GET", "/api/v1/live", access="device", capability="live.poll")
 def live(r: Request):
     battery, charging = r.q("battery"), r.q("charging").lower()
     desk.update_phone(
@@ -128,85 +328,31 @@ def live(r: Request):
     if sec.list_devices():
         desk.maybe_autoconnect_adb(r.ip, trusted=True)
     caps = config.capabilities()
-    mods = caps.get("modules") or {}
-    vault_ok = r.h.vault_open({})
-    allow_sensitive = vault_ok or not caps.get("strict_vault", False)
-    live_state = qc.read_json(config.runtime_dir() / "ai-live.json", None) if (caps["ai"] and vault_ok) else None
+    allow_media = pol.feature_allowed(r.auth, "media")
+    allow_macro = pol.feature_allowed(r.auth, "macropad")
+    allow_clip = pol.feature_allowed(r.auth, "clipboard")
+    allow_files = pol.feature_allowed(r.auth, "files")
+    allow_notifs = pol.feature_allowed(r.auth, "notifications")
+    allow_ai = pol.feature_allowed(r.auth, "ai")
+
+    # Gate every desktop push key by its corresponding policy (prevents clipboard/file/notif leakage!)
+    allowed_push_keys: set[str] = {"pending_ping"}
+    if allow_clip:
+        allowed_push_keys.add("pending_clipboard")
+    if allow_files:
+        allowed_push_keys.add("pending_file")
+    if allow_notifs:
+        allowed_push_keys.update({"pending_reply", "pending_notif_action", "pending_dismiss"})
+
+    live_state = qc.read_json(config.runtime_dir() / "ai-live.json", None) if (caps["ai"] and allow_ai) else None
     return {
         "ok": True,
-        "busy": chat_busy() if caps["ai"] else False,
+        "vault_unlocked": r.auth.vault_unlocked,
+        "busy": chat_busy() if (caps["ai"] and allow_ai) else False,
         "live": live_state,
         "capabilities": caps,
-        "media": desk.media_state() if mods.get("media", True) else {},
-        "active_window": desk.active_window_brief() if (mods.get("macropad", True) and allow_sensitive) else {},
-        "clipboard": desk.clipboard_live_state() if (mods.get("clipboard", True) and allow_sensitive) else {"seq": 0, "kind": "text", "text": ""},
-        "desktop_push": desk.take_pending_pushes(),
+        "media": desk.media_state() if allow_media else {},
+        "active_window": desk.active_window_brief() if allow_macro else {},
+        "clipboard": desk.clipboard_live_state() if allow_clip else {"seq": 0, "kind": "text", "text": ""},
+        "desktop_push": desk.take_pending_pushes(allowed_push_keys),
     }
-
-
-@route("POST", "/api/v1/pair/request")
-def pair_request(r: Request):
-    try:
-        req = sec.create_pair_request(str(r.b("name") or ""), str(r.b("public_key") or ""), r.ip)
-    except (ValueError, TypeError) as exc:
-        return 400, {"ok": False, "error": f"Invalid device key: {exc}"}
-    sec.audit(r.ip, "PAIR_REQUESTED", str(r.b("name") or ""))
-    desk.announce_pair_request(str(r.b("name") or "Smartphone"), req["code"], req["request_id"])
-    return {"ok": True, **req}
-
-
-@route("GET", "/api/v1/pair/status")
-def pair_status(r: Request):
-    return {"ok": True, **sec.pair_status(r.q("id")[:40])}
-
-
-@route("POST", "/api/v1/vault/challenge")
-def vault_challenge(r: Request):
-    challenge = sec.new_challenge(str(r.b("device_id") or ""))
-    if not challenge:
-        return 401, {"ok": False, "device_unknown": True, "error": "This phone is not paired."}
-    return {"ok": True, **challenge}
-
-
-@route("POST", "/api/v1/shell/unlock")
-def vault_unlock(r: Request):
-    if LIMITER.blocked(r.ip):
-        return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
-    device_id = str(r.b("device_id") or "")
-    ok = sec.verify_challenge(device_id, str(r.b("challenge_id") or ""), str(r.b("signature") or ""))
-    if not ok:
-        LIMITER.fail(r.ip)
-        return 401, {
-            "ok": False,
-            "device_unknown": ok is None,
-            "error": "This phone is not paired." if ok is None else "Signature invalid or expired.",
-        }
-    sec.audit(r.ip, "VAULT_UNLOCKED", f"device={device_id}")
-    return {"ok": True, "shell_token": sec.create_shell_token(sec.load_config()), "expires_in": sec.SHELL_TOKEN_TTL}
-
-
-@route("POST", "/api/v1/shell/lock")
-def vault_lock(r: Request):
-    sec.rotate_vault_secret()
-    sec.audit(r.ip, "VAULT_LOCKED")
-    return {"ok": True, "locked": True}
-
-
-@route("GET", "/api/v1/shell/state")
-def shell_state(r: Request):
-    return {"ok": True, "unlocked": r.h.vault_open({})}
-
-
-@route("GET", "/api/v1/vault/devices", vault=True)
-def vault_devices(r: Request):
-    return {"ok": True, "devices": sec.list_devices()}
-
-
-@route("POST", "/api/v1/vault/revoke")
-def vault_revoke(r: Request):
-    target = str(r.b("device_id") or "").strip()
-    if not target:
-        return 400, {"ok": False, "error": "device_id required"}
-    removed = sec.revoke_devices(target)
-    sec.audit(r.ip, "DEVICE_UNPAIRED", target)
-    return {"ok": True, "removed": removed}

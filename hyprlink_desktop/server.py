@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import http.server
 import json
 import logging
@@ -21,6 +20,7 @@ from pathlib import Path
 from . import common as qc
 from . import config
 from . import desktop as desk
+from . import policy as pol
 from . import routes as _routes
 from . import security as sec
 from .routes import LIMITER, PKG_DIR, ROUTES, Request, lan_ips, run_agent
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 MAX_BODY = 48 * 1024 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
 
-# Register all HTTP endpoints at module import time
+# Register all HTTP endpoints at module import time and verify every route has a RoutePolicy
 _routes.register_all()
 
 
@@ -108,27 +108,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = {}
         return data if isinstance(data, dict) else {}
 
-    def _has_valid_session_token(self, query: dict, cfg: dict) -> bool:
-        header = (self.headers.get("Authorization") or "").strip()
-        if header.lower().startswith("bearer "):
-            return sec.verify_session_token(header[7:].strip(), cfg)
-        tok = (query.get("token") or [""])[0]
-        return bool(tok) and sec.verify_session_token(tok, cfg)
-
-    def _has_valid_basic_auth(self, cfg: dict) -> bool:
-        header = (self.headers.get("Authorization") or "").strip()
-        if not header.lower().startswith("basic "):
-            return False
-        try:
-            user, _, password = base64.b64decode(header[6:]).decode("utf-8", errors="replace").partition(":")
-        except ValueError:
-            return False
-        return sec.verify_password(user, password, cfg)
-
-    def vault_open(self, body: dict) -> bool:
-        token = (self.headers.get("X-Shell-Token") or str(body.get("shell_token") or "")).strip()
-        return sec.verify_shell_token(token, sec.load_config())
-
     def _dispatch(self, method: str) -> None:
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
@@ -136,35 +115,53 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not entry:
             self._reject_before_body(404, {"ok": False, "error": f"Unknown endpoint: {parsed.path}"})
             return
-        fn, needs_auth, needs_vault, req_module, req_strict_vault = entry
+        fn, route_policy = entry
         ip = self.client_address[0]
-        if needs_auth:
-            cfg = sec.load_config()
-            # Valid HMAC-signed session tokens are immune to brute-force and must not be locked out by other IPs.
-            if not self._has_valid_session_token(query, cfg):
-                if LIMITER.blocked(ip):
-                    self._reject_before_body(429, {"ok": False, "error": "Too many failed attempts — please try again later."})
-                    return
-                if not self._has_valid_basic_auth(cfg):
-                    LIMITER.fail(ip)
-                    self._reject_before_body(401, {"ok": False, "error": "Not signed in."})
-                    return
-        if req_module and not config.module_enabled(req_module):
+
+        if route_policy.access == "public":
+            auth = pol.AuthContext(authenticated=False)
+        else:
+            auth, err = pol.authenticate_request(self.headers, query, ip, limiter=LIMITER)
+            if err is not None or auth is None:
+                code, payload = err if err else (401, {"ok": False, "error": "Unauthorized."})
+                self._reject_before_body(code, payload)
+                return
+
+        # Pre-check module disabled before reading large bodies
+        if route_policy.module and not config.module_enabled(route_policy.module):
             self._reject_before_body(
                 403,
-                {"ok": False, "feature_disabled": True, "module": req_module, "error": f"Module '{req_module}' is disabled on desktop."},
+                {
+                    "ok": False,
+                    "feature_disabled": True,
+                    "module": route_policy.module,
+                    "error": f"Module '{route_policy.module}' is disabled on desktop.",
+                },
             )
             return
-        body_limit = MAX_BODY if needs_auth else MAX_PUBLIC_BODY
+
+        # Pre-check Vault header before reading large POST uploads (when token is in header)
+        if route_policy.access != "public" and pol.requires_vault(route_policy):
+            has_body_token_possible = method == "POST" and not pol.extract_vault_token(self.headers, query)
+            if not has_body_token_possible:
+                deny = pol.check_module_and_vault(auth, route_policy, self.headers, query)
+                if deny is not None:
+                    self._reject_before_body(deny[0], deny[1])
+                    return
+
+        body_limit = MAX_BODY if route_policy.access != "public" else MAX_PUBLIC_BODY
         body = self._read_body(limit=body_limit) if method == "POST" else {}
         if body is None:
             return
-        effective_vault = needs_vault or (req_strict_vault and config.strict_vault_enabled())
-        if effective_vault and not self.vault_open(body):
-            self.send_json(403, {"ok": False, "requires_2fa": True, "shell_locked": True, "error": "Vault is locked."})
-            return
+
+        if route_policy.access != "public":
+            deny = pol.check_module_and_vault(auth, route_policy, self.headers, query, body)
+            if deny is not None:
+                self.send_json(deny[0], deny[1])
+                return
+
         try:
-            result = fn(Request(self, query, body))
+            result = fn(Request(self, query, body, auth, route_policy))
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as exc:
@@ -242,7 +239,7 @@ def is_running(port: int, host: str = "") -> bool:
 
 
 def local_api_post(path: str, payload: dict, timeout: float = 3.0) -> dict | None:
-    """Sends an authenticated POST to the live local daemon so in-memory queues wake immediately."""
+    """Sends a loopback-authenticated POST to the live local daemon so in-memory queues wake immediately."""
     import urllib.request
 
     cfg = sec.load_config()
@@ -250,7 +247,7 @@ def local_api_post(path: str, payload: dict, timeout: float = 3.0) -> dict | Non
     host = _local_connect_host(cfg)
     if not is_running(port, host):
         return None
-    token = sec.create_session_token(cfg, ttl=300)
+    token = sec.create_local_token(ttl=60)
     url_host = f"[{host}]" if ":" in host else host
     req = urllib.request.Request(
         f"https://{url_host}:{port}{path}",
@@ -275,6 +272,7 @@ def bridge_info() -> dict:
     return {
         "ok": True,
         "version": VERSION,
+        "auth_protocol": 2,
         "enabled": bool(cfg.get("enabled", True)),
         "running": is_running(port, _local_connect_host(cfg)),
         "host": host,
@@ -309,16 +307,16 @@ def _serve_udp_discovery(https_port: int) -> None:
                 continue
             if not config.discovery_enabled():
                 continue
+            # Minimal LAN discovery payload (no username or capability dump)
             payload = {
                 "service": SERVICE_ID,
                 "app": APP_NAME,
                 "version": VERSION,
+                "auth_protocol": 2,
                 "hostname": socket.gethostname(),
-                "username": sec.CURRENT_USER,
                 "port": https_port,
                 "cert_sha256": sec.ensure_tls()[2],
                 "ips": lan_ips(),
-                "capabilities": config.capabilities(),
             }
             try:
                 sock.sendto(desk.json_dumps(payload), addr)
@@ -348,18 +346,29 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
     threading.Thread(target=_serve_udp_discovery, args=(port,), daemon=True).start()
     tray_obj = None
     if config.tray_icon_enabled():
-        from . import tray
+        try:
+            from .tray import start_tray_in_thread
 
-        tray_obj = tray.start_tray_background()
-    if sec.list_devices():
-        desk.maybe_autoconnect_adb(trusted=True)
+            tray_obj = start_tray_in_thread()
+        except Exception as exc:
+            logger.debug("Tray startup skipped: %s", exc)
+            tray_obj = None
+
     server = BridgeServer((host, port), sec.tls_context())
-    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+
+    def stop(*_args):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     try:
         server.serve_forever()
     finally:
         if tray_obj is not None:
-            tray_obj.stop()
+            try:
+                tray_obj.stop()
+            except Exception as exc:
+                logger.debug("Tray shutdown failed: %s", exc)
         server.server_close()
         pid_file.unlink(missing_ok=True)
 
@@ -370,43 +379,44 @@ def start_daemon(force: bool = False) -> dict:
         cfg["enabled"] = True
         sec.save_config(cfg)
     port = int(cfg.get("port", sec.DEFAULT_PORT))
-    if cfg.get("enabled", True) and not is_running(port):
+    host = _local_connect_host(cfg)
+    if cfg.get("enabled", True) and not is_running(port, host):
+        log = qc.runtime_path("bridge.log").open("ab")
+        env = qc.wayland_env()
         pkg_root = str(PKG_DIR.parent)
-        env = dict(os.environ)
         existing_pp = env.get("PYTHONPATH", "")
         if pkg_root not in existing_pp.split(os.pathsep):
             env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
         subprocess.Popen(
             [sys.executable, "-m", "hyprlink_desktop", "--serve"],
-            env=env,
+            stdout=log,
+            stderr=log,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
             start_new_session=True,
+            env=env,
         )
-        for _ in range(40):
-            if is_running(port):
+        for _ in range(30):
+            if is_running(port, host):
                 break
-            time.sleep(0.15)
+            time.sleep(0.1)
     return bridge_info()
 
 
-def stop_daemon(disable: bool = False) -> dict:
+def stop_daemon(disable: bool = True) -> dict:
+    cfg = sec.load_config()
     if disable:
-        cfg = sec.load_config()
         cfg["enabled"] = False
         sec.save_config(cfg)
+    pid_file = qc.runtime_path("bridge.pid")
     try:
-        os.kill(int((config.runtime_dir() / "bridge.pid").read_text().strip()), signal.SIGTERM)
+        os.kill(int(pid_file.read_text().strip()), signal.SIGTERM)
+        for _ in range(20):
+            if not is_running(int(cfg.get("port", sec.DEFAULT_PORT)), _local_connect_host(cfg)):
+                break
+            time.sleep(0.1)
     except (OSError, ValueError):
         pass
-    for pattern in (r"[h]yprlink_desktop.*--serve", r"[h]yprlink.*serve", r"[m]obile-bridge\.py --serve"):
-        subprocess.run(["pkill", "-f", pattern], capture_output=True)
-    port = int(sec.load_config().get("port", sec.DEFAULT_PORT))
-    for _ in range(30):
-        if not is_running(port):
-            break
-        time.sleep(0.1)
+    pid_file.unlink(missing_ok=True)
     return bridge_info()
 
 
@@ -415,6 +425,7 @@ __all__ = [
     "Handler",
     "LIMITER",
     "MAX_BODY",
+    "MAX_PUBLIC_BODY",
     "ROUTES",
     "bridge_info",
     "is_running",

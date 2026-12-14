@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .. import common as qc
 from ..ai_storage import active_session_id, save_history, save_memory_entry
+from . import approval as ai_approval
 from .tools import execute_system_command
 
 SEP = "\n\n---\n\n"
@@ -142,15 +143,26 @@ def extract_reasoning_text(obj: dict) -> str:
 
 
 class Turn:
-    def __init__(self, history: list, model: str, *, needs_title: bool = False):
+    def __init__(
+        self,
+        history: list,
+        model: str,
+        *,
+        needs_title: bool = False,
+        allow_system_actions: bool = False,
+        allow_memory_writes: bool = False,
+    ):
         self.history = history
         self.model = model
         self.needs_title = needs_title
+        self.allow_system_actions = bool(allow_system_actions)
+        self.allow_memory_writes = bool(allow_memory_writes)
         self.steps: list[dict] = []
         self.thinking: list[str] = []
         self.actions: list[dict] = []
         self.sections: list[str] = []
         self.title = ""
+        self.pending_confirmation: dict | None = None
 
     @property
     def text(self) -> str:
@@ -179,7 +191,16 @@ class Turn:
                     "streaming": True,
                 }
             )
-        qc.write_json(live_state_path(), {"ok": True, "session_id": active_session_id(), "live_status": status, "history": hist[-40:]})
+        qc.write_json(
+            live_state_path(),
+            {
+                "ok": True,
+                "session_id": active_session_id(),
+                "live_status": status,
+                "pending_confirmation": self.pending_confirmation,
+                "history": hist[-40:],
+            },
+        )
 
     def add_thinking(self, text: str, label: str) -> None:
         if text.strip():
@@ -208,12 +229,31 @@ class Turn:
         return text, calls
 
     def _memory_directives(self, text: str) -> str:
-        for title, content in _MEMORY_TAG_RE.findall(text) + _MEMORY_LINE_RE.findall(text):
+        found = _MEMORY_TAG_RE.findall(text) + _MEMORY_LINE_RE.findall(text)
+        for title, content in found:
             if content.strip():
-                self.save_memory((title or "Note").strip().strip("`*"), content.strip().strip("`"))
+                if self.allow_memory_writes:
+                    self.save_memory((title or "Note").strip().strip("`*"), content.strip().strip("`"))
+                else:
+                    self._record_blocked_memory((title or "Note").strip().strip("`*"))
         return re.sub(r"\n{3,}", "\n\n", _MEMORY_LINE_RE.sub("", _MEMORY_TAG_RE.sub("", text))).strip()
 
+    def _record_blocked_memory(self, title: str) -> None:
+        self.actions.append(
+            {
+                "description": f"Blocked memory write: {title}",
+                "command": f"save_memory {title}",
+                "output": "AI memory writes are disabled in Desktop AI Settings.",
+                "status": "blocked",
+            }
+        )
+        self.step("memory", f"Blocked memory write: {title}", "Enable 'Memory Writes' in Desktop AI Settings to allow.")
+        self.emit("Blocked unauthorized memory write")
+
     def save_memory(self, title: str, content: str) -> dict:
+        if not self.allow_memory_writes:
+            self._record_blocked_memory(title or "Note")
+            return {"ok": False, "blocked": True, "error": "AI memory writes are disabled."}
         saved = save_memory_entry(title, content)
         self.actions.append(
             {
@@ -228,14 +268,42 @@ class Turn:
         return saved
 
     def run_command(self, description: str, command: str) -> tuple[str, int]:
-        action = {"description": description or command[:40], "command": command, "output": "", "status": "running"}
+        desc = description or command[:40]
+        if not self.allow_system_actions:
+            action = {
+                "description": desc,
+                "command": command,
+                "output": "System commands are disabled in Desktop AI Settings.",
+                "status": "blocked",
+            }
+            self.actions.append(action)
+            self.step("command", f"Blocked: {desc}", "System commands are disabled.")
+            self.emit("Command blocked (system actions disabled)")
+            return "System commands are disabled on the desktop.", 126
+
+        action = {"description": desc, "command": command, "output": "", "status": "awaiting_confirmation"}
         self.actions.append(action)
-        self.step("command", f"Running: {action['description']}", f"$ {command}")
-        self.emit(f"Running: {action['description']}")
-        output, code = execute_system_command(command)
+        self.step("confirm", f"Confirm: {desc}", f"$ {command}")
+
+        def _on_pending(pend: dict | None) -> None:
+            self.pending_confirmation = pend
+            self.emit(f"Waiting for confirmation: {desc}" if pend else f"Resuming: {desc}")
+
+        proof, outcome = ai_approval.request_command_approval(command, desc, on_update=_on_pending)
+        if proof is None:
+            msg = "Command rejected by user." if outcome == "rejected" else "Command confirmation timed out (not executed)."
+            action.update(output=msg, status="rejected" if outcome == "rejected" else "timeout")
+            self.step("command", f"Not executed ({action['status']}): {desc}", msg)
+            self.emit(f"{desc} – {action['status']}")
+            return msg, 126
+
+        action["status"] = "running"
+        self.step("command", f"Running: {desc}", f"$ {command}")
+        self.emit(f"Running: {desc}")
+        output, code = execute_system_command(command, approval=proof)
         action.update(output=output[:600], status="ok" if code == 0 else f"exit {code}")
-        self.step("command", f"Done: {action['description']} ({action['status']})", output[:220])
-        self.emit(f"{action['description']} – {action['status']}")
+        self.step("command", f"Done: {desc} ({action['status']})", output[:220])
+        self.emit(f"{desc} – {action['status']}")
         return output, code
 
     def finish(self, text: str | None = None, ok: bool = True) -> dict:

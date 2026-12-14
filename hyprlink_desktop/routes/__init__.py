@@ -1,4 +1,4 @@
-"""Shared routing registry, request wrapper, and AI/network helpers for HyprLink HTTP endpoints."""
+"""Shared routing registry, declarative RoutePolicy attachment, and AI/network helpers."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .. import common as qc
 from .. import config
+from .. import policy as pol
 from .. import security as sec
 
 PKG_DIR = Path(__file__).resolve().parent.parent
@@ -18,7 +19,9 @@ LIMITER = sec.RateLimiter()
 CHAT_LOCK = threading.Lock()
 _CHAT_BUSY = False
 
-REMOTE_CONFIG_KEYS = ("provider", "model", "provider_models", "screen_context", "attach_screenshot", "system_actions")
+# Remote devices may switch provider/model only; security-sensitive AI permissions
+# (system_actions, memory_writes, screen_context, attach_screenshot) are desktop-authoritative.
+REMOTE_CONFIG_KEYS = ("provider", "model", "provider_models")
 
 MEDIA_ACTION_ALIASES = {
     "vol_up": "volume_up",
@@ -38,20 +41,33 @@ ROUTES: dict[tuple[str, str], tuple] = {}
 def route(
     method: str,
     path: str,
-    auth: bool = True,
-    vault: bool = False,
+    *,
+    access: str = "device",
     module: str | None = None,
-    strict_vault: bool = False,
+    capability: str = "",
+    strict_exempt: bool = False,
 ):
+    rp = pol.RoutePolicy(
+        access=access,
+        module=module,
+        capability=capability or f"{method}:{path}",
+        strict_exempt=strict_exempt,
+    )
+
     def deco(fn):
-        ROUTES[(method, path)] = (fn, auth, vault, module, strict_vault)
+        ROUTES[(method, path)] = (fn, rp)
         return fn
+
     return deco
 
 
 class Request:
-    def __init__(self, handler, query: dict, body: dict):
-        self.h, self.query, self.body = handler, query, body
+    def __init__(self, handler, query: dict, body: dict, auth: pol.AuthContext, route_policy: pol.RoutePolicy):
+        self.h = handler
+        self.query = query
+        self.body = body
+        self.auth = auth
+        self.policy = route_policy
         self.ip = handler.client_address[0]
 
     def q(self, key: str, default: str = "") -> str:
@@ -111,3 +127,5 @@ def ai_disabled_response():
 
 def register_all() -> None:
     from . import ai, auth, bridge, control  # noqa: F401
+
+    pol.assert_all_routes_classified(ROUTES)

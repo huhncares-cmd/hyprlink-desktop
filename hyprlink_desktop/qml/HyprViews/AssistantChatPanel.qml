@@ -285,6 +285,79 @@ ColumnLayout {
         }
     }
 
+    // Inline Command Confirmation Gate (mandatory before any AI shell execution)
+    Rectangle {
+        visible: Api.pendingConfirmation !== null && Api.pendingConfirmation !== undefined
+        Layout.fillWidth: true
+        Layout.leftMargin: 14
+        Layout.rightMargin: 14
+        Layout.bottomMargin: 8
+        implicitHeight: confirmCol.implicitHeight + 20
+        radius: Theme.radiusSm
+        color: Theme.alpha(Theme.warning, 0.12)
+        border.width: 1
+        border.color: Theme.alpha(Theme.warning, 0.55)
+
+        ColumnLayout {
+            id: confirmCol
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Text { text: "󰆍"; font.family: Theme.fontMono; font.pixelSize: 14; color: Theme.warning }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Confirm Shell Command · " + ((Api.pendingConfirmation && Api.pendingConfirmation.description) ? Api.pendingConfirmation.description : "")
+                    font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textPrimary
+                    elide: Text.ElideRight
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: cmdText.implicitHeight + 12
+                radius: 6
+                color: Theme.bgBase
+                border.width: 1
+                border.color: Theme.borderSubtle
+                Text {
+                    id: cmdText
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
+                    text: "$ " + ((Api.pendingConfirmation && Api.pendingConfirmation.command) ? Api.pendingConfirmation.command : "")
+                    textFormat: Text.PlainText
+                    font.family: Theme.fontMono; font.pixelSize: 11; color: Theme.textPrimary
+                    wrapMode: Text.WrapAnywhere
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                StudioButton {
+                    text: "Reject"
+                    icon: "󰅖"
+                    danger: true
+                    compact: true
+                    onClicked: {
+                        if (Api.pendingConfirmation) Api.confirmAiCommand(Api.pendingConfirmation.id, Api.pendingConfirmation.sha256, false);
+                    }
+                }
+                StudioButton {
+                    text: "Run Command"
+                    icon: "󰄬"
+                    primary: true
+                    compact: true
+                    onClicked: {
+                        if (Api.pendingConfirmation) Api.confirmAiCommand(Api.pendingConfirmation.id, Api.pendingConfirmation.sha256, true);
+                    }
+                }
+            }
+        }
+    }
+
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: compCol.implicitHeight + 20
@@ -321,6 +394,12 @@ ColumnLayout {
                     text: "Shell"
                     active: Boolean(Api.aiConfig.system_actions)
                     onClicked: Api.saveAiConfig({ system_actions: !Api.aiConfig.system_actions }, "")
+                }
+                StudioChip {
+                    icon: "󰍛"
+                    text: "Memory"
+                    active: Boolean(Api.aiConfig.memory_writes)
+                    onClicked: Api.saveAiConfig({ memory_writes: !Api.aiConfig.memory_writes }, "")
                 }
                 Item { Layout.fillWidth: true }
                 StudioIconBtn {

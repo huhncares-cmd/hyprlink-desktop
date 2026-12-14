@@ -1,4 +1,4 @@
-"""Optional built-in AI assistant routes (chat, SSE stream, sessions, models, memory)."""
+"""Optional built-in AI assistant routes (chat, SSE stream, sessions, models, memory, command confirm)."""
 
 from __future__ import annotations
 
@@ -8,11 +8,12 @@ import time
 
 from .. import config
 from .. import desktop as desk
+from .. import policy as pol
+from ..ai import approval as ai_approval
 from . import (
     CHAT_LOCK,
     REMOTE_CONFIG_KEYS,
     Request,
-    ai_disabled_response,
     chat_busy,
     public_ai_state,
     route,
@@ -21,13 +22,12 @@ from . import (
 )
 
 
-@route("POST", "/api/v1/chat", vault=True)
+@route("POST", "/api/v1/chat", access="module", module="ai", capability="ai.chat")
 def chat(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     prompt = str(r.b("prompt") or r.b("message") or "").strip()
     if not prompt:
         return 400, {"ok": False, "error": "Field 'prompt' is required."}
+    # Only allow safe provider/model selection from remote devices (security flags are desktop-only)
     overrides = {k: r.body[k] for k in REMOTE_CONFIG_KEYS if k in r.body}
     if overrides:
         run_agent(["--save-config", json.dumps(overrides)])
@@ -54,10 +54,18 @@ def chat(r: Request):
     return {"ok": res.get("ok", True), "reply": (res.get("history") or [{}])[-1], "history": res.get("history", [])}
 
 
-@route("GET", "/api/v1/stream", vault=True)
+@route("POST", "/api/v1/ai/confirm", access="module", module="ai", capability="ai.confirm")
+def ai_confirm(r: Request):
+    """Explicitly approves or rejects a pending AI shell command bound to its exact SHA-256 hash."""
+    approval_id = str(r.b("id") or r.b("approval_id") or "").strip()
+    cmd_hash = str(r.b("sha256") or r.b("command_sha256") or "").strip()
+    approved = bool(r.b("approved", False))
+    res = ai_approval.submit_command_decision(approval_id, cmd_hash, approved=approved, actor=f"device:{r.auth.device_id}")
+    return (200 if res.get("ok") else 400), res
+
+
+@route("GET", "/api/v1/stream", access="module", module="ai", capability="ai.stream")
 def stream(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     h = r.h
     h.close_connection = True
     h.send_response(200)
@@ -67,6 +75,8 @@ def stream(r: Request):
     h.end_headers()
     last = ""
     for _ in range(240):
+        if not pol.is_stream_authorized(r.auth, r.policy):
+            break
         try:
             raw = (config.runtime_dir() / "ai-live.json").read_text(encoding="utf-8")
         except OSError:
@@ -82,24 +92,18 @@ def stream(r: Request):
         time.sleep(0.5)
 
 
-@route("POST", "/api/v1/clear", vault=True)
+@route("POST", "/api/v1/clear", access="module", module="ai", capability="ai.clear")
 def clear_chat(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     return public_ai_state(run_agent(["--clear"]))
 
 
-@route("GET", "/api/v1/sessions", vault=True)
+@route("GET", "/api/v1/sessions", access="module", module="ai", capability="ai.sessions.read")
 def sessions(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     return run_agent(["--sessions", "--query", r.q("q")[:200]], timeout=15)
 
 
-@route("POST", "/api/v1/sessions", vault=True)
+@route("POST", "/api/v1/sessions", access="module", module="ai", capability="ai.sessions.write")
 def session_action(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     sid = str(r.b("id") or "")
     args = {
         "new": ["--session-new"],
@@ -112,39 +116,33 @@ def session_action(r: Request):
     return public_ai_state(run_agent(args, timeout=20))
 
 
-@route("POST", "/api/v1/config", vault=True)
+@route("POST", "/api/v1/config", access="module", module="ai", capability="ai.config")
 def ai_config(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
-    return public_ai_state(
-        run_agent(["--save-config", json.dumps({k: r.body[k] for k in REMOTE_CONFIG_KEYS if k in r.body})])
-    )
+    safe_patch = {k: r.body[k] for k in REMOTE_CONFIG_KEYS if k in r.body}
+    if not safe_patch:
+        return 403, {
+            "ok": False,
+            "error": "AI security permissions can only be changed in the Desktop app.",
+        }
+    return public_ai_state(run_agent(["--save-config", json.dumps(safe_patch)]))
 
 
-@route("POST", "/api/v1/models/fetch", vault=True)
+@route("POST", "/api/v1/models/fetch", access="module", module="ai", capability="ai.models")
 def models_fetch(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     return public_ai_state(run_agent(["--fetch-models"], timeout=45))
 
 
-@route("GET", "/api/v1/memory", vault=True)
+@route("GET", "/api/v1/memory", access="module", module="ai", capability="ai.memory.read")
 def memory_list(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     return run_agent(["--list-memories"], timeout=10)
 
 
-@route("POST", "/api/v1/memory", vault=True)
+@route("POST", "/api/v1/memory", access="module", module="ai", capability="ai.memory.write")
 def memory_save(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     res = run_agent(["--save-memory", json.dumps({"title": r.b("title"), "content": r.b("content")})], timeout=10)
     return (200 if res.get("ok") else 400), res
 
 
-@route("POST", "/api/v1/memory/delete", vault=True)
+@route("POST", "/api/v1/memory/delete", access="module", module="ai", capability="ai.memory.delete")
 def memory_delete(r: Request):
-    if not config.ai_enabled():
-        return ai_disabled_response()
     return run_agent(["--delete-memory", str(r.b("filename") or "")], timeout=10)

@@ -233,7 +233,8 @@ class HyprLinkTray:
             item(14, "Phone Screen (scrcpy)", icon="phone"),
             item(15, "Ring Phone", icon="audio-volume-high"),
             sep(20),
-            item(21, "Copy TLS Fingerprint", icon="security-high"),
+            item(24, "Pair Phone (QR)…", icon="security-high"),
+            item(25, "Lock All Vaults", icon="system-lock-screen"),
             item(23, "Phone Notification Popups", toggle_state=1 if config.phone_notifications_enabled() else 0),
         ])
         if caps.get("ai_available"):
@@ -281,10 +282,13 @@ class HyprLinkTray:
                     _launch_gui()
             elif item_id == 15:
                 desk.phone_ping()
-            elif item_id == 21:
-                fp = sec.ensure_tls()[2]
-                desk.write_clipboard(fp)
-                qc.notify("HyprLink", "TLS SHA-256 fingerprint copied to clipboard.")
+            elif item_id == 24:
+                sec.create_pairing_session()
+                _launch_gui("--page=overview")
+            elif item_id == 25:
+                sec.lock_all_vaults()
+                sec.audit("tray", "VAULT_LOCKED")
+                qc.notify("HyprLink", "All active Vault sessions locked.")
             elif item_id == 22:
                 config.set_ai_enabled(not config.ai_enabled())
                 self._bump_layout()

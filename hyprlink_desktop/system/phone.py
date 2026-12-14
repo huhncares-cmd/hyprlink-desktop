@@ -87,21 +87,23 @@ def _queue_push(key: str, value) -> None:
         qc.write_json(_phone_path(), st)
 
 
-def take_pending_pushes() -> dict:
+_PUSH_KEYS = (
+    "pending_clipboard",
+    "pending_ping",
+    "pending_file",
+    "pending_reply",
+    "pending_notif_action",
+    "pending_dismiss",
+)
+
+
+def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None) -> dict:
+    keys = _PUSH_KEYS if allowed_keys is None else tuple(k for k in _PUSH_KEYS if k in allowed_keys)
+    if not keys:
+        return {}
     with _PHONE_LOCK:
         st = _phone_state()
-        pushes = {
-            k: st.pop(k)
-            for k in (
-                "pending_clipboard",
-                "pending_ping",
-                "pending_file",
-                "pending_reply",
-                "pending_notif_action",
-                "pending_dismiss",
-            )
-            if st.get(k)
-        }
+        pushes = {k: st.pop(k) for k in keys if st.get(k)}
         if pushes:
             qc.write_json(_phone_path(), st)
         return pushes

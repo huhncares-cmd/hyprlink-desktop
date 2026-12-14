@@ -45,6 +45,13 @@ Flickable {
         return id === "ai" ? Boolean(Api.aiEnabled) : true;
     }
 
+    function modVault(id) {
+        if (Boolean(Api.settings.strict_vault)) return true;
+        const vm = Api.settings.vault_modules;
+        if (vm && vm[id] !== undefined) return Boolean(vm[id]);
+        return id === "files" || id === "terminal" || id === "screen" || id === "ai";
+    }
+
     function countEnabled() {
         const groups = ["control", "files", "pc", "assistant"];
         let active = 0, total = 0;
@@ -211,10 +218,10 @@ Flickable {
             }
             Item { Layout.fillWidth: true }
             Text {
-                text: "Hidden on phone & blocked on server when off"
+                text: Boolean(Api.settings.strict_vault) ? "All locked by Strict Vault" : "Toggle feature or 󰌾 Vault lock"
                 font.family: Theme.fontSans
                 font.pixelSize: 11
-                color: Theme.textMuted
+                color: Boolean(Api.settings.strict_vault) ? Theme.warning : Theme.textMuted
             }
         }
 
@@ -271,6 +278,8 @@ Flickable {
                             id: modTile
                             required property var modelData
                             readonly property bool isOn: root.modEnabled(modelData.id)
+                            readonly property bool isVault: root.modVault(modelData.id)
+                            readonly property bool strictOn: Boolean(Api.settings.strict_vault)
 
                             Layout.fillWidth: true
                             implicitHeight: 50
@@ -312,6 +321,19 @@ Flickable {
                                     }
                                 }
 
+                                StudioIconBtn {
+                                    icon: modTile.isVault ? "󰌾" : "󰿆"
+                                    size: 26
+                                    iconSize: 13
+                                    active: modTile.isVault
+                                    enabled: modTile.isOn && !modTile.strictOn
+                                    opacity: modTile.isOn ? (modTile.strictOn ? 0.7 : 1.0) : 0.35
+                                    tooltip: modTile.strictOn
+                                        ? "Locked by Strict Vault"
+                                        : (modTile.isVault ? "Biometric Vault required (click to unlock policy)" : "Regular device auth (click to require Vault)")
+                                    onClicked: Api.runAction("set_module_vault", { module: modTile.modelData.id, required: !modTile.isVault })
+                                }
+
                                 StudioSwitch {
                                     checked: modTile.isOn
                                     onToggled: (v) => Api.runAction("set_module", { module: modTile.modelData.id, enabled: v })
@@ -343,18 +365,18 @@ Flickable {
                         spacing: 2
                         Text {
                             Layout.fillWidth: true
-                            text: "Strict 2FA Vault"
+                            text: "Strict Vault (Lock Everything)"
                             font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Also require biometric 2FA vault for trackpad, keyboard, macros, windows & clipboard"
+                            text: "Global override — require biometric Vault Key for ALL HyprLink features without exception"
                             font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
                             elide: Text.ElideRight
                         }
                     }
                     StudioButton {
-                        text: "Lock Now"
+                        text: "Lock All"
                         icon: "󰌾"
                         compact: true
                         onClicked: Api.runAction("lock_vault")
@@ -362,6 +384,95 @@ Flickable {
                     StudioSwitch {
                         checked: Boolean(Api.settings.strict_vault)
                         onToggled: (v) => Api.runAction("set_strict_vault", { enabled: v })
+                    }
+                }
+
+                RowDivider {}
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Vault Session Timeout"
+                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Automatically re-lock Vault after maximum lifetime"
+                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+                    RowLayout {
+                        spacing: 5
+                        StudioChip {
+                            text: "15m"
+                            active: Number(Api.settings.vault_ttl || 1800) === 900
+                            onClicked: Api.runAction("set_vault_ttl", { seconds: 900 })
+                        }
+                        StudioChip {
+                            text: "30m"
+                            active: Number(Api.settings.vault_ttl || 1800) === 1800
+                            onClicked: Api.runAction("set_vault_ttl", { seconds: 1800 })
+                        }
+                        StudioChip {
+                            text: "1h"
+                            active: Number(Api.settings.vault_ttl || 1800) === 3600
+                            onClicked: Api.runAction("set_vault_ttl", { seconds: 3600 })
+                        }
+                    }
+                }
+
+                RowDivider {}
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "AI Permissions"
+                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Desktop-authoritative — every AI shell command still requires explicit confirmation"
+                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+                    RowLayout {
+                        spacing: 5
+                        StudioChip {
+                            icon: "󰍹"
+                            text: "Context"
+                            active: Boolean(Api.aiConfig.screen_context)
+                            onClicked: Api.saveAiConfig({ screen_context: !Api.aiConfig.screen_context }, "AI screen context updated")
+                        }
+                        StudioChip {
+                            icon: "󰄄"
+                            text: "Screen"
+                            active: Boolean(Api.aiConfig.attach_screenshot)
+                            onClicked: Api.saveAiConfig({ attach_screenshot: !Api.aiConfig.attach_screenshot }, "AI screenshot access updated")
+                        }
+                        StudioChip {
+                            icon: "󰆍"
+                            text: "Shell"
+                            active: Boolean(Api.aiConfig.system_actions)
+                            onClicked: Api.saveAiConfig({ system_actions: !Api.aiConfig.system_actions }, "AI system commands updated")
+                        }
+                        StudioChip {
+                            icon: "󰍛"
+                            text: "Memory"
+                            active: Boolean(Api.aiConfig.memory_writes)
+                            onClicked: Api.saveAiConfig({ memory_writes: !Api.aiConfig.memory_writes }, "AI memory writes updated")
+                        }
                     }
                 }
 

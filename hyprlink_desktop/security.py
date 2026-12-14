@@ -1,39 +1,39 @@
-"""Authentication (Linux PAM), HMAC session tokens, EC P-256 vault pairing, and self-signed TLS."""
+"""Cryptographic QR device pairing, two-key EC P-256 authentication, scoped rate limiting, and TLS."""
 
 from __future__ import annotations
 
 import base64
-import ctypes
 import getpass
 import hashlib
 import hmac
 import os
 import secrets
-import shutil
 import socket
 import ssl
 import subprocess
 import threading
 import time
-from ctypes import POINTER, Structure, c_char_p, c_int, c_void_p, cast, sizeof
+import urllib.parse
 from pathlib import Path
 
 from . import common as qc
 from . import config
+from . import qr
+from . import sessions
 
 CURRENT_USER = getpass.getuser()
 
-SESSION_TTL = 30 * 86400
-SHELL_TOKEN_TTL = 3600
+SESSION_TTL = sessions.SESSION_TTL
 DEFAULT_PORT = 8765
 PAIR_TTL = 180
 CHALLENGE_TTL = 60
+PAIR_SESSIONS_NAME = "pair-sessions.json"
 PAIR_REQUESTS_NAME = "pair-requests.json"
+LOCAL_KEY_NAME = "local-ipc.key"
 
 _CONFIG_LOCK = threading.Lock()
-_PAM_LOCK = threading.Lock()
-_PAM_CACHE: dict[str, float] = {}
 _PAIR_LOCK = threading.Lock()
+_CHALLENGE_LOCK = threading.Lock()
 _CHALLENGES: dict[str, dict] = {}
 
 
@@ -50,7 +50,7 @@ def _tls_dir() -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Bridge configuration
+# Bridge configuration (network/port only; session state lives in sessions.py)
 # ---------------------------------------------------------------------------
 def load_config() -> dict:
     with _CONFIG_LOCK:
@@ -63,24 +63,15 @@ def load_config() -> dict:
             "enabled": True,
             "host": "0.0.0.0",
             "port": DEFAULT_PORT,
-            "hmac_secret": "",
-            "vault_secret": "",
             "default_kde_device": "",
         }
         for key, value in defaults.items():
             if key not in cfg:
                 cfg[key] = value
                 changed = True
-        if not cfg["hmac_secret"]:
-            cfg["hmac_secret"] = secrets.token_hex(32)
-            changed = True
-        if not cfg["vault_secret"]:
-            cfg["vault_secret"] = secrets.token_hex(32)
-            changed = True
-        for dead in ("api_token", "pin", "auth_mode", "username"):
+        for dead in ("api_token", "pin", "auth_mode", "username", "hmac_secret", "vault_secret"):
             if cfg.pop(dead, None) is not None:
                 changed = True
-        # Allow ~/.config/hyprlink/config.json to override host/port if explicitly set
         ucfg = config.load_user_config()
         if "port" in ucfg:
             try:
@@ -102,175 +93,138 @@ def save_config(cfg: dict) -> None:
         qc.write_json(_config_path(), {k: v for k, v in cfg.items() if k != "username"}, indent=2)
 
 
-def rotate_secret() -> None:
-    """Invalidates every session and shell token at once."""
-    cfg = load_config()
-    cfg["hmac_secret"] = secrets.token_hex(32)
-    cfg["vault_secret"] = secrets.token_hex(32)
-    save_config(cfg)
-    _PAM_CACHE.clear()
+def logout_all_sessions() -> int:
+    """Invalidates every regular and Vault session across all devices."""
+    return sessions.purge_device("")
 
 
-def rotate_vault_secret() -> None:
-    """Invalidates every issued 2FA vault (shell) token immediately without signing out sessions."""
-    cfg = load_config()
-    cfg["vault_secret"] = secrets.token_hex(32)
-    save_config(cfg)
+def lock_all_vaults() -> int:
+    """Locks every active Vault session immediately without signing out paired devices."""
+    return sessions.lock_vault()
 
 
 # ---------------------------------------------------------------------------
-# Linux PAM (libpam via ctypes, unix_chkpwd fallback)
+# Loopback-only internal IPC token (for local CLI -> running daemon calls)
 # ---------------------------------------------------------------------------
-class _PamMessage(Structure):
-    _fields_ = [("msg_style", c_int), ("msg", c_char_p)]
-
-
-class _PamResponse(Structure):
-    _fields_ = [("resp", c_void_p), ("resp_retcode", c_int)]
-
-
-_CONV_FUNC = ctypes.CFUNCTYPE(c_int, c_int, POINTER(POINTER(_PamMessage)), POINTER(POINTER(_PamResponse)), c_void_p)
-
-
-class _PamConv(Structure):
-    _fields_ = [("conv", _CONV_FUNC), ("appdata_ptr", c_void_p)]
-
-
-def _pam_authenticate(username: str, password: str) -> bool | None:
+def _local_secret() -> str:
+    path = qc.runtime_path(LOCAL_KEY_NAME)
     try:
-        libpam = ctypes.CDLL("libpam.so.0")
-        libc = ctypes.CDLL("libc.so.6")
+        val = path.read_text(encoding="utf-8").strip()
+        if len(val) >= 32:
+            return val
     except OSError:
-        return None
-    libc.calloc.restype = c_void_p
-    libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
-    libc.strdup.restype = c_void_p
-    libc.strdup.argtypes = [c_char_p]
-    libpam.pam_start.argtypes = [c_char_p, c_char_p, POINTER(_PamConv), POINTER(c_void_p)]
-    libpam.pam_authenticate.argtypes = [c_void_p, c_int]
-    libpam.pam_end.argtypes = [c_void_p, c_int]
-    pw_bytes = password.encode("utf-8")
-
-    @_CONV_FUNC
-    def conv(n_messages, messages, p_response, _data):
-        arr = libc.calloc(n_messages, sizeof(_PamResponse))
-        p_response[0] = cast(arr, POINTER(_PamResponse))
-        for i in range(n_messages):
-            if messages[i].contents.msg_style in (1, 2):  # PAM_PROMPT_ECHO_OFF / _ON
-                p_response[0][i].resp = libc.strdup(pw_bytes)
-        return 0
-
-    handle = c_void_p()
-    if libpam.pam_start(b"login", username.encode("utf-8"), ctypes.byref(_PamConv(conv, None)), ctypes.byref(handle)) != 0:
-        return None
-    rc = libpam.pam_authenticate(handle, 0)
-    libpam.pam_end(handle, rc)
-    return rc == 0
+        pass
+    val = secrets.token_hex(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(val)
+    return val
 
 
-def _unix_chkpwd(username: str, password: str) -> bool:
-    helper = shutil.which("unix_chkpwd") or "/usr/bin/unix_chkpwd"
-    if not Path(helper).exists():
+def create_local_token(ttl: int = 120) -> str:
+    exp = int(time.time()) + max(10, min(int(ttl), 300))
+    payload = f"local:{os.getuid()}:{exp}"
+    sig = hmac.new(_local_secret().encode(), payload.encode(), hashlib.sha256).hexdigest()
+    raw = f"{payload}:{sig}".encode()
+    return "hl_loc_" + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def verify_local_token(token: str) -> bool:
+    if not token or not token.startswith("hl_loc_"):
         return False
     try:
-        proc = subprocess.run([helper, username, "nullok"], input=password.encode() + b"\0", capture_output=True, timeout=4)
-        return proc.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def verify_password(username: str, password: str, cfg: dict) -> bool:
-    if (username or "").strip() != CURRENT_USER or not password:
-        return False
-    key = hmac.new(cfg["hmac_secret"].encode(), f"{username}:{password}".encode(), hashlib.sha256).hexdigest()
-    if _PAM_CACHE.get(key, 0) > time.time():
-        return True
-    with _PAM_LOCK:
-        ok = _pam_authenticate(username, password)
-        if ok is None:
-            ok = _unix_chkpwd(username, password)
-    if ok:
-        _PAM_CACHE[key] = time.time() + 600
-    return bool(ok)
-
-
-# ---------------------------------------------------------------------------
-# Brute-force protection
-# ---------------------------------------------------------------------------
-class RateLimiter:
-    """Blocks an IP after `limit` failures within `window` seconds (plus a global cap)."""
-
-    def __init__(self, limit: int = 6, window: float = 600, global_limit: int = 40):
-        self.limit, self.window, self.global_limit = limit, window, global_limit
-        self._fails: dict[str, list[float]] = {}
-        self._lock = threading.Lock()
-
-    def _recent(self, ip: str, now: float) -> list[float]:
-        return [t for t in self._fails.get(ip, []) if now - t < self.window]
-
-    def blocked(self, ip: str) -> bool:
-        now = time.time()
-        with self._lock:
-            mine = self._recent(ip, now)
-            self._fails[ip] = mine
-            total = sum(len(self._recent(k, now)) for k in self._fails)
-            return len(mine) >= self.limit or total >= self.global_limit
-
-    def fail(self, ip: str) -> None:
-        with self._lock:
-            self._fails.setdefault(ip, []).append(time.time())
-            if len(self._fails) > 256:
-                oldest = sorted(self._fails, key=lambda k: max(self._fails[k] or [0]))[:128]
-                for k in oldest:
-                    self._fails.pop(k, None)
-
-
-# ---------------------------------------------------------------------------
-# Signed tokens (session + shell vault)
-# ---------------------------------------------------------------------------
-def _sign(cfg: dict, payload: str, secret_key: str = "hmac_secret") -> str:
-    secret = cfg.get(secret_key) or cfg["hmac_secret"]
-    return hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
-
-
-def _make_token(prefix: str, cfg: dict, kind: str, ttl: int, secret_key: str = "hmac_secret") -> str:
-    payload = f"{kind}:{CURRENT_USER}:{int(time.time()) + ttl}"
-    raw = f"{payload}:{_sign(cfg, payload, secret_key)}".encode()
-    return prefix + base64.urlsafe_b64encode(raw).decode().rstrip("=")
-
-
-def _check_token(token: str, prefix: str, cfg: dict, kind: str, secret_key: str = "hmac_secret") -> bool:
-    if not token or not token.startswith(prefix):
-        return False
-    try:
-        b64 = token[len(prefix):]
+        b64 = token[len("hl_loc_") :]
         decoded = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)).decode()
-        tkind, user, exp, sig = decoded.split(":", 3)
-        if tkind != kind or user != CURRENT_USER or int(exp) < time.time():
+        kind, uid_s, exp_s, sig = decoded.split(":", 3)
+        if kind != "local" or int(uid_s) != os.getuid() or int(exp_s) < time.time():
             return False
-        return hmac.compare_digest(sig, _sign(cfg, f"{tkind}:{user}:{exp}", secret_key))
+        expected = hmac.new(_local_secret().encode(), f"{kind}:{uid_s}:{exp_s}".encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, expected)
     except (ValueError, UnicodeDecodeError):
         return False
 
 
-def create_session_token(cfg: dict, ttl: int = SESSION_TTL) -> str:
-    return _make_token("qs_sess_", cfg, "session", max(300, min(int(ttl), SESSION_TTL)), "hmac_secret")
+# ---------------------------------------------------------------------------
+# Scoped Rate Limiter (per-operation, per-IP, per-device — ZERO global lockout)
+# ---------------------------------------------------------------------------
+class RateLimiter:
+    """Sliding-window rate limiter isolated by (operation, ip) and (operation, device_id).
 
+    Intentionally avoids any global failure counter so attackers cannot DoS legitimate users.
+    """
 
-def verify_session_token(token: str, cfg: dict) -> bool:
-    return _check_token(token, "qs_sess_", cfg, "session", "hmac_secret")
+    DEFAULT_LIMITS: dict[str, tuple[int, float]] = {
+        "pair_complete": (5, 600.0),
+        "device_auth": (6, 600.0),
+        "vault_unlock": (6, 600.0),
+        "challenge": (24, 60.0),
+        "invalid_token": (30, 60.0),
+    }
 
+    def __init__(self, limits: dict[str, tuple[int, float]] | None = None, max_buckets: int = 1024):
+        self.limits = dict(self.DEFAULT_LIMITS)
+        if limits:
+            self.limits.update(limits)
+        self.max_buckets = max(64, int(max_buckets))
+        self._buckets: dict[tuple[str, str], list[float]] = {}
+        self._lock = threading.Lock()
 
-def create_shell_token(cfg: dict) -> str:
-    return _make_token("qs_shell_", cfg, "shell", SHELL_TOKEN_TTL, "vault_secret")
+    def _rule(self, op: str) -> tuple[int, float]:
+        return self.limits.get(op, (10, 600.0))
 
+    def _recent(self, key: tuple[str, str], window: float, now: float) -> list[float]:
+        return [t for t in self._buckets.get(key, []) if now - t < window]
 
-def verify_shell_token(token: str, cfg: dict) -> bool:
-    return _check_token(token, "qs_shell_", cfg, "shell", "vault_secret")
+    def _evict_if_needed(self) -> None:
+        if len(self._buckets) <= self.max_buckets:
+            return
+        oldest = sorted(self._buckets, key=lambda k: max(self._buckets[k] or [0.0]))[: len(self._buckets) // 2]
+        for k in oldest:
+            self._buckets.pop(k, None)
+
+    def blocked(self, op: str, *, ip: str = "", device_id: str = "") -> bool:
+        limit, window = self._rule(op)
+        now = time.time()
+        with self._lock:
+            if ip:
+                ip_key = (f"{op}:ip", ip)
+                recent_ip = self._recent(ip_key, window, now)
+                if recent_ip:
+                    self._buckets[ip_key] = recent_ip
+                else:
+                    self._buckets.pop(ip_key, None)
+                if len(recent_ip) >= limit:
+                    return True
+            if device_id:
+                dev_key = (f"{op}:dev", device_id)
+                recent_dev = self._recent(dev_key, window, now)
+                if recent_dev:
+                    self._buckets[dev_key] = recent_dev
+                else:
+                    self._buckets.pop(dev_key, None)
+                if len(recent_dev) >= limit:
+                    return True
+            return False
+
+    def fail(self, op: str, *, ip: str = "", device_id: str = "") -> None:
+        now = time.time()
+        with self._lock:
+            if ip:
+                self._buckets.setdefault((f"{op}:ip", ip), []).append(now)
+            if device_id:
+                self._buckets.setdefault((f"{op}:dev", device_id), []).append(now)
+            self._evict_if_needed()
+
+    def reset(self, op: str, *, ip: str = "", device_id: str = "") -> None:
+        with self._lock:
+            if ip:
+                self._buckets.pop((f"{op}:ip", ip), None)
+            if device_id:
+                self._buckets.pop((f"{op}:dev", device_id), None)
 
 
 # ---------------------------------------------------------------------------
-# Vault factor 2: EC P-256 paired devices
+# EC P-256 public key helpers & device store
 # ---------------------------------------------------------------------------
 def _load_public_key(public_key_b64: str):
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -280,59 +234,228 @@ def _load_public_key(public_key_b64: str):
     key = load_der_public_key(der)
     if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != "secp256r1":
         raise ValueError("Only EC P-256 public keys are supported.")
-    return key
+    return key, der
 
 
-def _devices() -> dict:
+def _devices() -> dict[str, dict]:
     data = qc.read_json(_devices_path(), {})
     return data if isinstance(data, dict) else {}
 
 
-def _pair_requests() -> dict:
+def _clean_hw_level(raw: str) -> str:
+    val = (raw or "").strip().lower()
+    return val if val in ("strongbox", "trusted_environment", "tee", "software", "unknown") else "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Cryptographic QR Pairing (Protocol v2 — single-use token + cert pin + SAS)
+# ---------------------------------------------------------------------------
+def _load_pair_sessions() -> dict[str, dict]:
+    data = qc.read_json(qc.runtime_path(PAIR_SESSIONS_NAME), {})
+    now = time.time()
+    if not isinstance(data, dict):
+        return {}
+    return {
+        k: v
+        for k, v in data.items()
+        if isinstance(v, dict) and v.get("expires", 0) > now
+    }
+
+
+def _save_pair_sessions(data: dict[str, dict]) -> None:
+    qc.write_json(qc.runtime_path(PAIR_SESSIONS_NAME), data)
+
+
+def _pair_requests() -> dict[str, dict]:
     data = qc.read_json(qc.runtime_path(PAIR_REQUESTS_NAME), {})
     now = time.time()
-    return {k: v for k, v in data.items() if isinstance(v, dict) and now - v.get("created", 0) < PAIR_TTL} if isinstance(data, dict) else {}
+    return (
+        {k: v for k, v in data.items() if isinstance(v, dict) and now - v.get("created", 0) < PAIR_TTL}
+        if isinstance(data, dict)
+        else {}
+    )
 
 
-def create_pair_request(name: str, public_key_b64: str, ip: str) -> dict:
-    _load_public_key(public_key_b64)
-    request_id = secrets.token_urlsafe(12)
-    digest = hashlib.sha256(base64.b64decode(public_key_b64) + request_id.encode()).digest()
-    code = f"{int.from_bytes(digest[:4], 'big') % 1_000_000:06d}"
+def _lan_urls_for_qr() -> list[str]:
+    cfg = load_config()
+    port = int(cfg.get("port", DEFAULT_PORT))
+    host = str(cfg.get("host") or "0.0.0.0").strip()
+    if host not in ("", "0.0.0.0", "::", "*"):
+        url_host = f"[{host}]" if ":" in host else host
+        return [f"https://{url_host}:{port}"]
+    res = qc.run(["ip", "-4", "-br", "addr"])
+    ips = [
+        a.split("/")[0]
+        for line in (res.stdout.splitlines() if res else [])
+        if not line.startswith("lo ")
+        for a in line.split()[2:]
+        if "/" in a
+    ]
+    if not ips:
+        ips = ["127.0.0.1"]
+    return [f"https://{ip}:{port}" for ip in ips[:3]]
+
+
+def compute_pairing_sas(pair_token: str, device_der: bytes, vault_der: bytes, cert_der: bytes) -> str:
+    """Deterministic 6-digit Short Authentication String computed independently on both devices."""
+    digest = hashlib.sha256(
+        b"hyprlink-pair-v2:" + pair_token.encode("utf-8") + device_der + vault_der + cert_der
+    ).digest()
+    num = int.from_bytes(digest[:4], "big") % 1_000_000
+    raw = f"{num:06d}"
+    return f"{raw[:3]} {raw[3:]}"
+
+
+def create_pairing_session(*, urls: list[str] | None = None) -> dict:
+    """Creates a fresh short-lived, single-use QR pairing session on the desktop."""
+    _, _, fp = ensure_tls()
+    fp_compact = fp.replace(":", "").lower()
+    pair_token = secrets.token_urlsafe(32)
+    session_id = secrets.token_urlsafe(12)
+    now = time.time()
+    expires = now + PAIR_TTL
+    qr_urls = urls if urls else _lan_urls_for_qr()
+    qs = urllib.parse.urlencode(
+        {
+            "v": "2",
+            "t": pair_token,
+            "fp": fp_compact,
+            "h": socket.gethostname()[:40],
+            "u": ",".join(qr_urls),
+        }
+    )
+    uri = f"hyprlink://pair?{qs}"
+    svg_uri = qr.to_data_uri(uri)
+    rec = {
+        "session_id": session_id,
+        "token_hash": hashlib.sha256(pair_token.encode("utf-8")).hexdigest(),
+        "created": now,
+        "expires": expires,
+        "used": False,
+        "uri": uri,
+        "fingerprint": fp,
+        "urls": qr_urls,
+    }
     with _PAIR_LOCK:
+        # Only one active unused QR session at a time to reduce attack surface
+        _save_pair_sessions({session_id: rec})
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "pair_token": pair_token,
+        "uri": uri,
+        "qr_svg_data_uri": svg_uri,
+        "fingerprint": fp,
+        "urls": qr_urls,
+        "expires_at": int(expires),
+        "expires_in": PAIR_TTL,
+    }
+
+
+def active_pairing_session() -> dict | None:
+    """Returns currently active unused QR pairing session (without re-exposing raw token)."""
+    with _PAIR_LOCK:
+        sess_map = _load_pair_sessions()
+        for rec in sess_map.values():
+            if not rec.get("used"):
+                rem = int(max(0, rec["expires"] - time.time()))
+                if rem > 0:
+                    return {
+                        "session_id": rec["session_id"],
+                        "uri": rec["uri"],
+                        "qr_svg_data_uri": qr.to_data_uri(rec["uri"]),
+                        "fingerprint": rec["fingerprint"],
+                        "urls": rec["urls"],
+                        "expires_at": int(rec["expires"]),
+                        "expires_in": rem,
+                    }
+    return None
+
+
+def cancel_pairing_session() -> None:
+    with _PAIR_LOCK:
+        _save_pair_sessions({})
+
+
+def submit_qr_pairing(
+    pair_token: str,
+    name: str,
+    device_public_key_b64: str,
+    vault_public_key_b64: str,
+    ip: str,
+    *,
+    device_key_hw: str = "unknown",
+    vault_key_hw: str = "unknown",
+) -> dict:
+    """Consumes a single-use QR pair_token and registers a pending desktop-approval request."""
+    clean_tok = (pair_token or "").strip()
+    if len(clean_tok) < 20:
+        raise ValueError("Invalid pairing token.")
+    _, dev_der = _load_public_key(device_public_key_b64)
+    _, vlt_der = _load_public_key(vault_public_key_b64)
+    if dev_der == vlt_der:
+        raise ValueError("Device Key and Vault Key must be distinct cryptographic keys.")
+
+    tok_hash = hashlib.sha256(clean_tok.encode("utf-8")).hexdigest()
+    now = time.time()
+    with _PAIR_LOCK:
+        sess_map = _load_pair_sessions()
+        matched_sid = None
+        for sid, rec in sess_map.items():
+            if not rec.get("used") and hmac.compare_digest(str(rec.get("token_hash") or ""), tok_hash):
+                matched_sid = sid
+                break
+        if matched_sid is None:
+            raise PermissionError("Pairing token is invalid, expired, or already used.")
+
+        # Immediately consume the single-use pairing token (prevents replay & races)
+        sess_map[matched_sid]["used"] = True
+        _save_pair_sessions(sess_map)
+
+        cert_der = tls_cert_der()
+        sas_code = compute_pairing_sas(clean_tok, dev_der, vlt_der, cert_der)
+        request_id = secrets.token_urlsafe(12)
+        poll_secret = secrets.token_urlsafe(24)
+
         requests = _pair_requests()
-        requests = {k: v for k, v in requests.items() if v.get("public_key") != public_key_b64 and v.get("ip") != ip}
+        requests = {k: v for k, v in requests.items() if v.get("device_public_key") != device_public_key_b64}
         requests[request_id] = {
             "name": (name or "Smartphone").strip()[:60],
-            "public_key": public_key_b64,
-            "code": code,
+            "device_public_key": device_public_key_b64,
+            "vault_public_key": vault_public_key_b64,
+            "device_key_hw": _clean_hw_level(device_key_hw),
+            "vault_key_hw": _clean_hw_level(vault_key_hw),
+            "code": sas_code,
             "ip": ip,
-            "created": time.time(),
+            "created": now,
             "status": "pending",
+            "poll_secret_hash": hashlib.sha256(poll_secret.encode("utf-8")).hexdigest(),
         }
         qc.write_json(qc.runtime_path(PAIR_REQUESTS_NAME), requests)
-    return {"request_id": request_id, "code": f"{code[:3]} {code[3:]}", "expires_in": PAIR_TTL}
+
+    return {
+        "request_id": request_id,
+        "poll_secret": poll_secret,
+        "code": sas_code,
+        "expires_in": PAIR_TTL,
+    }
 
 
 def pending_pair_requests() -> list[dict]:
     return [
         {
             "id": k,
+            "request_id": k,
             "name": v["name"],
-            "code": f"{v['code'][:3]} {v['code'][3:]}",
+            "code": v["code"],
             "ip": v.get("ip", ""),
-            "expires_in": int(PAIR_TTL - (time.time() - v["created"])),
+            "device_key_hw": v.get("device_key_hw", "unknown"),
+            "vault_key_hw": v.get("vault_key_hw", "unknown"),
+            "expires_in": int(max(0, PAIR_TTL - (time.time() - v["created"]))),
         }
         for k, v in _pair_requests().items()
         if v.get("status") == "pending"
     ]
-
-
-def pair_status(request_id: str) -> dict:
-    req = _pair_requests().get(request_id or "")
-    if not req:
-        return {"status": "expired"}
-    return {"status": req.get("status", "pending"), **({"device_id": req["device_id"]} if req.get("device_id") else {})}
 
 
 def decide_pair_request(request_id: str, approve: bool) -> dict:
@@ -346,46 +469,122 @@ def decide_pair_request(request_id: str, approve: bool) -> dict:
             devices = _devices()
             devices[device_id] = {
                 "name": req["name"],
-                "public_key": req["public_key"],
+                "device_public_key": req["device_public_key"],
+                "vault_public_key": req["vault_public_key"],
+                "device_key_hw": req.get("device_key_hw", "unknown"),
+                "vault_key_hw": req.get("vault_key_hw", "unknown"),
                 "created": int(time.time()),
-                "last_used": 0,
+                "last_used": int(time.time()),
             }
             qc.private_dir(config.data_dir())
             qc.write_json(_devices_path(), devices, indent=2)
-            req.update(status="approved", device_id=device_id)
+            initial_token, _ = sessions.create_device_session(device_id)
+            req.update(status="approved", device_id=device_id, issued_token=initial_token)
         else:
             req["status"] = "denied"
         qc.write_json(qc.runtime_path(PAIR_REQUESTS_NAME), requests)
-    return {"ok": True, "status": req["status"]}
+    return {"ok": True, "status": req["status"], **({"device_id": req["device_id"]} if req.get("device_id") else {})}
 
 
-def new_challenge(device_id: str) -> dict | None:
-    if (device_id or "") not in _devices():
+def poll_pair_status(request_id: str, poll_secret: str) -> dict:
+    """Returns pairing status; hands over the initial device session token ONCE to the rightful phone."""
+    with _PAIR_LOCK:
+        requests = _pair_requests()
+        req = requests.get(request_id or "")
+        if not req:
+            return {"status": "expired"}
+        expected_hash = str(req.get("poll_secret_hash") or "")
+        got_hash = hashlib.sha256((poll_secret or "").encode("utf-8")).hexdigest()
+        if not expected_hash or not hmac.compare_digest(expected_hash, got_hash):
+            return {"status": "unauthorized"}
+        status = req.get("status", "pending")
+        out: dict = {"status": status}
+        if status == "approved":
+            out["device_id"] = req.get("device_id", "")
+            tok = req.pop("issued_token", "")
+            if tok:
+                out["token"] = tok
+                out["token_type"] = "Bearer"
+                out["expires_in"] = SESSION_TTL
+                out["username"] = CURRENT_USER
+                out["hostname"] = socket.gethostname()
+                qc.write_json(qc.runtime_path(PAIR_REQUESTS_NAME), requests)
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Separate Device Auth & Vault Auth Challenge-Response (purpose-bound!)
+# ---------------------------------------------------------------------------
+def new_challenge(device_id: str, purpose: str = "vault") -> dict | None:
+    if purpose not in ("device", "vault"):
+        raise ValueError(f"Unsupported challenge purpose: {purpose!r}")
+    devices = _devices()
+    dev = devices.get(device_id or "")
+    if not dev:
+        return None
+    key_field = "device_public_key" if purpose == "device" else "vault_public_key"
+    if not dev.get(key_field):
         return None
     now = time.time()
-    for cid in [k for k, v in _CHALLENGES.items() if now - v["created"] > CHALLENGE_TTL]:
-        _CHALLENGES.pop(cid, None)
-    challenge_id, nonce = secrets.token_urlsafe(12), secrets.token_bytes(32)
-    _CHALLENGES[challenge_id] = {"device_id": device_id, "nonce": nonce, "created": now}
-    return {"challenge_id": challenge_id, "nonce": base64.b64encode(nonce).decode(), "expires_in": CHALLENGE_TTL}
+    with _CHALLENGE_LOCK:
+        for cid in [k for k, v in _CHALLENGES.items() if now - v["created"] > CHALLENGE_TTL]:
+            _CHALLENGES.pop(cid, None)
+        if len(_CHALLENGES) >= 256:
+            oldest = sorted(_CHALLENGES, key=lambda k: _CHALLENGES[k]["created"])[:128]
+            for cid in oldest:
+                _CHALLENGES.pop(cid, None)
+        challenge_id = secrets.token_urlsafe(12)
+        nonce = secrets.token_bytes(32)
+        _CHALLENGES[challenge_id] = {
+            "device_id": device_id,
+            "purpose": purpose,
+            "nonce": nonce,
+            "created": now,
+        }
+    return {
+        "challenge_id": challenge_id,
+        "purpose": purpose,
+        "nonce": base64.b64encode(nonce).decode(),
+        "expires_in": CHALLENGE_TTL,
+    }
 
 
-def verify_challenge(device_id: str, challenge_id: str, signature_b64: str) -> bool | None:
-    """True = valid signature, False = invalid/expired, None = unknown (revoked) device."""
+def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purpose: str = "vault") -> bool | None:
+    """Verifies a single-use EC P-256 signature strictly bound to (device_id, purpose).
+
+    Returns:
+      True  -> valid signature with the exact key for `purpose`
+      False -> invalid/expired/wrong-purpose signature
+      None  -> unknown or revoked device
+    """
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
 
-    challenge = _CHALLENGES.pop(challenge_id or "", None)
+    if purpose not in ("device", "vault"):
+        return False
+    with _CHALLENGE_LOCK:
+        challenge = _CHALLENGES.pop(challenge_id or "", None)
     with _PAIR_LOCK:
         devices = _devices()
         dev = devices.get(device_id or "")
         if not dev:
             return None
-        if not challenge or challenge["device_id"] != device_id or time.time() - challenge["created"] > CHALLENGE_TTL:
+        if (
+            not challenge
+            or challenge["device_id"] != device_id
+            or challenge["purpose"] != purpose
+            or time.time() - challenge["created"] > CHALLENGE_TTL
+        ):
+            return False
+        key_field = "device_public_key" if purpose == "device" else "vault_public_key"
+        pub_b64 = dev.get(key_field) or ""
+        if not pub_b64:
             return False
         try:
-            _load_public_key(dev["public_key"]).verify(base64.b64decode(signature_b64), challenge["nonce"], ec.ECDSA(hashes.SHA256()))
+            pub_key, _ = _load_public_key(pub_b64)
+            sig_bytes = base64.b64decode(signature_b64, validate=True)
+            pub_key.verify(sig_bytes, challenge["nonce"], ec.ECDSA(hashes.SHA256()))
         except (InvalidSignature, ValueError, TypeError):
             return False
         dev["last_used"] = int(time.time())
@@ -394,17 +593,41 @@ def verify_challenge(device_id: str, challenge_id: str, signature_b64: str) -> b
 
 
 def list_devices() -> list[dict]:
-    return [{"device_id": k, **{f: v.get(f) for f in ("name", "created", "last_used")}} for k, v in _devices().items()]
+    counts = sessions.active_counts_by_device()
+    out: list[dict] = []
+    for k, v in _devices().items():
+        if not isinstance(v, dict):
+            continue
+        meta = counts.get(k, {"sessions": 0, "vault_unlocked": False})
+        out.append(
+            {
+                "device_id": k,
+                "name": v.get("name", "Smartphone"),
+                "created": v.get("created", 0),
+                "last_used": v.get("last_used", 0),
+                "device_key_hw": v.get("device_key_hw", "unknown"),
+                "vault_key_hw": v.get("vault_key_hw", "unknown"),
+                "active_sessions": int(meta.get("sessions", 0)),
+                "vault_unlocked": bool(meta.get("vault_unlocked", False)),
+            }
+        )
+    return out
 
 
 def revoke_devices(device_id: str = "") -> int:
+    """Revokes one device (or all if empty) AND immediately invalidates all its sessions & Vault permissions."""
     with _PAIR_LOCK:
         devices = _devices()
         before = len(devices)
         devices = {k: v for k, v in devices.items() if device_id and k != device_id}
         qc.private_dir(config.data_dir())
         qc.write_json(_devices_path(), devices, indent=2)
-        return before - len(devices)
+        removed = before - len(devices)
+    with _CHALLENGE_LOCK:
+        for cid in [k for k, v in _CHALLENGES.items() if not device_id or v.get("device_id") == device_id]:
+            _CHALLENGES.pop(cid, None)
+    sessions.purge_device(device_id)
+    return removed
 
 
 def audit(ip: str, event: str, detail: str = "", exit_code: int = 0) -> None:
@@ -415,7 +638,7 @@ def audit(ip: str, event: str, detail: str = "", exit_code: int = 0) -> None:
 
 
 # ---------------------------------------------------------------------------
-# TLS (self-signed EC P-256, pinned by the app on first use)
+# TLS (self-signed EC P-256, authenticated out-of-band via QR fingerprint)
 # ---------------------------------------------------------------------------
 def ensure_tls() -> tuple[Path, Path, str]:
     """Returns (cert, key, SHA-256 fingerprint of the DER certificate)."""
@@ -436,7 +659,12 @@ def ensure_tls() -> tuple[Path, Path, str]:
         os.chmod(key, 0o600)
     der = ssl.PEM_cert_to_DER_cert(cert.read_text())
     digest = hashlib.sha256(der).hexdigest().upper()
-    return cert, key, ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
+    return cert, key, ":".join(digest[i : i + 2] for i in range(0, len(digest), 2))
+
+
+def tls_cert_der() -> bytes:
+    cert, _, _ = ensure_tls()
+    return ssl.PEM_cert_to_DER_cert(cert.read_text())
 
 
 def tls_context() -> ssl.SSLContext:

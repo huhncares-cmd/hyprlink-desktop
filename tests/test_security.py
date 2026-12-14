@@ -1,104 +1,185 @@
-"""Security unit tests: PAM fallback, HMAC tokens, vault rotation, rate limiting, EC P-256 pairing, TLS."""
+"""Unit tests for QR cryptographic pairing, two-key EC P-256 auth, per-device sessions, rate limiting, and TLS."""
 
 from __future__ import annotations
 
 import base64
-from unittest import mock
+import time
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from hyprlink_desktop import config, qr, sessions
 from hyprlink_desktop import security as sec
 
 from _base import IsolatedEnvTestCase
 
 
+def _gen_keypair():
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pub_der = priv.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return priv, base64.b64encode(pub_der).decode()
+
+
+def _sign(priv, nonce_b64: str) -> str:
+    sig = priv.sign(base64.b64decode(nonce_b64), ec.ECDSA(hashes.SHA256()))
+    return base64.b64encode(sig).decode()
+
+
+def pair_test_device(name: str = "Pixel Test", ip: str = "10.0.0.9"):
+    dev_priv, dev_pub = _gen_keypair()
+    vlt_priv, vlt_pub = _gen_keypair()
+    ps = sec.create_pairing_session()
+    req = sec.submit_qr_pairing(
+        ps["pair_token"],
+        name,
+        dev_pub,
+        vlt_pub,
+        ip,
+        device_key_hw="trusted_environment",
+        vault_key_hw="strongbox",
+    )
+    dec = sec.decide_pair_request(req["request_id"], approve=True)
+    assert dec["ok"]
+    st = sec.poll_pair_status(req["request_id"], req["poll_secret"])
+    assert st["status"] == "approved"
+    return {
+        "device_id": st["device_id"],
+        "token": st["token"],
+        "dev_priv": dev_priv,
+        "vlt_priv": vlt_priv,
+        "dev_pub": dev_pub,
+        "vlt_pub": vlt_pub,
+        "pair_token": ps["pair_token"],
+        "code": req["code"],
+        "request_id": req["request_id"],
+        "poll_secret": req["poll_secret"],
+    }
+
+
 class SecurityTests(IsolatedEnvTestCase):
-    def test_session_and_shell_token_separation(self) -> None:
-        cfg = sec.load_config()
-        sess = sec.create_session_token(cfg)
-        self.assertTrue(sec.verify_session_token(sess, cfg))
-        self.assertFalse(sec.verify_shell_token(sess, cfg))
+    def test_qr_encoder_produces_svg_data_uri_and_ascii(self) -> None:
+        uri = "hyprlink://pair?v=2&t=abc123token45678901234567890&fp=deadbeef&u=https://192.168.1.20:8765"
+        svg = qr.to_svg(uri)
+        self.assertTrue(svg.startswith("<svg"))
+        self.assertIn("</svg>", svg)
+        self.assertTrue(qr.to_data_uri(uri).startswith("data:image/svg+xml;base64,"))
+        self.assertGreater(len(qr.to_ascii(uri).splitlines()), 10)
 
-        shell = sec.create_shell_token(cfg)
-        self.assertTrue(sec.verify_shell_token(shell, cfg))
-        self.assertFalse(sec.verify_session_token(shell, cfg))
+    def test_qr_pairing_two_key_challenge_replay_and_revoke(self) -> None:
+        paired = pair_test_device("Pixel 11 Pro")
+        self.assertEqual(len(paired["code"].replace(" ", "")), 6)
+        self.assertTrue(paired["token"].startswith("hl_dev_"))
 
-    def test_rotate_vault_secret_only_revokes_shell_tokens(self) -> None:
-        cfg = sec.load_config()
-        sess = sec.create_session_token(cfg)
-        shell = sec.create_shell_token(cfg)
+        # Second poll must NOT re-expose the one-time initial session token
+        st2 = sec.poll_pair_status(paired["request_id"], paired["poll_secret"])
+        self.assertEqual(st2["status"], "approved")
+        self.assertNotIn("token", st2)
 
-        sec.rotate_vault_secret()
-        cfg2 = sec.load_config()
-        self.assertTrue(sec.verify_session_token(sess, cfg2))
-        self.assertFalse(sec.verify_shell_token(shell, cfg2))
+        # Wrong poll secret must be rejected
+        st_bad = sec.poll_pair_status(paired["request_id"], "wrong-secret")
+        self.assertEqual(st_bad["status"], "unauthorized")
 
-    def test_rotate_secret_revokes_both_tokens(self) -> None:
-        cfg = sec.load_config()
-        sess = sec.create_session_token(cfg)
-        shell = sec.create_shell_token(cfg)
+        # Device Key authenticates purpose='device' only
+        dch = sec.new_challenge(paired["device_id"], purpose="device")
+        assert dch is not None
+        self.assertFalse(sec.verify_challenge(paired["device_id"], dch["challenge_id"], _sign(paired["vlt_priv"], dch["nonce"]), purpose="device"))
 
-        sec.rotate_secret()
-        cfg2 = sec.load_config()
-        self.assertFalse(sec.verify_session_token(sess, cfg2))
-        self.assertFalse(sec.verify_shell_token(shell, cfg2))
-
-    def test_rate_limiter_per_ip_and_global_cap(self) -> None:
-        rl = sec.RateLimiter(limit=2, window=60, global_limit=5)
-        self.assertFalse(rl.blocked("10.0.0.5"))
-        rl.fail("10.0.0.5")
-        rl.fail("10.0.0.5")
-        self.assertTrue(rl.blocked("10.0.0.5"))
-        self.assertFalse(rl.blocked("10.0.0.6"))
-
-        for ip in ("10.0.0.7", "10.0.0.8", "10.0.0.9"):
-            rl.fail(ip)
-        self.assertTrue(rl.blocked("10.0.0.99"))
-
-    def test_ec_p256_pairing_challenge_replay_and_revoke(self) -> None:
-        priv = ec.generate_private_key(ec.SECP256R1())
-        pub_der = priv.public_key().public_bytes(
-            serialization.Encoding.DER,
-            serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-        pub_b64 = base64.b64encode(pub_der).decode()
-
-        req = sec.create_pair_request("Pixel Test", pub_b64, "10.0.0.9")
-        self.assertEqual(len(req["code"].replace(" ", "")), 6)
-        self.assertEqual(len(sec.pending_pair_requests()), 1)
-
-        decision = sec.decide_pair_request(req["request_id"], approve=True)
-        self.assertTrue(decision["ok"])
-        st = sec.pair_status(req["request_id"])
-        self.assertEqual(st["status"], "approved")
-        dev_id = st["device_id"]
-
-        chal = sec.new_challenge(dev_id)
-        assert chal is not None
-        nonce = base64.b64decode(chal["nonce"])
-        sig = priv.sign(nonce, ec.ECDSA(hashes.SHA256()))
-        sig_b64 = base64.b64encode(sig).decode()
-        self.assertTrue(sec.verify_challenge(dev_id, chal["challenge_id"], sig_b64))
+        dch2 = sec.new_challenge(paired["device_id"], purpose="device")
+        assert dch2 is not None
+        dsig = _sign(paired["dev_priv"], dch2["nonce"])
+        self.assertTrue(sec.verify_challenge(paired["device_id"], dch2["challenge_id"], dsig, purpose="device"))
         # Replay must fail
-        self.assertFalse(sec.verify_challenge(dev_id, chal["challenge_id"], sig_b64))
+        self.assertFalse(sec.verify_challenge(paired["device_id"], dch2["challenge_id"], dsig, purpose="device"))
 
-        self.assertEqual(sec.revoke_devices(dev_id), 1)
-        self.assertIsNone(sec.new_challenge(dev_id))
+        # Vault Key authenticates purpose='vault' only; Device Key cannot unlock Vault
+        vch = sec.new_challenge(paired["device_id"], purpose="vault")
+        assert vch is not None
+        self.assertFalse(sec.verify_challenge(paired["device_id"], vch["challenge_id"], _sign(paired["dev_priv"], vch["nonce"]), purpose="vault"))
 
-    def test_pam_rejection_does_not_fallback_to_unix_chkpwd(self) -> None:
-        cfg = sec.load_config()
-        with mock.patch.object(sec, "_pam_authenticate", return_value=False), \
-             mock.patch.object(sec, "_unix_chkpwd", return_value=True) as mock_chkpwd:
-            self.assertFalse(sec.verify_password(sec.CURRENT_USER, "secret", cfg))
-            mock_chkpwd.assert_not_called()
+        vch2 = sec.new_challenge(paired["device_id"], purpose="vault")
+        assert vch2 is not None
+        self.assertTrue(sec.verify_challenge(paired["device_id"], vch2["challenge_id"], _sign(paired["vlt_priv"], vch2["nonce"]), purpose="vault"))
 
-    def test_pam_unavailable_falls_back_to_unix_chkpwd(self) -> None:
-        cfg = sec.load_config()
-        with mock.patch.object(sec, "_pam_authenticate", return_value=None), \
-             mock.patch.object(sec, "_unix_chkpwd", return_value=True) as mock_chkpwd:
-            self.assertTrue(sec.verify_password(sec.CURRENT_USER, "secret", cfg))
-            mock_chkpwd.assert_called_once()
+        # Revoking immediately kills device + all sessions + challenges
+        vtok, _ = sessions.create_vault_session(paired["device_id"])
+        self.assertIsNotNone(sessions.verify_device_session(paired["token"]))
+        self.assertIsNotNone(sessions.verify_vault_session(vtok, device_id=paired["device_id"]))
+
+        self.assertEqual(sec.revoke_devices(paired["device_id"]), 1)
+        self.assertIsNone(sec.new_challenge(paired["device_id"], purpose="device"))
+        self.assertIsNone(sessions.verify_device_session(paired["token"]))
+        self.assertIsNone(sessions.verify_vault_session(vtok, device_id=paired["device_id"]))
+
+    def test_qr_pairing_rejects_replay_and_same_keys(self) -> None:
+        ps = sec.create_pairing_session()
+        _, pub1 = _gen_keypair()
+        _, pub2 = _gen_keypair()
+
+        # Same key for Device and Vault must be rejected (without consuming token before validation)
+        with self.assertRaises(ValueError):
+            sec.submit_qr_pairing(ps["pair_token"], "BadPhone", pub1, pub1, "10.0.0.2")
+
+        # First valid submission consumes the single-use token
+        req = sec.submit_qr_pairing(ps["pair_token"], "GoodPhone", pub1, pub2, "10.0.0.2")
+        self.assertTrue(req["request_id"])
+
+        # Replaying the exact same QR token must fail with PermissionError
+        _, pub3 = _gen_keypair()
+        _, pub4 = _gen_keypair()
+        with self.assertRaises(PermissionError):
+            sec.submit_qr_pairing(ps["pair_token"], "ReplayPhone", pub3, pub4, "10.0.0.3")
+
+    def test_individual_device_revocation_preserves_other_devices(self) -> None:
+        dev_a = pair_test_device("Phone A", "10.0.0.10")
+        dev_b = pair_test_device("Phone B", "10.0.0.11")
+        vlt_a, _ = sessions.create_vault_session(dev_a["device_id"])
+        vlt_b, _ = sessions.create_vault_session(dev_b["device_id"])
+
+        # Cross-device Vault token binding: Vault A cannot be used by Device B
+        self.assertIsNone(sessions.verify_vault_session(vlt_a, device_id=dev_b["device_id"]))
+
+        # Revoke Device A only
+        self.assertEqual(sec.revoke_devices(dev_a["device_id"]), 1)
+        self.assertIsNone(sessions.verify_device_session(dev_a["token"]))
+        self.assertIsNone(sessions.verify_vault_session(vlt_a, device_id=dev_a["device_id"]))
+
+        # Device B stays completely functional
+        self.assertIsNotNone(sessions.verify_device_session(dev_b["token"]))
+        self.assertIsNotNone(sessions.verify_vault_session(vlt_b, device_id=dev_b["device_id"]))
+
+    def test_vault_policy_tightening_invalidates_existing_vault_session(self) -> None:
+        dev = pair_test_device("Phone Epoch")
+        vtok, _ = sessions.create_vault_session(dev["device_id"])
+        self.assertIsNotNone(sessions.verify_vault_session(vtok, device_id=dev["device_id"]))
+
+        # Tightening policy bumps policy_epoch -> old Vault session immediately invalidated
+        config.set_module_vault("clipboard", True)
+        self.assertIsNone(sessions.verify_vault_session(vtok, device_id=dev["device_id"]))
+
+    def test_vault_idle_timeout_locks_session(self) -> None:
+        dev = pair_test_device("Phone Idle")
+        vtok, _ = sessions.create_vault_session(dev["device_id"])
+        # Backdate last_activity in store
+        store = sessions._load_store()
+        for rec in store["vault_sessions"].values():
+            rec["last_activity"] = time.time() - 1200
+        sessions._save_store(store)
+        self.assertIsNone(sessions.verify_vault_session(vtok, device_id=dev["device_id"]))
+
+    def test_rate_limiter_has_no_global_dos_lockout(self) -> None:
+        rl = sec.RateLimiter(limits={"device_auth": (2, 60.0)})
+        rl.fail("device_auth", ip="10.0.0.5")
+        rl.fail("device_auth", ip="10.0.0.5")
+        self.assertTrue(rl.blocked("device_auth", ip="10.0.0.5"))
+
+        # Attacking from 20 other IPs must NEVER lock out legitimate IP 10.0.0.99
+        for i in range(20):
+            rl.fail("device_auth", ip=f"198.51.100.{i}")
+            rl.fail("device_auth", ip=f"198.51.100.{i}")
+        self.assertFalse(rl.blocked("device_auth", ip="10.0.0.99"))
 
     def test_tls_certificate_generation_and_fingerprint(self) -> None:
         cert, key, fp = sec.ensure_tls()

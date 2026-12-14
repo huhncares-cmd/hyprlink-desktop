@@ -7,6 +7,7 @@ import json
 import time
 
 from . import ai_storage as store
+from .ai import approval as ai_approval
 from .ai.oauth import get_oauth_status, oauth_path, refresh_oauth_token, run_oauth_pkce_login
 from .ai.parsing import (
     Turn,
@@ -67,7 +68,13 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
     provider, model = cfg["provider"], cfg["model"]
     if model in ("gemini-search", "google-ai-search"):
         provider = "gemini_api"
-    turn = Turn(history, model, needs_title=needs_title)
+    turn = Turn(
+        history,
+        model,
+        needs_title=needs_title,
+        allow_system_actions=bool(cfg["system_actions"]),
+        allow_memory_writes=bool(cfg.get("memory_writes", False)),
+    )
     tools = bool(cfg["system_actions"])
 
     ctx, image = "", None
@@ -159,12 +166,16 @@ def main() -> None:
     p.add_argument("--list-memories", action="store_true")
     p.add_argument("--save-memory")
     p.add_argument("--delete-memory")
+    p.add_argument("--confirm", nargs=3, metavar=("ID", "SHA256", "DECISION"))
     a = p.parse_args()
 
     def out(data) -> None:
         print(json.dumps(data, ensure_ascii=False))
 
-    if a.list_memories:
+    if a.confirm:
+        cid, csha, cdec = a.confirm
+        out(ai_approval.submit_command_decision(cid, csha, approved=(cdec.strip().lower() in ("approve", "yes", "true", "1")), actor="cli"))
+    elif a.list_memories:
         mems = list_memories()
         out({"ok": True, "memory_dir": str(MEMORY_DIR), "files": mems, "memories": mems})
     elif a.save_memory:

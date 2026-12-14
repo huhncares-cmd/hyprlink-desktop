@@ -91,9 +91,12 @@ flowchart LR
 
 ## Security model
 
-1. **TLS with certificate pinning**: Generates a self-signed EC P-256 certificate in `~/.local/share/hyprlink/tls/`. Plain HTTP requests receive a `308` redirect to HTTPS.
-2. **Linux PAM login**: Authenticates against your real Linux user account via `libpam.so.0` (with `unix_chkpwd` fallback) and issues HMAC-signed session tokens with per-IP and global rate limiting.
-3. **Hardware-backed 2FA Vault**: Sensitive routes (terminal, files, screen/audio streaming, process termination, AI) require a paired phone with an Android Keystore EC P-256 key. Pairing displays a 6-digit verification code that must be approved directly on the desktop (via `hyprlink gui`, desktop notification, or `hyprlink pair approve <id>`).
+1. **Cryptographic QR Pairing (Zero Linux Passwords)**: Click **Pair Phone** in `hyprlink gui` (or run `hyprlink pair qr`) to display a short-lived, single-use QR code containing the desktop's LAN addresses, single-use pairing token, and EC P-256 TLS certificate SHA-256 fingerprint. The Android app strictly pins the certificate before its first request (zero blind TOFU), generates independent Android Keystore keys, and verifies a matching 6-digit confirmation code approved on the desktop.
+2. **Two-Key Architecture & Individual Revocation**: Regular device sessions use a non-biometric **Device Key**, while Vault-protected features require a separate biometric-bound **Vault Key** with time-limited, inactivity-locked sessions. Revoking one device immediately invalidates every session and Vault permission of that device without affecting other paired devices.
+3. **Granular Vault Policy & Strict Vault ("Lock Everything")**: Configure Vault protection per module right inside **Desktop Settings → Modules**, or enable **Strict Vault** to require biometric Vault authentication for every HyprLink endpoint, stream, live push, clipboard sync, and notification route without exception.
+4. **AI Assistant Safeguards**: System commands, memory writes, screen context, and screenshot access are all disabled by default and desktop-authoritative. Every AI-generated shell command requires explicit hash-bound user confirmation before execution.
+
+For full details on the threat model, protocol, and authorization pipeline, see [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Installation
 
@@ -121,11 +124,13 @@ hyprlink serve                    # Run HTTPS server (:8765) + UDP discovery (:8
 hyprlink start | stop | restart   # Manage background daemon
 hyprlink status                   # Print URL, LAN IPs, TLS fingerprint, paired devices, capabilities
 
+hyprlink pair qr                  # Generate a single-use QR pairing session
 hyprlink pair list                # Show pending phone pairing requests
 hyprlink pair approve <id>        # Approve pairing request
 hyprlink pair deny <id>           # Deny pairing request
-hyprlink devices list             # List paired devices
-hyprlink devices revoke <id>      # Unpair a device
+hyprlink devices list             # List paired devices & hardware security level
+hyprlink devices revoke <id>      # Immediately revoke one device & all its sessions
+hyprlink --vault-lock             # Lock all active Vault sessions immediately
 
 hyprlink ai on | off | toggle     # Show or hide the AI Assistant tab on the phone (off by default)
 hyprlink phone status | scrcpy    # Connected phone info or launch scrcpy

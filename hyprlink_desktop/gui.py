@@ -30,6 +30,7 @@ from . import desktop as desk
 from . import security as sec
 from . import server as server_mod
 from . import theme as theme_mod
+from .ai import approval as ai_approval
 
 PKG_DIR = Path(__file__).resolve().parent
 QML_DIR = PKG_DIR / "qml"
@@ -101,6 +102,7 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         "phone": phone,
         "notifications": notifs[:25],
         "pending_pairs": sec.pending_pair_requests(),
+        "pairing_session": sec.active_pairing_session(),
         "devices": sec.list_devices(),
         "clipboard": desk.clipboard_history()[:40],
         "settings": {
@@ -109,6 +111,9 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "phone_notifications": config.phone_notifications_enabled(),
             "ai_enabled": config.ai_enabled(),
             "strict_vault": config.strict_vault_enabled(),
+            "vault_modules": config.vault_modules(),
+            "vault_ttl": config.vault_session_ttl(),
+            "vault_idle_timeout": config.vault_idle_timeout(),
             "discovery": config.discovery_enabled(),
             "bind_host": config.bind_host(),
             "modules": config.modules(),
@@ -147,6 +152,7 @@ def _ai_state_snapshot(bs: _BridgeState, fetch_models: bool = False) -> dict:
         "screen_context": bool(cfg["screen_context"]),
         "attach_screenshot": bool(cfg["attach_screenshot"]),
         "system_actions": bool(cfg["system_actions"]),
+        "memory_writes": bool(cfg.get("memory_writes", False)),
         "api_keys_set": {k: bool(v) for k, v in keys.items()},
     }
     return {
@@ -167,6 +173,7 @@ def _ai_state_snapshot(bs: _BridgeState, fetch_models: bool = False) -> dict:
         "oauth_busy": bs.oauth_busy,
         "oauth_result": bs.oauth_result,
         "live_status": live_status,
+        "pending_confirmation": ai_approval.pending_confirmation(),
         "last_error": bs.last_ai_error,
     }
 
@@ -302,10 +309,44 @@ def _act_set_bind_host(body: dict) -> dict:
     return {"ok": True, "bind_host": detail, "message": f"Listen address set to {detail} (restart daemon to apply)"}
 
 
+def _act_set_module_vault(body: dict) -> dict:
+    mod = str(body.get("module") or "").strip()
+    required = bool(body.get("required"))
+    if mod not in config.DEFAULT_VAULT_MODULES:
+        return {"ok": False, "message": f"Unknown module: {mod}"}
+    vmods = config.set_module_vault(mod, required)
+    label = mod.replace("_", " ").title()
+    return {
+        "ok": True,
+        "vault_modules": vmods,
+        "message": f"{label}: Vault {'required' if required else 'not required'}",
+    }
+
+
 def _act_lock_vault(_body: dict) -> dict:
-    sec.rotate_vault_secret()
+    sec.lock_all_vaults()
     sec.audit("desktop-gui", "VAULT_LOCKED")
-    return {"ok": True, "message": "All active 2FA vault sessions locked"}
+    return {"ok": True, "message": "All active Vault sessions locked"}
+
+
+def _act_pair_start(_body: dict) -> dict:
+    sess = sec.create_pairing_session()
+    return {"ok": True, "pairing_session": sess, "message": "QR pairing ready — scan with HyprLink on Android"}
+
+
+def _act_pair_cancel(_body: dict) -> dict:
+    sec.cancel_pairing_session()
+    return {"ok": True, "message": "Pairing session closed"}
+
+
+def _act_set_vault_ttl(body: dict) -> dict:
+    ttl = config.set_vault_session_ttl(int(body.get("seconds") or config.DEFAULT_VAULT_TTL))
+    return {"ok": True, "vault_ttl": ttl, "message": f"Vault session timeout set to {ttl // 60} min"}
+
+
+def _act_set_vault_idle(body: dict) -> dict:
+    idle = config.set_vault_idle_timeout(int(body.get("seconds") or config.DEFAULT_VAULT_IDLE_TIMEOUT))
+    return {"ok": True, "vault_idle_timeout": idle, "message": f"Vault inactivity lock set to {idle // 60} min"}
 
 
 _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
@@ -326,6 +367,8 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "open_shared_dir": _act_open_shared_dir,
     "copy_text": _act_copy_text,
     "send_clip_item": _act_send_clip_item,
+    "pair_start": _act_pair_start,
+    "pair_cancel": _act_pair_cancel,
     "pair_approve": lambda b: _act_pair_decision(b, approve=True),
     "pair_deny": lambda b: _act_pair_decision(b, approve=False),
     "device_revoke": _act_device_revoke,
@@ -337,10 +380,13 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
         lambda v: (config.set_module_enabled("notifications", v), {"ok": True, "message": "Phone notifications enabled" if v else "Phone notifications muted"})[1]
     )(bool(b.get("enabled"))),
     "set_module": _act_set_module,
-    "reset_modules": lambda _: (config.reset_modules(), {"ok": True, "modules": config.modules(), "message": "Modules reset to defaults"})[1],
+    "set_module_vault": _act_set_module_vault,
+    "reset_modules": lambda _: (config.reset_modules(), config.reset_vault_modules(), {"ok": True, "modules": config.modules(), "vault_modules": config.vault_modules(), "message": "Modules & Vault rules reset to defaults"})[2],
     "set_strict_vault": lambda b: (
-        lambda v: {"ok": True, "strict_vault": v, "message": "Strict 2FA Vault enabled" if v else "Strict 2FA Vault disabled"}
+        lambda v: {"ok": True, "strict_vault": v, "message": "Strict Vault (Lock Everything) enabled" if v else "Strict Vault disabled"}
     )(config.set_strict_vault(bool(b.get("enabled")))),
+    "set_vault_ttl": _act_set_vault_ttl,
+    "set_vault_idle": _act_set_vault_idle,
     "set_discovery": lambda b: (
         lambda v: {"ok": True, "discovery": v, "message": "LAN auto-discovery enabled" if v else "LAN auto-discovery disabled"}
     )(config.set_discovery_enabled(bool(b.get("enabled")))),
@@ -420,8 +466,20 @@ def _gui_ai_live(h: "_GuiBridgeHandler", _qs: dict, _body: dict):
         "oauth_busy": bs.oauth_busy,
         "oauth_result": bs.oauth_result,
         "live_status": (live or {}).get("live_status", ""),
+        "pending_confirmation": (live or {}).get("pending_confirmation") if isinstance(live, dict) else ai_approval.pending_confirmation(),
         "history": (live or {}).get("history") if isinstance(live, dict) else None,
     }
+
+
+@_gui_route("POST", "/api/ai/confirm")
+def _gui_ai_confirm(_h: "_GuiBridgeHandler", _qs: dict, body: dict):
+    res = ai_approval.submit_command_decision(
+        str(body.get("id") or ""),
+        str(body.get("sha256") or ""),
+        approved=bool(body.get("approved", False)),
+        actor="desktop-gui",
+    )
+    return (200 if res.get("ok") else 400), res
 
 
 @_gui_route("POST", "/api/action")

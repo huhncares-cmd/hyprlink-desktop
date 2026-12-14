@@ -32,9 +32,10 @@ DEFAULT_CONFIG = {
         "gemini_api": "gemini-3.5-flash",
         "custom": "kimi-k2.6",
     },
-    "screen_context": True,
+    "screen_context": False,
     "attach_screenshot": False,
     "system_actions": False,
+    "memory_writes": False,
 }
 PROVIDER_MODELS = {
     "openai_oauth": [
@@ -97,14 +98,27 @@ def models_cache_path() -> Path:
 # ---------------------------------------------------------------------------
 # Persistent Markdown memory (~/ai-memory/*.md)
 # ---------------------------------------------------------------------------
+def _write_private_text(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
 def ensure_memory_dir() -> Path:
     MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(MEMORY_DIR, 0o700)
+    except OSError:
+        pass
     if not any(MEMORY_DIR.glob("*.md")):
-        (MEMORY_DIR / "system-profile.md").write_text(
+        _write_private_text(
+            MEMORY_DIR / "system-profile.md",
             "# System & User Profile\n\n"
             "- **OS:** Linux desktop with Hyprland\n"
             "- **Mobile companion app:** HyprLink (`hyprlink-desktop`, port 8765, HTTPS)\n",
-            encoding="utf-8",
         )
     return MEMORY_DIR
 
@@ -146,7 +160,7 @@ def save_memory_entry(title: str, content: str, filename: str = "") -> dict:
     if target.parent != MEMORY_DIR.resolve():
         raise ValueError("Invalid memory filename")
     body = (content or "").strip()
-    target.write_text((body if body.startswith("#") else f"# {clean_title}\n\n{body}") + "\n", encoding="utf-8")
+    _write_private_text(target, (body if body.startswith("#") else f"# {clean_title}\n\n{body}") + "\n")
     return {
         "ok": True,
         "filename": target.name,
@@ -224,7 +238,7 @@ def apply_config_update(updates: dict) -> tuple[dict, bool]:
         cfg["provider"] = updates["provider"]
     if isinstance(updates.get("base_url"), str) and updates["base_url"].strip():
         cfg["base_url"] = updates["base_url"].strip().rstrip("/")
-    for key in ("screen_context", "attach_screenshot", "system_actions"):
+    for key in ("screen_context", "attach_screenshot", "system_actions", "memory_writes"):
         if isinstance(updates.get(key), bool):
             cfg[key] = updates[key]
     for prov, key in (updates.get("api_keys") or {}).items():

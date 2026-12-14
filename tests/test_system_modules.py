@@ -86,7 +86,8 @@ class SystemModuleTests(IsolatedEnvTestCase):
         cfg = ai_storage.load_config()
         self.assertFalse(cfg["system_actions"])
         self.assertFalse(cfg["attach_screenshot"])
-        self.assertTrue(cfg["screen_context"])
+        self.assertFalse(cfg["screen_context"])
+        self.assertFalse(cfg["memory_writes"])
 
         s1 = ai_storage.create_session()
         ai_storage.rename_session(s1["id"], "My Standalone Chat")
