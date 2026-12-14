@@ -61,12 +61,27 @@ def pair_test_device(name: str = "Pixel Test", ip: str = "10.0.0.9"):
 
 class SecurityTests(IsolatedEnvTestCase):
     def test_qr_encoder_produces_svg_data_uri_and_ascii(self) -> None:
-        uri = "hyprlink://pair?v=2&t=abc123token45678901234567890&fp=deadbeef&u=https://192.168.1.20:8765"
+        import shutil
+        import subprocess
+
+        uri = "hyprlink://pair?v=2&t=abc123token45678901234567890&fp=16c367b9ef4775bfb041b4b1743573e6315cc532eb00430667ef116051008d5b&h=hc-arch&u=https%3A%2F%2F192.168.1.20%3A8765"
         svg = qr.to_svg(uri)
         self.assertTrue(svg.startswith("<svg"))
         self.assertIn("</svg>", svg)
         self.assertTrue(qr.to_data_uri(uri).startswith("data:image/svg+xml;base64,"))
         self.assertGreater(len(qr.to_ascii(uri).splitlines()), 10)
+        if shutil.which("zbarimg"):
+            mat = qr.encode_matrix(uri)
+            sz, scale, border = len(mat), 5, 4
+            w = (sz + 2 * border) * scale
+            rows = [f"P1\n{w} {w}\n"]
+            for y in range(-border, sz + border):
+                line = "".join(("1" if (0 <= y < sz and 0 <= x < sz and mat[y][x]) else "0") * scale for x in range(-border, sz + border))
+                rows.extend([line + "\n"] * scale)
+            pbm = self.tmp / "qr-test.pbm"
+            pbm.write_text("".join(rows), encoding="ascii")
+            res = subprocess.run(["zbarimg", "-q", "--raw", str(pbm)], capture_output=True, text=True, timeout=5)
+            self.assertEqual(res.stdout.strip(), uri)
 
     def test_qr_pairing_two_key_challenge_replay_and_revoke(self) -> None:
         paired = pair_test_device("Pixel 11 Pro")

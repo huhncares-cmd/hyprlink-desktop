@@ -238,12 +238,14 @@ Flickable {
                     visible: Api.pairingSession !== null && Api.pairingSession !== undefined
                     Layout.alignment: Qt.AlignHCenter
                     Layout.topMargin: 4
-                    width: 204; height: 204
+                    width: 224; height: 224
                     radius: 12
                     color: "#ffffff"
                     Image {
-                        anchors { fill: parent; margins: 8 }
+                        anchors { fill: parent; margins: 10 }
                         source: (Api.pairingSession && Api.pairingSession.qr_svg_data_uri) ? Api.pairingSession.qr_svg_data_uri : ""
+                        sourceSize.width: 256
+                        sourceSize.height: 256
                         fillMode: Image.PreserveAspectFit
                         smooth: false
                     }
@@ -545,10 +547,12 @@ Flickable {
                         spacing: 14
 
                         Rectangle {
-                            width: 156; height: 156; radius: 10; color: "#ffffff"
+                            width: 196; height: 196; radius: 10; color: "#ffffff"
                             Image {
-                                anchors { fill: parent; margins: 6 }
+                                anchors { fill: parent; margins: 8 }
                                 source: (Api.pairingSession && Api.pairingSession.qr_svg_data_uri) ? Api.pairingSession.qr_svg_data_uri : ""
+                                sourceSize.width: 256
+                                sourceSize.height: 256
                                 fillMode: Image.PreserveAspectFit
                                 smooth: false
                             }
@@ -888,12 +892,14 @@ Flickable {
 
                                 Rectangle {
                                     Layout.alignment: Qt.AlignHCenter
-                                    width: 176; height: 176
+                                    width: 196; height: 196
                                     radius: 10
                                     color: "#ffffff"
                                     Image {
-                                        anchors { fill: parent; margins: 6 }
+                                        anchors { fill: parent; margins: 8 }
                                         source: (Api.pairingSession && Api.pairingSession.qr_svg_data_uri) ? Api.pairingSession.qr_svg_data_uri : ""
+                                        sourceSize.width: 256
+                                        sourceSize.height: 256
                                         fillMode: Image.PreserveAspectFit
                                         smooth: false
                                     }

@@ -196,22 +196,22 @@ def _build_matrix(ver: int, codewords: list[int]) -> list[list[bool]]:
     draw_finder(size - 4, 3)
     draw_finder(3, size - 4)
 
+    # Alignment patterns (must be placed BEFORE timing patterns so row/col 6 centers aren't skipped!)
+    pos = _ALIGN_POS[ver]
+    for cy in pos:
+        for cx in pos:
+            if (cx == pos[0] and cy == pos[0]) or (cx == pos[0] and cy == pos[-1]) or (cx == pos[-1] and cy == pos[0]):
+                continue
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    set_func(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+
     # Timing patterns
     for i in range(size):
         if not func[6][i]:
             set_func(i, 6, i % 2 == 0)
         if not func[i][6]:
             set_func(6, i, i % 2 == 0)
-
-    # Alignment patterns
-    pos = _ALIGN_POS[ver]
-    for cy in pos:
-        for cx in pos:
-            if func[cy][cx]:
-                continue
-            for dy in range(-2, 3):
-                for dx in range(-2, 3):
-                    set_func(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
 
     # Reserve format info areas & dark module
     for i in range(9):
