@@ -155,7 +155,7 @@ Flickable {
                         Layout.fillWidth: true
                         spacing: 2
                         Text {
-                            text: (modelData.device_name || "Phone") + " wants to pair"
+                            text: (modelData.name || modelData.device_name || "Phone") + " wants to pair"
                             font.family: Theme.fontSans
                             font.pixelSize: 14
                             font.weight: Font.DemiBold

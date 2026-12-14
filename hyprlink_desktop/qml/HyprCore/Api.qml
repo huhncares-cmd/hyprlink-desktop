@@ -11,7 +11,14 @@ QtObject {
     property string initialPage: "overview"
 
     // Shared reactive application state
-    property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "" })
+    property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "", version: "2.0.0", auth_protocol: 2 })
+    property var about: ({
+        app_name: "HyprLink Desktop", version: "2.0.0", build_tag: "", auth_protocol: 2,
+        license: "GPL-3.0-or-later", author: "Raphael Matjeschk",
+        repo_url: "https://github.com/huhncares-cmd/hyprlink-desktop",
+        android_repo_url: "https://github.com/huhncares-cmd/hyprlink",
+        python_version: "", hostname: "", config_path: "", data_dir: ""
+    })
     property var phone: ({ connected: false, name: "Smartphone", ip: "", battery: -1, charging: false, connection_type: "Checking…", adb_connected: false, adb_installed: true, scrcpy_installed: true, uinput_ready: true })
     property var notifications: []
     property var pendingPairs: []
@@ -129,6 +136,7 @@ QtObject {
         request("GET", "/api/state?full=" + (full ? "1" : "0"), null, function(code, data) {
             if (code !== 200 || !data || !data.ok) return;
             daemon = data.daemon || daemon;
+            about = data.about || about;
             phone = data.phone || phone;
             notifications = data.notifications || [];
             pendingPairs = data.pending_pairs || [];

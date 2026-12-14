@@ -240,6 +240,28 @@ def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
     threading.Thread(target=_work, daemon=True).start()
 
 
+_PAIR_NOTIF_LOCK = threading.Lock()
+_PAIR_NOTIF_PROCS: dict[str, subprocess.Popen] = {}
+
+
+def dismiss_pair_notification(request_id: str = "") -> None:
+    """Terminates an active `notify-send --wait` pairing toast once handled elsewhere."""
+    with _PAIR_NOTIF_LOCK:
+        targets = (
+            [(_PAIR_NOTIF_PROCS.pop(request_id, None))]
+            if request_id
+            else list(_PAIR_NOTIF_PROCS.values())
+        )
+        if not request_id:
+            _PAIR_NOTIF_PROCS.clear()
+    for proc in targets:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+
 def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
     """Shows an interactive pairing notification (works standalone) and opens custom pair UI if configured."""
     def work() -> None:
@@ -257,11 +279,29 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 f"{name} wants to pair",
                 f"Code {code} — approve only if the same code is shown in the app.",
             ]
+            proc: subprocess.Popen | None = None
             try:
-                proc = subprocess.run(cmd, env=qc.wayland_env(), capture_output=True, text=True, timeout=180)
-                chosen = proc.stdout.strip()
+                proc = subprocess.Popen(
+                    cmd,
+                    env=qc.wayland_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                with _PAIR_NOTIF_LOCK:
+                    _PAIR_NOTIF_PROCS[request_id] = proc
+                stdout, _ = proc.communicate(timeout=180)
+                chosen = (stdout or "").strip()
+            except subprocess.TimeoutExpired:
+                if proc is not None:
+                    proc.terminate()
+                return
             except (OSError, subprocess.SubprocessError):
                 return
+            finally:
+                with _PAIR_NOTIF_LOCK:
+                    if _PAIR_NOTIF_PROCS.get(request_id) is proc:
+                        _PAIR_NOTIF_PROCS.pop(request_id, None)
             if chosen == "approve":
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):

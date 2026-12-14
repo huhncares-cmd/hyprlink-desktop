@@ -234,6 +234,7 @@ def _handle_vault_cmd(a: argparse.Namespace) -> bool:
     elif a.pair_approve or a.pair_deny:
         rid = a.pair_approve or a.pair_deny
         res = sec.decide_pair_request(rid, approve=bool(a.pair_approve))
+        desk.dismiss_pair_notification(rid)
         sec.audit("desktop", "PAIR_APPROVED" if a.pair_approve else "PAIR_DENIED", rid)
         _out(_phone_bundle(res))
     else:

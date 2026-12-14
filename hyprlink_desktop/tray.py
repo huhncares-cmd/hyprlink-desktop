@@ -19,6 +19,7 @@ from . import common as qc
 from . import config
 from . import desktop as desk
 from . import security as sec
+from .version import VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +250,8 @@ class HyprLinkTray:
             sep(30),
             item(31, "Restart Bridge", icon="view-refresh"),
             item(32, "Stop Bridge", icon="application-exit"),
+            sep(33),
+            item(34, f"HyprLink Desktop v{VERSION}", enabled=False),
         ])
         return rows
 

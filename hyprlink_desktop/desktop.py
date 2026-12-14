@@ -52,6 +52,7 @@ from .system.phone import (
     _phone_state,  # noqa: F401
     adb_pairing_services,
     announce_pair_request,
+    dismiss_pair_notification,
     kde_devices,
     kde_push,
     launch_scrcpy,
@@ -100,6 +101,7 @@ __all__ = [
     "clipboard_live_state",
     "clipboard_media_file",
     "delete_macro",
+    "dismiss_pair_notification",
     "extract_otp",
     "handle_phone_notification",
     "hypr_windows",

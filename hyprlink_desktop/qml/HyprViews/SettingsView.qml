@@ -776,5 +776,208 @@ Flickable {
                 }
             }
         }
+
+        // ---- Subtle About footer (hidden inside Settings, not main nav) ---
+        Item { Layout.preferredHeight: 6 }
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 40
+            radius: 10
+            color: aboutFootHover.containsMouse ? Theme.alpha(Theme.bgElevated, 0.9) : "transparent"
+            border.width: 1
+            border.color: aboutFootHover.containsMouse ? Theme.borderSubtle : Theme.alpha(Theme.borderSubtle, 0.45)
+
+            RowLayout {
+                anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                spacing: 8
+                Text {
+                    text: "󰋽"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 13
+                    color: Theme.textMuted
+                }
+                Text {
+                    text: "About " + (Api.about.app_name || "HyprLink Desktop")
+                    font.family: Theme.fontSans
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    color: Theme.textSecondary
+                }
+                Item { Layout.fillWidth: true }
+                Text {
+                    text: "v" + (Api.about.version || "2.0.0") + (Api.about.build_tag && Api.about.build_tag !== ("v" + (Api.about.version || "2.0.0")) ? "  (" + Api.about.build_tag + ")" : "")
+                    font.family: Theme.fontMono
+                    font.pixelSize: 11
+                    color: Theme.textMuted
+                }
+                Text {
+                    text: "󰅂"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 13
+                    color: Theme.textMuted
+                }
+            }
+
+            MouseArea {
+                id: aboutFootHover
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: aboutPopup.open()
+            }
+        }
+    }
+
+    // ---- About Dialog Popup -----------------------------------------------
+    Popup {
+        id: aboutPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(460, root.width - 32)
+        modal: true
+        focus: true
+        padding: 20
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        Overlay.modal: Rectangle {
+            color: Theme.alpha("#000000", 0.55)
+        }
+
+        background: Rectangle {
+            radius: 14
+            color: Theme.bgSurface
+            border.width: 1
+            border.color: Theme.borderFocus
+        }
+
+        component InfoRow: RowLayout {
+            property string label: ""
+            property string value: ""
+            property bool mono: false
+            Layout.fillWidth: true
+            spacing: 12
+            Text {
+                text: parent.label
+                font.family: Theme.fontSans
+                font.pixelSize: 12
+                color: Theme.textMuted
+                Layout.preferredWidth: 110
+            }
+            Text {
+                Layout.fillWidth: true
+                text: parent.value
+                font.family: parent.mono ? Theme.fontMono : Theme.fontSans
+                font.pixelSize: parent.mono ? 11 : 12
+                color: Theme.textPrimary
+                elide: Text.ElideMiddle
+                horizontalAlignment: Text.AlignRight
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+
+                Rectangle {
+                    width: 44; height: 44; radius: 12
+                    color: Theme.alpha(Theme.accent, 0.18)
+                    border.width: 1
+                    border.color: Theme.alpha(Theme.accent, 0.45)
+                    Text {
+                        anchors.centerIn: parent
+                        text: "󰌷"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 22
+                        color: Theme.accent
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        text: Api.about.app_name || "HyprLink Desktop"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        color: Theme.textPrimary
+                    }
+                    Text {
+                        text: "Version " + (Api.about.version || "2.0.0") + (Api.about.build_tag ? "  ·  " + Api.about.build_tag : "")
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                        color: Theme.accent
+                    }
+                }
+
+                StudioIconBtn {
+                    icon: "󰅖"
+                    tooltip: "Close"
+                    onClicked: aboutPopup.close()
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                InfoRow { label: "Auth Protocol"; value: "v" + (Api.about.auth_protocol || 2) + " · QR + EC P-256" }
+                InfoRow { label: "License"; value: Api.about.license || "GPL-3.0-or-later" }
+                InfoRow { label: "Author"; value: Api.about.author || "Raphael Matjeschk" }
+                InfoRow { label: "Host / Python"; value: (Api.about.hostname || "localhost") + " · Python " + (Api.about.python_version || "") ; mono: true }
+                InfoRow {
+                    label: "TLS SHA-256"
+                    value: Api.daemon.fingerprint ? (Api.daemon.fingerprint.slice(0, 23) + "…") : "Unavailable"
+                    mono: true
+                }
+                InfoRow { label: "Config"; value: Api.about.config_path || ""; mono: true }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                StudioButton {
+                    text: "Copy Info"
+                    icon: "󰆏"
+                    compact: true
+                    onClicked: {
+                        const lines = [
+                            (Api.about.app_name || "HyprLink Desktop") + " v" + (Api.about.version || "2.0.0") + (Api.about.build_tag ? " (" + Api.about.build_tag + ")" : ""),
+                            "Auth Protocol: v" + (Api.about.auth_protocol || 2),
+                            "Host: " + (Api.about.hostname || "") + " · Python " + (Api.about.python_version || ""),
+                            "Daemon: " + (Api.daemon.running ? ("running on :" + Api.daemon.port) : "stopped"),
+                            "TLS SHA-256: " + (Api.daemon.fingerprint || "none"),
+                            "License: " + (Api.about.license || "GPL-3.0-or-later")
+                        ];
+                        Api.runAction("copy_text", { text: lines.join("\n") });
+                    }
+                }
+
+                StudioButton {
+                    text: "GitHub"
+                    icon: "󰊤"
+                    compact: true
+                    onClicked: Qt.openUrlExternally(Api.about.repo_url || "https://github.com/huhncares-cmd/hyprlink-desktop")
+                }
+
+                Item { Layout.fillWidth: true }
+
+                StudioButton {
+                    text: "Close"
+                    primary: true
+                    compact: true
+                    onClicked: aboutPopup.close()
+                }
+            }
+        }
     }
 }

@@ -11,8 +11,10 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import platform
 import secrets
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -31,10 +33,26 @@ from . import security as sec
 from . import server as server_mod
 from . import theme as theme_mod
 from .ai import approval as ai_approval
+from .version import VERSION
 
 PKG_DIR = Path(__file__).resolve().parent
 QML_DIR = PKG_DIR / "qml"
 ICON_PATH = PKG_DIR / "assets" / "hyprlink.svg"
+_CACHED_BUILD_TAG: str | None = None
+
+
+def _build_tag() -> str:
+    global _CACHED_BUILD_TAG
+    if _CACHED_BUILD_TAG is not None:
+        return _CACHED_BUILD_TAG
+    tag = ""
+    repo_root = PKG_DIR.parent
+    if (repo_root / ".git").exists():
+        res = qc.run(["git", "-C", str(repo_root), "describe", "--tags", "--always"], timeout=2)
+        if res and res.returncode == 0:
+            tag = res.stdout.strip()[:48]
+    _CACHED_BUILD_TAG = tag
+    return tag
 
 
 class _BridgeState:
@@ -103,6 +121,22 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "port": st.get("port", 8765),
             "ips": st.get("lan_ips") or st.get("ips") or [],
             "fingerprint": st.get("cert_sha256") or st.get("tls_fingerprint") or st.get("fingerprint") or "",
+            "version": VERSION,
+            "auth_protocol": 2,
+        },
+        "about": {
+            "app_name": "HyprLink Desktop",
+            "version": VERSION,
+            "build_tag": _build_tag(),
+            "auth_protocol": 2,
+            "license": "GPL-3.0-or-later",
+            "author": "Raphael Matjeschk",
+            "repo_url": "https://github.com/huhncares-cmd/hyprlink-desktop",
+            "android_repo_url": "https://github.com/huhncares-cmd/hyprlink",
+            "python_version": platform.python_version(),
+            "hostname": socket.gethostname(),
+            "config_path": str(config.config_file_path()),
+            "data_dir": str(config.data_dir()),
         },
         "phone": phone,
         "notifications": notifs[:25],
@@ -255,6 +289,7 @@ def _act_send_clip_item(body: dict) -> dict:
 def _act_pair_decision(body: dict, *, approve: bool) -> dict:
     rid = str(body.get("id") or "")
     res = sec.decide_pair_request(rid, approve=approve)
+    desk.dismiss_pair_notification(rid)
     if res.get("ok"):
         sec.audit("desktop-gui", "PAIR_APPROVED" if approve else "PAIR_DENIED", rid)
     msg = ("Device paired!" if res.get("ok") else str(res.get("error") or "Failed")) if approve else "Pairing denied"
