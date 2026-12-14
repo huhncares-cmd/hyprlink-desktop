@@ -92,6 +92,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--version", action="version", version=f"hyprlink-desktop {VERSION}")
     p.add_argument("--gui", action="store_true", help="open the Qt6/QML desktop app")
+    p.add_argument("--page", default="", help="with --gui, open a specific page (overview, clipboard, assistant, settings)")
     p.add_argument("--send-file", action="store_true", help="with --gui, open the Send File dialog immediately")
     p.add_argument("--tray", action="store_true", help="run the StatusNotifierItem system-tray icon")
     p.add_argument("--serve", action="store_true", help="run the HTTPS server in the foreground")
@@ -249,7 +250,7 @@ def main(argv: list[str] | None = None) -> None:
     if a.gui:
         from .gui import run_gui
 
-        raise SystemExit(run_gui(open_send_file=a.send_file))
+        raise SystemExit(run_gui(open_send_file=a.send_file, initial_page=a.page))
     if a.tray:
         from .tray import run_tray
 
