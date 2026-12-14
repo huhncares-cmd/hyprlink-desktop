@@ -11,15 +11,24 @@ QtObject {
     property string initialPage: "overview"
 
     // Shared reactive application state
-    property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "" })
+    property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "", version: "2.0.0", auth_protocol: 2 })
+    property var about: ({
+        app_name: "HyprLink Desktop", version: "2.0.0", build_tag: "", auth_protocol: 2,
+        license: "GPL-3.0-or-later", author: "Raphael Matjeschk",
+        repo_url: "https://github.com/huhncares-cmd/hyprlink-desktop",
+        android_repo_url: "https://github.com/huhncares-cmd/hyprlink",
+        python_version: "", hostname: "", config_path: "", data_dir: ""
+    })
     property var phone: ({ connected: false, name: "Smartphone", ip: "", battery: -1, charging: false, connection_type: "Checking…", adb_connected: false, adb_installed: true, scrcpy_installed: true, uinput_ready: true })
     property var notifications: []
     property var pendingPairs: []
+    property var pairingSession: null
     property var devices: []
     property var clipboard: []
     property var settings: ({
         tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false,
-        strict_vault: false, discovery: true, bind_host: "0.0.0.0",
+        strict_vault: false, vault_modules: ({}), vault_ttl: 1800, vault_idle_timeout: 900,
+        discovery: true, bind_host: "0.0.0.0",
         modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "",
         uinput_ready: true, uinput_command: ""
     })
@@ -30,7 +39,7 @@ QtObject {
     property bool aiEnabled: false
     property var aiConfig: ({
         provider: "openai_oauth", model: "gpt-6.1-sol", base_url: "https://api.openai.com/v1",
-        provider_models: ({}), screen_context: true, attach_screenshot: false, system_actions: false,
+        provider_models: ({}), screen_context: false, attach_screenshot: false, system_actions: false, memory_writes: false,
         api_keys_set: ({ openai_api: false, gemini_api: false, custom: false })
     })
     property var aiOauth: ({ connected: false, email: "", plan: "" })
@@ -42,6 +51,7 @@ QtObject {
     property bool aiBusy: false
     property bool oauthBusy: false
     property string liveStatus: ""
+    property var pendingConfirmation: null
 
     // Toast notification banner
     property string toastText: ""
@@ -126,9 +136,11 @@ QtObject {
         request("GET", "/api/state?full=" + (full ? "1" : "0"), null, function(code, data) {
             if (code !== 200 || !data || !data.ok) return;
             daemon = data.daemon || daemon;
+            about = data.about || about;
             phone = data.phone || phone;
             notifications = data.notifications || [];
             pendingPairs = data.pending_pairs || [];
+            pairingSession = data.pairing_session || null;
             devices = data.devices || [];
             clipboard = data.clipboard || [];
             settings = data.settings || settings;
@@ -154,6 +166,7 @@ QtObject {
         aiBusy = Boolean(data.busy);
         oauthBusy = Boolean(data.oauth_busy);
         liveStatus = data.live_status || "";
+        pendingConfirmation = data.pending_confirmation || null;
     }
 
     function refreshAi(fetchModels) {
@@ -173,6 +186,7 @@ QtObject {
             aiBusy = Boolean(data.busy);
             oauthBusy = Boolean(data.oauth_busy);
             liveStatus = data.live_status || "";
+            pendingConfirmation = data.pending_confirmation || null;
             if (data.history && Array.isArray(data.history)) {
                 aiHistory = data.history;
                 aiHistoryUpdated();
@@ -236,6 +250,17 @@ QtObject {
                 _applyAiPayload(data);
                 if (action === "delete") showToast("Chat deleted", false);
                 else if (action === "rename") showToast("Chat renamed", false);
+            }
+        });
+    }
+
+    function confirmAiCommand(id, sha256, approved) {
+        request("POST", "/api/ai/confirm", { id: id, sha256: sha256, approved: Boolean(approved) }, function(code, data) {
+            if (code === 200 && data && data.ok) {
+                pendingConfirmation = null;
+                showToast(approved ? "Command approved" : "Command rejected", false);
+            } else {
+                showToast((data && data.error) || "Confirmation failed", true);
             }
         });
     }

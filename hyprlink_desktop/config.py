@@ -268,6 +268,26 @@ DEFAULT_MODULES: dict[str, bool] = {
     "ai": False,
 }
 
+DEFAULT_VAULT_MODULES: dict[str, bool] = {
+    "trackpad": False,
+    "keyboard": False,
+    "macropad": False,
+    "workspaces": False,
+    "media": False,
+    "clipboard": False,
+    "files": True,
+    "terminal": True,
+    "quick_actions": False,
+    "screen": True,
+    "windows": False,
+    "scrcpy": False,
+    "notifications": False,
+    "ai": True,
+}
+
+DEFAULT_VAULT_TTL = 1800
+DEFAULT_VAULT_IDLE_TIMEOUT = 900
+
 
 def phone_notifications_enabled() -> bool:
     """Desktop popups for incoming Android notifications (enabled by default; can be muted in Settings)."""
@@ -327,8 +347,55 @@ def reset_modules() -> dict[str, bool]:
     return modules()
 
 
+def policy_epoch() -> int:
+    """Monotonic counter bumped whenever Vault security policy is tightened."""
+    try:
+        return max(1, int(load_user_config().get("policy_epoch") or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def bump_policy_epoch() -> int:
+    next_epoch = policy_epoch() + 1
+    save_user_config({"policy_epoch": next_epoch})
+    return next_epoch
+
+
+def vault_modules() -> dict[str, bool]:
+    """Returns per-module Vault requirement map (desktop-authoritative)."""
+    cfg = load_user_config()
+    raw = cfg.get("vault_modules") if isinstance(cfg.get("vault_modules"), dict) else {}
+    return {key: bool(raw[key]) if key in raw else default for key, default in DEFAULT_VAULT_MODULES.items()}
+
+
+def module_requires_vault(name: str) -> bool:
+    if name not in DEFAULT_VAULT_MODULES:
+        return False
+    return vault_modules().get(name, DEFAULT_VAULT_MODULES[name])
+
+
+def set_module_vault(name: str, required: bool) -> dict[str, bool]:
+    if name not in DEFAULT_VAULT_MODULES:
+        return vault_modules()
+    val = bool(required)
+    cfg = load_user_config()
+    vmods = dict(cfg.get("vault_modules")) if isinstance(cfg.get("vault_modules"), dict) else {}
+    prev = bool(vmods.get(name, DEFAULT_VAULT_MODULES[name]))
+    vmods[name] = val
+    patch: dict = {"vault_modules": vmods}
+    if val and not prev:
+        patch["policy_epoch"] = policy_epoch() + 1
+    save_user_config(patch)
+    return vault_modules()
+
+
+def reset_vault_modules() -> dict[str, bool]:
+    save_user_config({"vault_modules": dict(DEFAULT_VAULT_MODULES), "policy_epoch": policy_epoch() + 1})
+    return vault_modules()
+
+
 def strict_vault_enabled() -> bool:
-    """When enabled, also requires the 2FA biometric vault for input, macros, actions, windows, and clipboard."""
+    """Global 'Lock Everything' mode overriding all granular Vault permissions."""
     cfg = load_user_config()
     if "strict_vault" in cfg:
         return bool(cfg["strict_vault"])
@@ -337,12 +404,53 @@ def strict_vault_enabled() -> bool:
 
 def set_strict_vault(enabled: bool) -> bool:
     val = bool(enabled)
-    save_user_config({"strict_vault": val})
+    patch: dict = {"strict_vault": val}
+    if val and not strict_vault_enabled():
+        patch["policy_epoch"] = policy_epoch() + 1
+    save_user_config(patch)
     return val
 
 
+def vault_session_ttl() -> int:
+    """Maximum Vault session lifetime in seconds (default: 30 min, range: 5 min – 2 h)."""
+    try:
+        raw = int(load_user_config().get("vault_ttl", DEFAULT_VAULT_TTL))
+    except (TypeError, ValueError):
+        raw = DEFAULT_VAULT_TTL
+    return max(300, min(7200, raw))
+
+
+def set_vault_session_ttl(seconds: int) -> int:
+    clamped = max(300, min(7200, int(seconds)))
+    prev = vault_session_ttl()
+    patch: dict = {"vault_ttl": clamped}
+    if clamped < prev:
+        patch["policy_epoch"] = policy_epoch() + 1
+    save_user_config(patch)
+    return clamped
+
+
+def vault_idle_timeout() -> int:
+    """Automatic Vault lock after inactivity in seconds (default: 15 min, range: 1 min – 1 h)."""
+    try:
+        raw = int(load_user_config().get("vault_idle_timeout", DEFAULT_VAULT_IDLE_TIMEOUT))
+    except (TypeError, ValueError):
+        raw = DEFAULT_VAULT_IDLE_TIMEOUT
+    return max(60, min(3600, raw))
+
+
+def set_vault_idle_timeout(seconds: int) -> int:
+    clamped = max(60, min(3600, int(seconds)))
+    prev = vault_idle_timeout()
+    patch: dict = {"vault_idle_timeout": clamped}
+    if clamped < prev:
+        patch["policy_epoch"] = policy_epoch() + 1
+    save_user_config(patch)
+    return clamped
+
+
 def discovery_enabled() -> bool:
-    """UDP LAN auto-discovery and unauthenticated host metadata on /api/v1/health (enabled by default)."""
+    """UDP LAN auto-discovery (enabled by default)."""
     cfg = load_user_config()
     if "discovery" in cfg:
         return bool(cfg["discovery"])
@@ -373,13 +481,21 @@ def set_bind_host(host: str) -> tuple[bool, str]:
 
 def capabilities() -> dict:
     mods = modules()
+    vmods = vault_modules()
+    strict = strict_vault_enabled()
     return {
         **mods,
         "ai": ai_enabled(),
         "ai_available": ai_available(),
         "calendar": calendar_agent_cmd() is not None,
         "theme_sync": theme_sync_enabled(),
-        "strict_vault": strict_vault_enabled(),
+        "strict_vault": strict,
+        "vault_modules": vmods,
+        "effective_vault_modules": {k: (True if strict else v) for k, v in vmods.items()},
+        "vault_ttl": vault_session_ttl(),
+        "vault_idle_timeout": vault_idle_timeout(),
+        "policy_epoch": policy_epoch(),
+        "auth_protocol": 2,
         "discovery": discovery_enabled(),
         "modules": mods,
     }

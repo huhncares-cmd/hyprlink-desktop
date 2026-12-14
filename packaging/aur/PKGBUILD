@@ -1,6 +1,6 @@
 # Maintainer: Raphael Matjeschk <https://github.com/huhncares-cmd>
 pkgname=hyprlink-desktop
-pkgver=1.0.0
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="Authenticated HTTPS/TLS desktop bridge, CLI, and Qt6/QML app for Hyprland and HyprLink Android"
 arch=('any')
@@ -36,7 +36,7 @@ makedepends=(
   'python-wheel'
 )
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/huhncares-cmd/hyprlink-desktop/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('d6a7de34d2dad7f1ef2f01db699cb8e176cacdad851fd9caa9d16ffe0dac53a3')
 
 build() {
   cd "$srcdir/${pkgname}-${pkgver}"

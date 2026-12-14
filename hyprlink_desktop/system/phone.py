@@ -87,21 +87,23 @@ def _queue_push(key: str, value) -> None:
         qc.write_json(_phone_path(), st)
 
 
-def take_pending_pushes() -> dict:
+_PUSH_KEYS = (
+    "pending_clipboard",
+    "pending_ping",
+    "pending_file",
+    "pending_reply",
+    "pending_notif_action",
+    "pending_dismiss",
+)
+
+
+def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None) -> dict:
+    keys = _PUSH_KEYS if allowed_keys is None else tuple(k for k in _PUSH_KEYS if k in allowed_keys)
+    if not keys:
+        return {}
     with _PHONE_LOCK:
         st = _phone_state()
-        pushes = {
-            k: st.pop(k)
-            for k in (
-                "pending_clipboard",
-                "pending_ping",
-                "pending_file",
-                "pending_reply",
-                "pending_notif_action",
-                "pending_dismiss",
-            )
-            if st.get(k)
-        }
+        pushes = {k: st.pop(k) for k in keys if st.get(k)}
         if pushes:
             qc.write_json(_phone_path(), st)
         return pushes
@@ -238,6 +240,28 @@ def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
     threading.Thread(target=_work, daemon=True).start()
 
 
+_PAIR_NOTIF_LOCK = threading.Lock()
+_PAIR_NOTIF_PROCS: dict[str, subprocess.Popen] = {}
+
+
+def dismiss_pair_notification(request_id: str = "") -> None:
+    """Terminates an active `notify-send --wait` pairing toast once handled elsewhere."""
+    with _PAIR_NOTIF_LOCK:
+        targets = (
+            [(_PAIR_NOTIF_PROCS.pop(request_id, None))]
+            if request_id
+            else list(_PAIR_NOTIF_PROCS.values())
+        )
+        if not request_id:
+            _PAIR_NOTIF_PROCS.clear()
+    for proc in targets:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+
 def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
     """Shows an interactive pairing notification (works standalone) and opens custom pair UI if configured."""
     def work() -> None:
@@ -255,11 +279,29 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 f"{name} wants to pair",
                 f"Code {code} — approve only if the same code is shown in the app.",
             ]
+            proc: subprocess.Popen | None = None
             try:
-                proc = subprocess.run(cmd, env=qc.wayland_env(), capture_output=True, text=True, timeout=180)
-                chosen = proc.stdout.strip()
+                proc = subprocess.Popen(
+                    cmd,
+                    env=qc.wayland_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                with _PAIR_NOTIF_LOCK:
+                    _PAIR_NOTIF_PROCS[request_id] = proc
+                stdout, _ = proc.communicate(timeout=180)
+                chosen = (stdout or "").strip()
+            except subprocess.TimeoutExpired:
+                if proc is not None:
+                    proc.terminate()
+                return
             except (OSError, subprocess.SubprocessError):
                 return
+            finally:
+                with _PAIR_NOTIF_LOCK:
+                    if _PAIR_NOTIF_PROCS.get(request_id) is proc:
+                        _PAIR_NOTIF_PROCS.pop(request_id, None)
             if chosen == "approve":
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
@@ -327,16 +369,24 @@ def pair_wireless_adb(host_port: str, code: str) -> dict:
     return {**phone_status("Wireless ADB paired! Make sure Wireless Debugging stays on."), "ok": True, "adb_paired": True}
 
 
+def clear_phone_state() -> None:
+    """Clears cached phone telemetry when no paired devices remain."""
+    with _PHONE_LOCK:
+        _phone_path().unlink(missing_ok=True)
+    _adb_cache_path().unlink(missing_ok=True)
+
+
 def phone_status(message: str = "") -> dict:
-    st = _phone_state()
-    app_recent = time.time() - st.get("last_seen", 0) < 45
+    has_paired = bool(sec.list_devices())
+    st = _phone_state() if has_paired else {}
+    app_recent = has_paired and (time.time() - st.get("last_seen", 0) < 45)
     has_app_bat = app_recent and st.get("battery") is not None and int(st.get("battery", -1)) >= 0
     adb = _adb_device(include_battery=not has_app_bat)
-    kde = next((d for d in kde_devices() if d["reachable"]), None)
+    kde = next((d for d in kde_devices() if d["reachable"]), None) if has_paired else None
     modes = [m for m, on in (("HyprLink", app_recent), ("ADB", bool(adb)), ("KDE Connect", bool(kde))) if on]
-    battery = st.get("battery", -1) if has_app_bat else (adb.get("battery") if adb.get("battery") is not None else st.get("battery", -1))
-    charging = bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False)))
-    if not has_app_bat and adb.get("battery") is not None:
+    battery = st.get("battery", -1) if has_app_bat else (adb.get("battery") if adb.get("battery") is not None else (-1 if not has_paired else st.get("battery", -1)))
+    charging = bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False) if has_paired else False))
+    if has_paired and not has_app_bat and adb.get("battery") is not None:
         with _PHONE_LOCK:
             cur = _phone_state()
             if cur.get("battery") != adb["battery"] or bool(cur.get("charging", False)) != charging:
@@ -345,13 +395,14 @@ def phone_status(message: str = "") -> dict:
                 qc.write_json(_phone_path(), cur)
     return {
         "ok": True,
+        "paired": has_paired,
         "connected": bool(modes),
-        "name": st.get("name") or adb.get("name") or (kde["name"] if kde else "") or "Smartphone",
-        "ip": st.get("ip") or adb.get("ip", ""),
-        "battery": battery if battery is not None else -1,
-        "charging": charging,
-        "connection_type": " · ".join(modes) or "Disconnected",
-        "last_seen": st.get("last_seen", 0),
+        "name": (st.get("name") or adb.get("name") or (kde["name"] if kde else "")) if (has_paired or adb) else "",
+        "ip": (st.get("ip") or adb.get("ip", "")) if (has_paired or adb) else "",
+        "battery": battery if (battery is not None and (has_paired or adb)) else -1,
+        "charging": charging if (has_paired or adb) else False,
+        "connection_type": " · ".join(modes) or ("Not paired" if not has_paired else "Disconnected"),
+        "last_seen": st.get("last_seen", 0) if has_paired else 0,
         "action_message": message,
         "ai_available": config.ai_available(),
         "ai_enabled": config.ai_enabled(),

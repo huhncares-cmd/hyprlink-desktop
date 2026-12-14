@@ -54,6 +54,8 @@ def _translate_subcommand(argv: list[str]) -> list[str]:
     if cmd == "ai":
         return {"on": ["--ai-enable"], "enable": ["--ai-enable"], "off": ["--ai-disable"], "disable": ["--ai-disable"], "toggle": ["--ai-toggle"]}.get(sub, ["--info"])
     if cmd == "pair":
+        if sub == "qr":
+            return ["--pair-qr"]
         if sub == "approve" and len(rest) >= 2:
             return ["--pair-approve", rest[1]]
         if sub == "deny" and len(rest) >= 2:
@@ -90,6 +92,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--version", action="version", version=f"hyprlink-desktop {VERSION}")
     p.add_argument("--gui", action="store_true", help="open the Qt6/QML desktop app")
+    p.add_argument("--page", default="", help="with --gui, open a specific page (overview, clipboard, assistant, settings)")
     p.add_argument("--send-file", action="store_true", help="with --gui, open the Send File dialog immediately")
     p.add_argument("--tray", action="store_true", help="run the StatusNotifierItem system-tray icon")
     p.add_argument("--serve", action="store_true", help="run the HTTPS server in the foreground")
@@ -123,8 +126,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vault-devices", action="store_true", help="list paired phones")
     p.add_argument("--vault-revoke", metavar="DEVICE_ID", help="unpair one phone")
     p.add_argument("--pair-requests", action="store_true", help="list pending pairing requests")
+    p.add_argument("--pair-qr", action="store_true", help="start a single-use QR pairing session")
     p.add_argument("--pair-approve", metavar="REQUEST_ID")
     p.add_argument("--pair-deny", metavar="REQUEST_ID")
+    p.add_argument("--vault-lock", action="store_true", help="lock all active Vault sessions")
     p.add_argument("--vault-revoke-all", action="store_true")
     return p
 
@@ -143,7 +148,7 @@ def _handle_daemon_cmd(a: argparse.Namespace) -> bool:
         running = srv.is_running(int(sec.load_config().get("port", sec.DEFAULT_PORT)))
         _out(srv.stop_daemon(disable=True) if running else srv.start_daemon(force=True))
     elif a.logout_all:
-        sec.rotate_secret()
+        sec.logout_all_sessions()
         _out(srv.bridge_info())
     elif a.ai_enable or a.ai_disable or a.ai_toggle:
         new_val = True if a.ai_enable else False if a.ai_disable else (not config.ai_enabled())
@@ -213,11 +218,23 @@ def _handle_vault_cmd(a: argparse.Namespace) -> bool:
         _out({"ok": True, "removed": sec.revoke_devices(a.vault_revoke), "devices": sec.list_devices()})
     elif a.vault_revoke_all:
         _out({"ok": True, "removed": sec.revoke_devices()})
+    elif a.vault_lock:
+        _out({"ok": True, "locked": sec.lock_all_vaults()})
+    elif a.pair_qr:
+        sess = sec.create_pairing_session()
+        if sys.stdout.isatty():
+            from . import qr
+
+            print(qr.to_ascii(sess["uri"]))
+            print(f"\nURI: {sess['uri']}\nExpires in {sess['expires_in']}s")
+        else:
+            _out(sess)
     elif a.pair_requests:
         _out({"ok": True, "requests": sec.pending_pair_requests()})
     elif a.pair_approve or a.pair_deny:
         rid = a.pair_approve or a.pair_deny
         res = sec.decide_pair_request(rid, approve=bool(a.pair_approve))
+        desk.dismiss_pair_notification(rid)
         sec.audit("desktop", "PAIR_APPROVED" if a.pair_approve else "PAIR_DENIED", rid)
         _out(_phone_bundle(res))
     else:
@@ -234,7 +251,7 @@ def main(argv: list[str] | None = None) -> None:
     if a.gui:
         from .gui import run_gui
 
-        raise SystemExit(run_gui(open_send_file=a.send_file))
+        raise SystemExit(run_gui(open_send_file=a.send_file, initial_page=a.page))
     if a.tray:
         from .tray import run_tray
 

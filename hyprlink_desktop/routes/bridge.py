@@ -9,12 +9,13 @@ import subprocess
 from .. import common as qc
 from .. import config
 from .. import desktop as desk
+from .. import policy as pol
 from .. import security as sec
 from .. import terminal as term
 from . import Request, route
 
 
-@route("GET", "/api/v1/calendar")
+@route("GET", "/api/v1/calendar", access="module", module="quick_actions", capability="calendar.read")
 def calendar(r: Request):
     cmd = config.calendar_agent_cmd()
     if not cmd:
@@ -23,7 +24,7 @@ def calendar(r: Request):
     return json.loads(out or "{}")
 
 
-@route("POST", "/api/v1/calendar/event")
+@route("POST", "/api/v1/calendar/event", access="module", module="quick_actions", capability="calendar.write")
 def calendar_event(r: Request):
     cmd = config.calendar_agent_cmd()
     if not cmd:
@@ -33,12 +34,12 @@ def calendar_event(r: Request):
     return json.loads(out or "{}")
 
 
-@route("GET", "/api/v1/kdeconnect")
+@route("GET", "/api/v1/kdeconnect", access="module", module="quick_actions", capability="kdeconnect.list")
 def kdeconnect(r: Request):
     return {"ok": True, "devices": desk.kde_devices()}
 
 
-@route("POST", "/api/v1/kdeconnect/push")
+@route("POST", "/api/v1/kdeconnect/push", access="module", module="quick_actions", capability="kdeconnect.push")
 def kdeconnect_push(r: Request):
     res = desk.kde_push(
         str(r.b("device_id") or ""),
@@ -49,7 +50,7 @@ def kdeconnect_push(r: Request):
     return (200 if res.get("ok") else 400), res
 
 
-@route("GET", "/api/v1/clipboard", module="clipboard", strict_vault=True)
+@route("GET", "/api/v1/clipboard", access="module", module="clipboard", capability="clipboard.read")
 def clipboard(r: Request):
     item = desk.read_clipboard_item()
     history = desk.clipboard_history()
@@ -71,7 +72,7 @@ def clipboard(r: Request):
     }
 
 
-@route("GET", "/api/v1/clipboard/media", module="clipboard", strict_vault=True)
+@route("GET", "/api/v1/clipboard/media", access="module", module="clipboard", capability="clipboard.media")
 def clipboard_media(r: Request):
     found = desk.clipboard_media_file(r.q("id"))
     if not found:
@@ -80,7 +81,7 @@ def clipboard_media(r: Request):
     r.h.send_bytes(200, path.read_bytes(), mime, {"Content-Disposition": qc.content_disposition("inline", name)})
 
 
-@route("POST", "/api/v1/clipboard", module="clipboard", strict_vault=True)
+@route("POST", "/api/v1/clipboard", access="module", module="clipboard", capability="clipboard.write")
 def clipboard_set(r: Request):
     action = str(r.b("action") or "")
     if action in ("pin", "delete", "clear"):
@@ -121,7 +122,7 @@ def clipboard_set(r: Request):
     }
 
 
-@route("POST", "/api/v1/share", module="files", strict_vault=True)
+@route("POST", "/api/v1/share", access="module", module="files", capability="files.share")
 def share(r: Request):
     result: dict = {"ok": True}
     open_after = bool(r.b("open_on_desktop", True))
@@ -133,7 +134,8 @@ def share(r: Request):
             desk.xdg_open(str(dest))
     text = str(r.b("text") or "").strip()
     if text:
-        desk.write_clipboard(text)
+        if pol.feature_allowed(r.auth, "clipboard"):
+            desk.write_clipboard(text)
         url = next((w for w in text.split() if w.startswith(("https://", "http://"))), "")
         if open_after and url:
             desk.xdg_open(url)
@@ -143,7 +145,7 @@ def share(r: Request):
     return result
 
 
-@route("GET", "/api/v1/push/file", module="files", strict_vault=True)
+@route("GET", "/api/v1/push/file", access="module", module="files", capability="files.pull")
 def push_file(r: Request):
     path = desk.pushed_file(r.q("id"))
     if not path:
@@ -151,27 +153,27 @@ def push_file(r: Request):
     r.h.send_file(path)
 
 
-@route("POST", "/api/v1/phone/notification", module="notifications")
+@route("POST", "/api/v1/phone/notification", access="module", module="notifications", capability="notifications.ingest")
 def phone_notification(r: Request):
     return desk.handle_phone_notification(r.body)
 
 
-@route("GET", "/api/v1/phone/notifications", module="notifications")
+@route("GET", "/api/v1/phone/notifications", access="module", module="notifications", capability="notifications.read")
 def phone_notifications_list(r: Request):
     return {"ok": True, "notifications": desk.phone_notifications()}
 
 
-@route("POST", "/api/v1/phone/scrcpy", module="scrcpy", strict_vault=True)
+@route("POST", "/api/v1/phone/scrcpy", access="module", module="scrcpy", capability="scrcpy.launch")
 def phone_scrcpy(r: Request):
     return desk.launch_scrcpy(str(r.b("package") or ""), str(r.b("app_name") or ""))
 
 
-@route("POST", "/api/v1/phone/reply", module="notifications")
+@route("POST", "/api/v1/phone/reply", access="module", module="notifications", capability="notifications.reply")
 def phone_reply(r: Request):
     return desk.queue_phone_reply(str(r.b("key") or ""), str(r.b("text") or ""))
 
 
-@route("POST", "/api/v1/phone/action", module="notifications")
+@route("POST", "/api/v1/phone/action", access="module", module="notifications", capability="notifications.action")
 def phone_action(r: Request):
     try:
         idx = int(r.b("index", -1))
@@ -180,12 +182,12 @@ def phone_action(r: Request):
     return desk.queue_phone_action(str(r.b("key") or ""), idx)
 
 
-@route("POST", "/api/v1/phone/dismiss", module="notifications")
+@route("POST", "/api/v1/phone/dismiss", access="module", module="notifications", capability="notifications.dismiss")
 def phone_dismiss(r: Request):
     return desk.queue_phone_dismiss(str(r.b("key") or ""))
 
 
-@route("GET", "/api/v1/phone/actions/wait")
+@route("GET", "/api/v1/phone/actions/wait", access="module", module="notifications", capability="notifications.wait")
 def phone_actions_wait(r: Request):
     try:
         timeout = float(r.q("timeout", "25"))
@@ -199,7 +201,7 @@ def _term(r: Request):
     return sess if sess and sess.alive else None
 
 
-@route("POST", "/api/v1/term/open", vault=True, module="terminal")
+@route("POST", "/api/v1/term/open", access="module", module="terminal", capability="terminal.open")
 def term_open(r: Request):
     existing = term.get(str(r.b("id") or ""))
     sess = term.open_session(int(r.b("cols") or 80), int(r.b("rows") or 24), str(r.b("id") or ""))
@@ -208,7 +210,7 @@ def term_open(r: Request):
     return {"ok": True, **sess.info()}
 
 
-@route("GET", "/api/v1/term/stream", vault=True, module="terminal")
+@route("GET", "/api/v1/term/stream", access="module", module="terminal", capability="terminal.stream")
 def term_stream(r: Request):
     sess = term.get(r.q("id"))
     if not sess:
@@ -225,8 +227,10 @@ def term_stream(r: Request):
     h.send_header("Connection", "close")
     h.end_headers()
     try:
-        while h.vault_open({}):
-            data, offset = sess.read(offset, 15)
+        while pol.is_stream_authorized(r.auth, r.policy):
+            data, offset = sess.read(offset, 5)
+            if not pol.is_stream_authorized(r.auth, r.policy):
+                break
             if data:
                 h.wfile.write(f'data: {{"o": {offset}, "d": "{base64.b64encode(data).decode()}"}}\n\n'.encode())
             elif not sess.alive:
@@ -240,7 +244,7 @@ def term_stream(r: Request):
         pass
 
 
-@route("POST", "/api/v1/term/input", vault=True, module="terminal")
+@route("POST", "/api/v1/term/input", access="module", module="terminal", capability="terminal.input")
 def term_input(r: Request):
     sess = _term(r)
     if not sess:
@@ -249,7 +253,7 @@ def term_input(r: Request):
     return {"ok": True}
 
 
-@route("POST", "/api/v1/term/resize", vault=True, module="terminal")
+@route("POST", "/api/v1/term/resize", access="module", module="terminal", capability="terminal.resize")
 def term_resize(r: Request):
     sess = _term(r)
     if not sess:
@@ -258,7 +262,7 @@ def term_resize(r: Request):
     return {"ok": True}
 
 
-@route("POST", "/api/v1/term/close", vault=True, module="terminal")
+@route("POST", "/api/v1/term/close", access="module", module="terminal", capability="terminal.close")
 def term_close(r: Request):
     closed = term.close_session(str(r.b("id") or ""))
     if closed:
@@ -266,12 +270,12 @@ def term_close(r: Request):
     return {"ok": True, "closed": closed}
 
 
-@route("GET", "/api/v1/files", vault=True, module="files")
+@route("GET", "/api/v1/files", access="module", module="files", capability="files.list")
 def files(r: Request):
     return desk.list_directory(r.q("dir"))
 
 
-@route("GET", "/api/v1/files/download", vault=True, module="files")
+@route("GET", "/api/v1/files/download", access="module", module="files", capability="files.download")
 def file_download(r: Request):
     path = desk.safe_user_path(r.q("path"))
     if not path or not path.is_file():
@@ -279,7 +283,7 @@ def file_download(r: Request):
     r.h.send_file(path)
 
 
-@route("POST", "/api/v1/files/upload", vault=True, module="files")
+@route("POST", "/api/v1/files/upload", access="module", module="files", capability="files.upload")
 def file_upload(r: Request):
     data = base64.b64decode(str(r.b("data_base64"))) if r.b("data_base64") else str(r.b("text") or "").encode()
     dest = desk.save_incoming_file(str(r.b("filename") or ""), data)
@@ -289,7 +293,7 @@ def file_upload(r: Request):
     return {"ok": True, "filename": dest.name, "path": str(dest), "size": len(data)}
 
 
-@route("POST", "/api/v1/files/open", vault=True, module="files")
+@route("POST", "/api/v1/files/open", access="module", module="files", capability="files.open")
 def file_open(r: Request):
     target = str(r.b("path") or r.b("url") or "").strip()
     if not target.startswith(("https://", "http://")):

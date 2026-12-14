@@ -19,6 +19,7 @@ from . import common as qc
 from . import config
 from . import desktop as desk
 from . import security as sec
+from .version import VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +219,7 @@ class HyprLinkTray:
         def sep(mid: int):
             return (mid, {"type": GLib.Variant("s", "separator"), "visible": GLib.Variant("b", True)})
 
+        has_paired = bool(sec.list_devices())
         rows: list[tuple[int, dict[str, Any]]] = [
             item(1, summary, enabled=False),
         ]
@@ -228,20 +230,28 @@ class HyprLinkTray:
         rows.extend([
             sep(10),
             item(11, "Open HyprLink", icon="preferences-system"),
-            item(12, "Send File to Phone…", icon="mail-send"),
-            item(13, "Send Clipboard to Phone", icon="edit-paste"),
-            item(14, "Phone Screen (scrcpy)", icon="phone"),
-            item(15, "Ring Phone", icon="audio-volume-high"),
-            sep(20),
-            item(21, "Copy TLS Fingerprint", icon="security-high"),
-            item(23, "Phone Notification Popups", toggle_state=1 if config.phone_notifications_enabled() else 0),
+            item(24, "Pair Phone (QR)…", icon="security-high"),
         ])
-        if caps.get("ai_available"):
-            rows.append(item(22, "AI Assistant on Phone", toggle_state=1 if caps.get("ai") else 0))
+        if has_paired:
+            rows.extend([
+                item(12, "Send File to Phone…", icon="mail-send"),
+                item(13, "Send Clipboard to Phone", icon="edit-paste"),
+                item(14, "Phone Screen (scrcpy)", icon="phone"),
+                item(15, "Ring Phone", icon="audio-volume-high"),
+                sep(20),
+                item(25, "Lock All Vaults", icon="system-lock-screen"),
+                item(23, "Phone Notification Popups", toggle_state=1 if config.phone_notifications_enabled() else 0),
+            ])
+            if caps.get("ai_available"):
+                rows.append(item(22, "AI Assistant on Phone", toggle_state=1 if caps.get("ai") else 0))
+        else:
+            rows.append(item(14, "Phone Screen (ADB)", icon="phone"))
         rows.extend([
             sep(30),
             item(31, "Restart Bridge", icon="view-refresh"),
             item(32, "Stop Bridge", icon="application-exit"),
+            sep(33),
+            item(34, f"HyprLink Desktop v{VERSION}", enabled=False),
         ])
         return rows
 
@@ -281,10 +291,13 @@ class HyprLinkTray:
                     _launch_gui()
             elif item_id == 15:
                 desk.phone_ping()
-            elif item_id == 21:
-                fp = sec.ensure_tls()[2]
-                desk.write_clipboard(fp)
-                qc.notify("HyprLink", "TLS SHA-256 fingerprint copied to clipboard.")
+            elif item_id == 24:
+                sec.create_pairing_session()
+                _launch_gui("--page=overview")
+            elif item_id == 25:
+                sec.lock_all_vaults()
+                sec.audit("tray", "VAULT_LOCKED")
+                qc.notify("HyprLink", "All active Vault sessions locked.")
             elif item_id == 22:
                 config.set_ai_enabled(not config.ai_enabled())
                 self._bump_layout()

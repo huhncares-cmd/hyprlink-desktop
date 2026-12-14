@@ -23,7 +23,10 @@ class IsolatedEnvTestCase(unittest.TestCase):
         os.environ["HYPRLINK_DATA_DIR"] = str(self.tmp / "data")
         os.environ["HYPRLINK_RUNTIME_DIR"] = str(self.tmp / "runtime")
         qc._HYPR_LUA_DETECTED = None
-        sec._PAM_CACHE.clear()
+        sec._CHALLENGES.clear()
+        from hyprlink_desktop import routes
+
+        routes.LIMITER._buckets.clear()
 
     def tearDown(self) -> None:
         for k, v in self._orig_env.items():
@@ -32,5 +35,5 @@ class IsolatedEnvTestCase(unittest.TestCase):
             else:
                 os.environ[k] = v
         qc._HYPR_LUA_DETECTED = None
-        sec._PAM_CACHE.clear()
+        sec._CHALLENGES.clear()
         self._tmp.cleanup()

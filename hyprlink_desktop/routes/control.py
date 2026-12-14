@@ -13,21 +13,22 @@ from pathlib import Path
 from .. import common as qc
 from .. import config
 from .. import desktop as desk
+from .. import policy as pol
 from .. import security as sec
 from . import MEDIA_ACTION_ALIASES, Request, chat_busy, route
 
 
-@route("GET", "/api/v1/theme")
+@route("GET", "/api/v1/theme", access="device", capability="theme.read")
 def theme(r: Request):
     return {"ok": True, "theme": desk.theme_palette()}
 
 
-@route("GET", "/api/v1/media", module="media")
+@route("GET", "/api/v1/media", access="module", module="media", capability="media.read")
 def media(r: Request):
     return desk.media_state()
 
 
-@route("GET", "/api/v1/media/wait")
+@route("GET", "/api/v1/media/wait", access="device", capability="media.wait")
 def media_wait(r: Request):
     battery, charging = r.q("battery"), r.q("charging").lower()
     if battery.isdigit() or charging in ("1", "true", "0", "false") or r.q("model"):
@@ -47,17 +48,18 @@ def media_wait(r: Request):
         clip_seq = int(r.q("clip_seq", "-1"))
     except ValueError:
         clip_seq = -1
-    allow_clip = config.module_enabled("clipboard") and (r.h.vault_open({}) or not config.strict_vault_enabled())
+    allow_media = pol.feature_allowed(r.auth, "media")
+    allow_clip = pol.feature_allowed(r.auth, "clipboard")
     return desk.wait_for_media_change(
         r.q("since")[:32],
         timeout,
         clip_seq,
-        include_media=config.module_enabled("media"),
+        include_media=allow_media,
         include_clipboard=allow_clip,
     )
 
 
-@route("GET", "/api/v1/media/art", module="media")
+@route("GET", "/api/v1/media/art", access="module", module="media", capability="media.art")
 def media_art(r: Request):
     art = desk.media_art()
     if not art:
@@ -65,7 +67,7 @@ def media_art(r: Request):
     r.h.send_bytes(200, art[0], art[1])
 
 
-@route("POST", "/api/v1/media", module="media")
+@route("POST", "/api/v1/media", access="module", module="media", capability="media.control")
 def media_control(r: Request):
     volume, position = r.b("volume", None), r.b("position", None)
     return desk.media_control(
@@ -75,24 +77,23 @@ def media_control(r: Request):
     )
 
 
-@route("GET", "/api/v1/display", module="media")
+@route("GET", "/api/v1/display", access="module", module="media", capability="display.read")
 def display(r: Request):
     return {"ok": True, "brightness": desk.brightness()}
 
 
-@route("POST", "/api/v1/display", module="media")
+@route("POST", "/api/v1/display", access="module", module="media", capability="display.write")
 def display_set(r: Request):
     return {"ok": True, "brightness": desk.brightness(int(r.b("brightness", 50)))}
 
 
-@route("POST", "/api/v1/input/mouse", strict_vault=True)
+@route("POST", "/api/v1/input/mouse", access="device", capability="input.mouse")
 def input_mouse(r: Request):
     is_screen_click = r.b("norm_x", None) is not None and r.b("norm_y", None) is not None
-    if is_screen_click:
-        if not (config.module_enabled("screen") or config.module_enabled("trackpad")):
-            return 403, {"ok": False, "feature_disabled": True, "module": "screen", "error": "Live screen input is disabled on desktop."}
-    elif not config.module_enabled("trackpad"):
-        return 403, {"ok": False, "feature_disabled": True, "module": "trackpad", "error": "Trackpad is disabled on desktop."}
+    target_mod = "screen" if (is_screen_click and config.module_enabled("screen")) else "trackpad"
+    deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module=target_mod)
+    if deny is not None:
+        return deny
     ok, coords = True, None
     if is_screen_click:
         coords = desk.move_cursor_normalized(float(r.b("norm_x")), float(r.b("norm_y")), str(r.b("output") or "")[:32] or None)
@@ -109,7 +110,7 @@ def input_mouse(r: Request):
     return {"ok": ok, "coords": coords}
 
 
-@route("POST", "/api/v1/input/keyboard", module="keyboard", strict_vault=True)
+@route("POST", "/api/v1/input/keyboard", access="module", module="keyboard", capability="input.keyboard")
 def input_keyboard(r: Request):
     mods = r.b("modifiers", None) or r.b("mods", None) or []
     ok = True
@@ -122,12 +123,12 @@ def input_keyboard(r: Request):
     return {"ok": ok}
 
 
-@route("GET", "/api/v1/macros", module="macropad", strict_vault=True)
+@route("GET", "/api/v1/macros", access="module", module="macropad", capability="macros.read")
 def get_macros(r: Request):
     return {"ok": True, "macros": desk.list_macros()}
 
 
-@route("POST", "/api/v1/macros", module="macropad", strict_vault=True)
+@route("POST", "/api/v1/macros", access="module", module="macropad", capability="macros.write")
 def post_macros(r: Request):
     act = str(r.b("action") or "save").strip().lower()
     if act == "delete":
@@ -135,24 +136,29 @@ def post_macros(r: Request):
     return {"ok": True, "macros": desk.save_macro(r.body)}
 
 
-@route("POST", "/api/v1/desktop/action")
+@route("POST", "/api/v1/desktop/action", access="device", capability="desktop.action")
 def desktop_action(r: Request):
+    """Enforces centralized module & Vault authorization STRICTLY BEFORE executing any desktop action."""
     action = str(r.b("action") or "").strip()
     if action in MEDIA_ACTION_ALIASES:
-        if not (config.module_enabled("media") or config.module_enabled("quick_actions")):
-            return 403, {"ok": False, "feature_disabled": True, "module": "media", "error": "Media controls are disabled on desktop."}
+        target_mod = "media" if config.module_enabled("media") else "quick_actions"
+    elif action.startswith("workspace_") and action[10:].isdigit():
+        target_mod = "workspaces"
+    else:
+        target_mod = "quick_actions"
+
+    deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module=target_mod)
+    if deny is not None:
+        return deny
+
+    if action in MEDIA_ACTION_ALIASES:
         desk.media_control(MEDIA_ACTION_ALIASES[action])
         return {"ok": True, "action": action}
-    if config.strict_vault_enabled() and not r.h.vault_open(r.body):
-        return 403, {"ok": False, "requires_2fa": True, "shell_locked": True, "error": "Vault is locked (Strict Vault)."}
     if action.startswith("workspace_") and action[10:].isdigit():
-        if not config.module_enabled("workspaces"):
-            return 403, {"ok": False, "feature_disabled": True, "module": "workspaces", "error": "Workspaces are disabled on desktop."}
         ws = int(action[10:])
         if 1 <= ws <= 10:
             return {"ok": qc.hypr_action("workspace", workspace=ws), "action": action}
-    if not config.module_enabled("quick_actions"):
-        return 403, {"ok": False, "feature_disabled": True, "module": "quick_actions", "error": "Quick actions are disabled on desktop."}
+        return 400, {"ok": False, "error": "Workspace out of range"}
     if action in ("monitors_on", "fullscreen", "close_window"):
         return {"ok": qc.hypr_action(action), "action": action}
     actions_map = config.desktop_actions_map()
@@ -166,17 +172,17 @@ def desktop_action(r: Request):
     }
 
 
-@route("GET", "/api/v1/windows", module="windows", strict_vault=True)
+@route("GET", "/api/v1/windows", access="module", module="windows", capability="windows.read")
 def windows(r: Request):
     return {"ok": True, "windows": desk.hypr_windows(), "processes": desk.top_processes()}
 
 
-@route("POST", "/api/v1/windows/action", module="windows", strict_vault=True)
+@route("POST", "/api/v1/windows/action", access="module", module="windows", capability="windows.action")
 def window_action(r: Request):
     action = str(r.b("action") or "")
     if action == "kill_process":
-        if not r.h.vault_open(r.body):
-            return 403, {"ok": False, "requires_2fa": True, "error": "Vault is locked."}
+        if not r.auth.vault_unlocked:
+            return 403, {"ok": False, "requires_2fa": True, "requires_vault": True, "error": "Vault is locked."}
         pid = int(r.b("pid") or 0)
         proc = Path(f"/proc/{pid}")
         if pid <= 1 or not proc.exists() or proc.stat().st_uid != os.getuid():
@@ -190,12 +196,12 @@ def window_action(r: Request):
     return {"ok": True, "action": action, "windows": desk.hypr_windows(), "processes": desk.top_processes()}
 
 
-@route("GET", "/api/v1/system", module="windows", strict_vault=True)
+@route("GET", "/api/v1/system", access="module", module="windows", capability="system.info")
 def system(r: Request):
     return {"ok": True, "busy": chat_busy(), **desk.system_info()}
 
 
-@route("GET", "/api/v1/screenshot.jpg", vault=True, module="screen")
+@route("GET", "/api/v1/screenshot.jpg", access="module", module="screen", capability="screen.screenshot")
 def screenshot(r: Request):
     try:
         scale, quality = float(r.q("scale", "1")), int(r.q("q", "75"))
@@ -207,7 +213,7 @@ def screenshot(r: Request):
     r.h.send_bytes(200, data, "image/jpeg")
 
 
-@route("GET", "/api/v1/screen/stream", vault=True, module="screen")
+@route("GET", "/api/v1/screen/stream", access="module", module="screen", capability="screen.stream")
 def screen_stream(r: Request):
     try:
         scale = float(r.q("scale", "0.75"))
@@ -237,7 +243,7 @@ def screen_stream(r: Request):
     out_name = str(mon["name"]) if mon else None
     eff_scale = desk._fast_grim_scale(mon, scale)
     last_mon_check = time.monotonic()
-    last_vault_check = last_mon_check
+    last_auth_check = last_mon_check
 
     def capture(name: str | None, sc: float) -> bytes | None:
         return desk.screenshot_jpeg(sc, quality, None, env=env, resolved_output=name, snap_scale=False)
@@ -247,9 +253,9 @@ def screen_stream(r: Request):
         try:
             while True:
                 t0 = time.monotonic()
-                if t0 - last_vault_check >= 3.0:
-                    last_vault_check = t0
-                    if not h.vault_open({}):
+                if t0 - last_auth_check >= 2.0:
+                    last_auth_check = t0
+                    if not pol.is_stream_authorized(r.auth, r.policy):
                         break
                 if output_req == "focused" and t0 - last_mon_check >= 1.5:
                     last_mon_check = t0
@@ -279,7 +285,7 @@ def screen_stream(r: Request):
             pass
 
 
-@route("GET", "/api/v1/audio/stream", vault=True, module="screen")
+@route("GET", "/api/v1/audio/stream", access="module", module="screen", capability="screen.audio")
 def audio_stream(r: Request):
     try:
         rate = max(16000, min(48000, int(r.q("rate", "48000"))))
@@ -305,13 +311,13 @@ def audio_stream(r: Request):
     h.end_headers()
 
     chunk_size = max(1024, (rate * channels * 2) // 50)
-    last_vault_check = time.monotonic()
+    last_auth_check = time.monotonic()
     try:
         while True:
             now = time.monotonic()
-            if now - last_vault_check >= 4.0:
-                last_vault_check = now
-                if not h.vault_open({}):
+            if now - last_auth_check >= 2.0:
+                last_auth_check = now
+                if not pol.is_stream_authorized(r.auth, r.policy):
                     break
             data = proc.stdout.read(chunk_size)
             if not data:
