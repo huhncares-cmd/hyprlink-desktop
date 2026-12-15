@@ -283,11 +283,16 @@ def handle_phone_notification(payload: dict) -> dict:
         try:
             with _NOTIF_LOCK:
                 old = _NOTIF_PROCS.pop(key, None)
-            if old is not None and old.poll() is None:
-                try:
-                    old.terminate()
-                except OSError:
-                    pass
+                evicted: list[subprocess.Popen] = []
+                while len(_NOTIF_PROCS) >= 12:
+                    oldest_key = next(iter(_NOTIF_PROCS))
+                    evicted.append(_NOTIF_PROCS.pop(oldest_key))
+            for stale_proc in ([old] if old is not None else []) + evicted:
+                if stale_proc.poll() is None:
+                    try:
+                        stale_proc.terminate()
+                    except OSError:
+                        pass
             proc = subprocess.Popen(
                 cmd, env=qc.wayland_env(),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,

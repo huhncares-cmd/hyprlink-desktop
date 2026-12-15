@@ -281,6 +281,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 text: Api.liveStatus || "Thinking…"
+                textFormat: Text.PlainText
                 font.family: Theme.fontSans; font.pixelSize: 12; color: Theme.accent
                 elide: Text.ElideRight
             }

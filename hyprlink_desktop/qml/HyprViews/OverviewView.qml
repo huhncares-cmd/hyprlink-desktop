@@ -330,6 +330,7 @@ Flickable {
                             spacing: 8
                             Text {
                                 text: Api.phone.name || "Smartphone"
+                                textFormat: Text.PlainText
                                 font.family: Theme.fontSans
                                 font.pixelSize: 16
                                 font.weight: Font.DemiBold
@@ -976,6 +977,7 @@ Flickable {
                                             spacing: 6
                                             Text {
                                                 text: modelData.name || "Android Device"
+                                                textFormat: Text.PlainText
                                                 font.family: Theme.fontSans
                                                 font.pixelSize: 12
                                                 font.weight: Font.DemiBold

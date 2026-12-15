@@ -1,4 +1,4 @@
-"""Comprehensive security regression tests covering every finding in the HyprLink Security Audit."""
+"""Security regression tests for Vault policy enforcement, pairing, AI command approvals, and sessions."""
 
 from __future__ import annotations
 
@@ -349,7 +349,7 @@ class SecurityRegressionTests(IsolatedEnvTestCase):
         self.assertFalse(cfg["system_actions"])
         self.assertFalse(cfg["memory_writes"])
 
-    # 6. Second security review regressions
+    # 6. Module isolation, fail-closed routing, single-use approvals & global sign-out
     def test_disabled_or_vaulted_modules_cannot_be_bypassed_via_fallbacks(self) -> None:
         # Media disabled -> media actions in /api/v1/desktop/action MUST fail 403 (never fall back to quick_actions)
         config.set_module_enabled("quick_actions", True)

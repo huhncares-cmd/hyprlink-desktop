@@ -254,6 +254,7 @@ ApplicationWindow {
                             Text {
                                 Layout.fillWidth: true
                                 text: Api.phone.name || "Phone"
+                                textFormat: Text.PlainText
                                 font.family: Theme.fontSans
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold

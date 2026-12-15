@@ -127,9 +127,9 @@ def auth_device_verify(r: Request):
         "token_type": "Bearer",
         "device_id": device_id,
         "expires_in": sec.SESSION_TTL,
-        "hostname": socket.gethostname(),
     }
     if not config.strict_vault_enabled():
+        payload["hostname"] = socket.gethostname()
         payload["username"] = sec.CURRENT_USER
         payload["uid"] = os.getuid()
     return payload

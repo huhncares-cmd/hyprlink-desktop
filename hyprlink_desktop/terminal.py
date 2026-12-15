@@ -14,6 +14,7 @@ import fcntl
 import os
 import pwd
 import secrets
+import select
 import signal
 import struct
 import subprocess
@@ -99,11 +100,22 @@ class TerminalSession:
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self) -> None:
-        while True:
-            fd = self.fd
+        while self.alive:
+            with self._fd_lock:
+                fd = self.fd
             if fd is None:
-                chunk = b""
-            else:
+                break
+            try:
+                ready, _, _ = select.select([fd], [], [], 0.25)
+            except (OSError, ValueError):
+                break
+            if not ready:
+                if self._proc.poll() is not None:
+                    break
+                continue
+            with self._fd_lock:
+                if self.fd != fd or not self.alive:
+                    break
                 try:
                     chunk = os.read(fd, 65536)
                 except OSError:
@@ -119,6 +131,9 @@ class TerminalSession:
                     del self._buf[:overflow]
                     self._base += overflow
                 self._cond.notify_all()
+        with self._cond:
+            self.alive = False
+            self._cond.notify_all()
         try:
             self.exit_code = self._proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -201,13 +216,6 @@ class TerminalSession:
                     if self._proc.poll() is None:
                         self._terminate_pg(sig)
             threading.Thread(target=_escalate, daemon=True).start()
-        with self._fd_lock:
-            if self.fd is not None:
-                try:
-                    os.close(self.fd)
-                except OSError:
-                    pass
-                self.fd = None
 
     def info(self) -> dict:
         return {

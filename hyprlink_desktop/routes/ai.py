@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import time
 
@@ -30,9 +31,9 @@ def chat(r: Request):
     # Only allow safe provider/model selection from remote devices (security flags are desktop-only)
     overrides = {k: r.body[k] for k in REMOTE_CONFIG_KEYS if k in r.body}
     if overrides:
-        run_agent(["--save-config", json.dumps(overrides)])
-    args = ["--send", prompt] + (["--session", str(r.b("session_id"))] if r.b("session_id") else [])
-    notify_kde = bool(r.b("kde_notify", False))
+        run_agent([f"--save-config={json.dumps(overrides)}"])
+    args = [f"--send={prompt}"] + ([f"--session={r.b('session_id')}"] if r.b("session_id") else [])
+    notify_kde = bool(r.b("kde_notify", False)) and pol.feature_allowed(r.auth, "quick_actions")
 
     def work() -> dict:
         with CHAT_LOCK:
@@ -85,12 +86,20 @@ def stream(r: Request):
             raw = ""
         msg = None
         if raw and raw != last:
-            last, msg = raw, {"type": "live", **json.loads(raw)}
+            try:
+                live_data = json.loads(raw)
+            except ValueError:
+                live_data = None
+            if isinstance(live_data, dict):
+                last, msg = raw, {"type": "live", **live_data}
         elif not raw:
             msg = {"type": "idle", "busy": chat_busy()}
         if msg:
-            h.wfile.write(f"data: {json.dumps(msg, ensure_ascii=False)}\n\n".encode())
-            h.wfile.flush()
+            try:
+                h.wfile.write(f"data: {json.dumps(msg, ensure_ascii=False)}\n\n".encode())
+                h.wfile.flush()
+            except (OSError, ssl.SSLError):
+                break
         time.sleep(0.5)
 
 
@@ -101,17 +110,18 @@ def clear_chat(r: Request):
 
 @route("GET", "/api/v1/sessions", access="module", module="ai", capability="ai.sessions.read")
 def sessions(r: Request):
-    return run_agent(["--sessions", "--query", r.q("q")[:200]], timeout=15)
+    return run_agent(["--sessions", f"--query={r.q('q')[:200]}"], timeout=15)
 
 
 @route("POST", "/api/v1/sessions", access="module", module="ai", capability="ai.sessions.write")
 def session_action(r: Request):
     sid = str(r.b("id") or "")
+    rename_payload = json.dumps({"id": sid, "title": str(r.b("title") or "")[:80]})
     args = {
         "new": ["--session-new"],
-        "switch": ["--session-switch", sid],
-        "delete": ["--session-delete", sid],
-        "rename": ["--session-rename", sid, str(r.b("title") or "")[:80]],
+        "switch": [f"--session-switch={sid}"],
+        "delete": [f"--session-delete={sid}"],
+        "rename": [f"--session-rename-json={rename_payload}"],
     }.get(str(r.b("action")))
     if not args or (args[0] != "--session-new" and not sid):
         return 400, {"ok": False, "error": "Unknown session action"}
@@ -126,7 +136,7 @@ def ai_config(r: Request):
             "ok": False,
             "error": "AI security permissions can only be changed in the Desktop app.",
         }
-    return public_ai_state(run_agent(["--save-config", json.dumps(safe_patch)]))
+    return public_ai_state(run_agent([f"--save-config={json.dumps(safe_patch)}"]))
 
 
 @route("POST", "/api/v1/models/fetch", access="module", module="ai", capability="ai.models")
@@ -141,10 +151,11 @@ def memory_list(r: Request):
 
 @route("POST", "/api/v1/memory", access="module", module="ai", capability="ai.memory.write")
 def memory_save(r: Request):
-    res = run_agent(["--save-memory", json.dumps({"title": r.b("title"), "content": r.b("content")})], timeout=10)
+    payload = json.dumps({"title": r.b("title"), "content": r.b("content")})
+    res = run_agent([f"--save-memory={payload}"], timeout=10)
     return (200 if res.get("ok") else 400), res
 
 
 @route("POST", "/api/v1/memory/delete", access="module", module="ai", capability="ai.memory.delete")
 def memory_delete(r: Request):
-    return run_agent(["--delete-memory", str(r.b("filename") or "")], timeout=10)
+    return run_agent([f"--delete-memory={str(r.b('filename') or '')}"], timeout=10)

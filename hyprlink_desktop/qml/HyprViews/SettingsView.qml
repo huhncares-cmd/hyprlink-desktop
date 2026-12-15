@@ -517,7 +517,7 @@ Flickable {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Advertise this PC via UDP broadcast and include username/IPs in /api/v1/health"
+                            text: "Advertise this PC via UDP broadcast on the configured listen interface"
                             font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
                             elide: Text.ElideRight
                         }

@@ -10,6 +10,7 @@ HyprLink is designed to be a powerful LAN desktop companion for Hyprland without
 - **Transport security:** Every connection uses HTTPS (TLS 1.2+) with an automatically generated EC P-256 certificate. The Android app **never** performs blind TOFU acceptance; the certificate SHA-256 fingerprint is transferred out-of-band via the desktop's pairing QR code and strictly pinned before the first HTTPS request. Both Dart (`HyprApiClient`) and Kotlin (`BridgeHttp`) fail closed on non-`https://` URLs, missing pins, and HTTP redirects.
 - **Minimal unauthenticated surface:** `GET /api/v1/health` returns only liveness and protocol version (no Linux username, LAN IPs, or capability dump). Unauthenticated `GET /apk` has been removed (signed release APKs are published via GitHub Releases). Plain HTTP requests receive a `308` redirect to HTTPS with strict `Host` and path validation; UDP discovery binds to the configured listen address and is disabled on loopback.
 - **Firewall recommendation:** Restrict TCP port `8765` (and optional UDP discovery port `8766`) to trusted home/VPN subnets on untrusted public networks.
+- **Local `/dev/uinput` scope:** The optional `70-hyprlink-uinput.rules` udev rule uses `TAG+="uaccess"` (granting access only to the active console seat, not world-writable `0666` or an `input` group). Note that on a standard Linux desktop, any unsandboxed process running as the active user can still open `/dev/uinput` to inject synthetic input events.
 
 ---
 

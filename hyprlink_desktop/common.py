@@ -159,7 +159,10 @@ def is_hyprland_lua() -> bool:
 def build_hypr_command(action: str, **params) -> list[list[str]]:
     """Builds one or more hyprctl commands for both Lua and classic Hyprland configs."""
     use_lua = is_hyprland_lua()
-    addr = str(params.get("address") or "")
+    raw_addr = str(params.get("address") or "")
+    addr = raw_addr if re.fullmatch(r"0x[0-9a-fA-F]+", raw_addr) else ""
+    if raw_addr and not addr:
+        return []
     ws = max(1, min(10, int(params.get("workspace") or 1)))
 
     if use_lua:
@@ -228,7 +231,7 @@ def hypr_json(what: str):
 def notify(title: str, body: str = "") -> None:
     if shutil.which("notify-send"):
         subprocess.Popen(
-            ["notify-send", "-a", "HyprLink", title[:80], body[:240]],
+            ["notify-send", "-a", "HyprLink", "--", title[:80], body[:240]],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=wayland_env(),

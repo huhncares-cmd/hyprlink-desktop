@@ -162,6 +162,7 @@ def main() -> None:
     p.add_argument("--session-switch")
     p.add_argument("--session-delete")
     p.add_argument("--session-rename", nargs=2, metavar=("ID", "TITLE"))
+    p.add_argument("--session-rename-json")
     p.add_argument("--oauth-login", action="store_true")
     p.add_argument("--save-config")
     p.add_argument("--list-memories", action="store_true")
@@ -191,7 +192,7 @@ def main() -> None:
         out(delete_memory_entry(a.delete_memory))
     elif a.sessions:
         out({"ok": True, "sessions": list_sessions(a.query)})
-    elif a.clear or a.session_new or a.session_switch or a.session_delete or a.session_rename:
+    elif a.clear or a.session_new or a.session_switch or a.session_delete or a.session_rename or a.session_rename_json:
         if a.clear:
             save_history([])
         elif a.session_new:
@@ -204,6 +205,13 @@ def main() -> None:
             delete_session(a.session_delete)
         elif a.session_rename:
             rename_session(*a.session_rename)
+        elif a.session_rename_json:
+            try:
+                rdata = json.loads(a.session_rename_json)
+                if isinstance(rdata, dict) and rdata.get("id"):
+                    rename_session(str(rdata["id"]), str(rdata.get("title") or "")[:80])
+            except ValueError:
+                pass
         out(state_payload())
     elif a.fetch_models:
         out(state_payload(models=True))

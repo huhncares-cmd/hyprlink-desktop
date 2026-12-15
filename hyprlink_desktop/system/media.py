@@ -133,37 +133,87 @@ _NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 _ART_FILE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 
 
-def _is_public_art_url(url: str) -> bool:
+def _resolve_public_art_ip(url: str) -> tuple[urllib.parse.ParseResult, str, int] | None:
+    """Resolves `url` and validates every returned IP is globally routable (blocking loopback, LAN, CGNAT/Tailscale, etc.)."""
     try:
         parsed = urllib.parse.urlparse(url)
     except ValueError:
-        return False
+        return None
     if parsed.scheme not in ("https", "http") or not parsed.hostname:
-        return False
+        return None
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
-        return False
+        return None
     if not infos:
-        return False
+        return None
+    validated_ip = ""
     for info in infos:
         ip_str = info[4][0].split("%", 1)[0]
         try:
             ip = ipaddress.ip_address(ip_str)
         except ValueError:
-            return False
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return False
-    return True
+            return None
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            return None
+        if not validated_ip:
+            validated_ip = str(ip)
+    return (parsed, validated_ip, port) if validated_ip else None
+
+
+def _is_public_art_url(url: str) -> bool:
+    return _resolve_public_art_ip(url) is not None
+
+
+def _fetch_pinned_public_art(url: str) -> bytes:
+    """Fetches album art by connecting directly to the validated IP (preventing DNS rebinding & redirects)."""
+    import http.client
+    import ssl
+
+    resolved = _resolve_public_art_ip(url)
+    if not resolved:
+        return b""
+    parsed, ip_str, port = resolved
+    host = parsed.hostname or ""
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    host_header = f"[{host}]" if ":" in host else host
+    default_port = 443 if parsed.scheme == "https" else 80
+    if port != default_port:
+        host_header = f"{host_header}:{port}"
+
+    conn: http.client.HTTPConnection | None = None
+    try:
+        if parsed.scheme == "https":
+            ctx = ssl.create_default_context()
+            raw_sock = socket.create_connection((ip_str, port), timeout=5)
+            try:
+                tls_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+            except Exception:
+                raw_sock.close()
+                raise
+            conn = http.client.HTTPSConnection(host, port, timeout=5, context=ctx)
+            conn.sock = tls_sock
+        else:
+            conn = http.client.HTTPConnection(ip_str, port, timeout=5)
+        conn.request("GET", path, headers={"Host": host_header, "User-Agent": "HyprLink", "Connection": "close"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return b""
+        return resp.read(_ART_MAX + 1)
+    except (OSError, ValueError, ssl.SSLError, http.client.HTTPException):
+        return b""
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def media_art() -> tuple[bytes, str] | None:
@@ -180,11 +230,9 @@ def media_art() -> tuple[bytes, str] | None:
             path = safe_user_path(urllib.parse.unquote(url[7:]))
             if path and path.is_file() and path.suffix.lower() in _ART_FILE_EXTS and path.stat().st_size <= _ART_MAX:
                 data = path.read_bytes()
-        elif url.startswith(("https://", "http://")) and _is_public_art_url(url):
-            req = urllib.request.Request(url, headers={"User-Agent": "HyprLink"})
-            with _NO_REDIRECT_OPENER.open(req, timeout=5) as resp:
-                data = resp.read(_ART_MAX + 1)
-    except (OSError, ValueError, urllib.error.URLError):
+        elif url.startswith(("https://", "http://")):
+            data = _fetch_pinned_public_art(url)
+    except (OSError, ValueError):
         data = b""
     valid = (
         data

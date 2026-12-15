@@ -35,11 +35,13 @@ _BLOCKED_OPEN_EXTS = frozenset({
 
 
 def _dynamic_blocked_roots() -> list[Path]:
+    from .. import ai_storage
+
     roots: list[Path] = []
     for candidate in (
         config.data_dir(),
         config.config_file_path().parent,
-        config.HOME / "ai-memory",
+        ai_storage.MEMORY_DIR,
     ):
         try:
             roots.append(candidate.expanduser().resolve())
@@ -57,7 +59,7 @@ def safe_user_path(raw: str) -> Path | None:
     if not path.is_relative_to(home):
         return None
     rel_parts = path.relative_to(home).parts
-    if any(part in _BLOCKED_PARTS for part in rel_parts):
+    if any(part in _BLOCKED_PARTS or part.startswith(".env.") for part in rel_parts):
         return None
     for sub in _BLOCKED_SUBPATHS:
         if len(rel_parts) >= len(sub) and rel_parts[: len(sub)] == sub:
@@ -137,8 +139,10 @@ def is_safe_open_target(target: str) -> bool:
 def xdg_open(target: str) -> bool:
     if not is_safe_open_target(target):
         return False
+    # is_safe_open_target guarantees target begins with http://, https://, or an absolute / path
+    # (never '-'), and xdg-open 1.2.x rejects '--' as an unknown option.
     subprocess.Popen(
-        ["xdg-open", "--", target],
+        ["xdg-open", target],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env=qc.wayland_env(),

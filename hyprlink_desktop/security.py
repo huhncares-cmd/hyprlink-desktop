@@ -514,7 +514,7 @@ def poll_pair_status(request_id: str, poll_secret: str) -> dict:
                 out["expires_in"] = SESSION_TTL
                 if not config.strict_vault_enabled():
                     out["username"] = CURRENT_USER
-                out["hostname"] = socket.gethostname()
+                    out["hostname"] = socket.gethostname()
                 qc.write_json(qc.runtime_path(PAIR_REQUESTS_NAME), requests)
         return out
 

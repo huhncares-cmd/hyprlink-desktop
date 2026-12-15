@@ -128,10 +128,19 @@ def feature_allowed(auth: AuthContext, module: str) -> bool:
     return True
 
 
+def _is_local_ipc_ip(ip: str) -> bool:
+    if ip in _LOOPBACK_IPS:
+        return True
+    bind_host = config.bind_host()
+    if bind_host and bind_host not in ("0.0.0.0", "::", "*") and ip == bind_host:
+        return True
+    return False
+
+
 def authenticate_request(headers, query: dict, ip: str, *, limiter: sec.RateLimiter | None = None) -> tuple[AuthContext | None, tuple[int, dict] | None]:
-    """Authenticates the calling device (or local daemon IPC on loopback)."""
+    """Authenticates the calling device (or local daemon IPC on loopback/configured bind IP)."""
     tok = extract_bearer_token(headers, query)
-    if ip in _LOOPBACK_IPS and tok and sec.verify_local_token(tok):
+    if _is_local_ipc_ip(ip) and tok and sec.verify_local_token(tok):
         return AuthContext(authenticated=True, device_id="__local__", session_id="local", session_token=tok, vault_unlocked=True, is_local=True), None
 
     if tok:

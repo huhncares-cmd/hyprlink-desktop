@@ -47,9 +47,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "HyprLink"
     sys_version = ""
     timeout = 60
+    _headers_sent = False
 
     def log_message(self, *_args) -> None:
         pass
+
+    def end_headers(self) -> None:
+        self._headers_sent = True
+        super().end_headers()
 
     def send_header(self, keyword: str, value: str) -> None:
         k = str(keyword).replace("\r", "").replace("\n", "")
@@ -156,10 +161,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
             return
 
-        # Pre-check Vault header before reading large POST uploads (when token is in header)
+        # Pre-check Vault header before reading large POST uploads (when token is in header or body is large)
         if route_policy.access != "public" and pol.requires_vault(route_policy):
-            has_body_token_possible = method == "POST" and not pol.extract_vault_token(self.headers, query)
-            if not has_body_token_possible:
+            try:
+                declared_len = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                declared_len = 0
+            has_small_body_token_possible = (
+                method == "POST"
+                and not pol.extract_vault_token(self.headers, query)
+                and 0 < declared_len <= 4096
+            )
+            if not has_small_body_token_possible:
                 deny = pol.check_module_and_vault(auth, route_policy, self.headers, query)
                 if deny is not None:
                     self._reject_before_body(deny[0], deny[1])
@@ -186,11 +199,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as exc:
-            self.send_json(500, {"ok": False, "error": str(exc)[:300]})
+            if not self._headers_sent:
+                logger.debug("Unhandled route error on %s %s: %s", method, parsed.path, exc)
+                self.send_json(500, {"ok": False, "error": "Internal server error."})
             return
         if result is not None:
             code, payload = result if isinstance(result, tuple) else (200, result)
             self.send_json(code, payload)
+
+
+def _allowed_redirect_hosts(sock: socket.socket) -> tuple[set[str], str]:
+    allowed: set[str] = {"localhost", "127.0.0.1", "::1"}
+    sock_ip, sock_port = "localhost", sec.DEFAULT_PORT
+    try:
+        sock_name = sock.getsockname()
+        if isinstance(sock_name, tuple) and len(sock_name) >= 2:
+            sock_ip, sock_port = str(sock_name[0]), int(sock_name[1])
+    except (OSError, ValueError, TypeError):
+        pass
+    if sock_ip and sock_ip not in ("0.0.0.0", "::"):
+        allowed.add(sock_ip)
+    bind_host = config.bind_host()
+    if bind_host and bind_host not in ("0.0.0.0", "::", "*"):
+        allowed.add(bind_host)
+    for ip in lan_ips():
+        allowed.add(ip)
+    fallback_host = f"[{sock_ip}]" if ":" in sock_ip else (sock_ip if sock_ip not in ("", "0.0.0.0", "::") else "localhost")
+    fallback = f"{fallback_host}:{sock_port}" if sock_port and sock_port != 443 else fallback_host
+    return allowed, fallback
 
 
 def _redirect_plain_http(sock: socket.socket) -> None:
@@ -200,9 +236,14 @@ def _redirect_plain_http(sock: socket.socket) -> None:
         path = parts[1] if len(parts) > 2 and parts[1].startswith("/") else "/"
         if path.startswith("//") or "\\" in path or any(c in path for c in "\r\n "):
             path = "/"
-        host = next((ln.split(":", 1)[1].strip() for ln in head.split("\r\n") if ln.lower().startswith("host:")), "")
-        if not host or not _SAFE_HOST_RE.fullmatch(host) or ".." in host:
-            host = "localhost"
+        raw_host = next((ln.split(":", 1)[1].strip() for ln in head.split("\r\n") if ln.lower().startswith("host:")), "")
+        allowed_hosts, fallback = _allowed_redirect_hosts(sock)
+        host = fallback
+        if raw_host and _SAFE_HOST_RE.fullmatch(raw_host) and ".." not in raw_host:
+            parsed_host = urllib.parse.urlparse(f"https://{raw_host}")
+            hostname = (parsed_host.hostname or "").lower()
+            if hostname in allowed_hosts:
+                host = raw_host
         sock.sendall(
             f"HTTP/1.1 308 Permanent Redirect\r\nLocation: https://{host}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
         )
@@ -352,6 +393,7 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
         sock.bind((udp_host, disc_port))
     except OSError:
         return
+    recent_ips: dict[str, float] = {}
     try:
         while True:
             try:
@@ -362,6 +404,15 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
                 continue
             if not config.discovery_enabled():
                 continue
+            now = time.monotonic()
+            src_ip = str(addr[0]) if addr else ""
+            if src_ip and now - recent_ips.get(src_ip, 0.0) < 0.5:
+                continue
+            if len(recent_ips) >= 256:
+                recent_ips = {k: v for k, v in recent_ips.items() if now - v < 5.0}
+            if src_ip:
+                recent_ips[src_ip] = now
+            advertised_ips = [udp_host] if udp_host != "0.0.0.0" else lan_ips()
             # Minimal LAN discovery payload (no username or capability dump)
             payload = {
                 "service": SERVICE_ID,
@@ -371,7 +422,7 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
                 "hostname": socket.gethostname(),
                 "port": https_port,
                 "cert_sha256": sec.ensure_tls()[2],
-                "ips": lan_ips(),
+                "ips": advertised_ips,
             }
             try:
                 sock.sendto(desk.json_dumps(payload), addr)

@@ -233,9 +233,9 @@ class Turn:
         text, title = strip_title(text)
         self.title = self.title or title
         self.add_thinking(thinking, f"{self.model} · Thinking")
-        text = self._memory_directives(text)
         calls: list[tuple[str, dict]] = []
         if parse_tools:
+            text = self._memory_directives(text)
             text, calls = extract_tool_calls(text)
             remaining: list[tuple[str, dict]] = []
             for name, args in calls:

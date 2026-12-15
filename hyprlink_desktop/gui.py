@@ -685,6 +685,11 @@ class _GuiBridgeHandler(http.server.BaseHTTPRequestHandler):
             return {}
 
     def _dispatch(self, method: str) -> None:
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        port = self.server.server_address[1]
+        if host_hdr and host_hdr not in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"):
+            self._send_json(403, {"ok": False, "error": "Invalid Host header"})
+            return
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
         entry = _GUI_ROUTES.get((method, parsed.path))
