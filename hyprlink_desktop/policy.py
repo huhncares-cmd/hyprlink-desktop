@@ -15,6 +15,24 @@ from . import sessions
 
 _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
+# Explicit allowlist of capabilities permitted to bypass Strict Vault.
+# Only unauthenticated discovery/pairing/auth endpoints and minimal Vault unlock/logout bootstrap
+# routes may ever set strict_exempt=True.
+STRICT_EXEMPT_CAPABILITIES = frozenset({
+    "web.info",
+    "health.minimal",
+    "pair.complete",
+    "pair.status",
+    "auth.device.challenge",
+    "auth.device.verify",
+    "auth.logout",
+    "auth.me",
+    "vault.challenge",
+    "vault.unlock",
+    "vault.lock",
+    "vault.state",
+})
+
 
 @dataclass(frozen=True)
 class RoutePolicy:
@@ -24,14 +42,28 @@ class RoutePolicy:
     module: str | None = None
     capability: str = ""
     strict_exempt: bool = False
+    touch_vault: bool = True
+    max_body: int | None = None
 
     def __post_init__(self) -> None:
         if self.access not in ("public", "device", "vault_always", "module"):
             raise ValueError(f"Invalid RoutePolicy.access: {self.access!r}")
+        cap = (self.capability or "").strip()
+        if not cap or ":" in cap or cap.startswith("/"):
+            raise ValueError(f"RoutePolicy requires an explicit capability name, got: {self.capability!r}")
+        if self.access == "public":
+            if self.module is not None:
+                raise ValueError("Public RoutePolicy cannot specify a module")
+            if not self.strict_exempt:
+                raise ValueError(f"Public route {cap!r} must explicitly declare strict_exempt=True")
         if self.access == "module" and not self.module:
             raise ValueError("RoutePolicy with access='module' must specify a module name")
+        if self.access == "vault_always" and self.strict_exempt:
+            raise ValueError("RoutePolicy with access='vault_always' cannot set strict_exempt=True")
         if self.module and self.module not in config.DEFAULT_MODULES:
             raise ValueError(f"Unknown module in RoutePolicy: {self.module!r}")
+        if self.strict_exempt and cap not in STRICT_EXEMPT_CAPABILITIES:
+            raise ValueError(f"Capability {cap!r} is not in STRICT_EXEMPT_CAPABILITIES")
 
 
 @dataclass
@@ -96,10 +128,19 @@ def feature_allowed(auth: AuthContext, module: str) -> bool:
     return True
 
 
+def _is_local_ipc_ip(ip: str) -> bool:
+    if ip in _LOOPBACK_IPS:
+        return True
+    bind_host = config.bind_host()
+    if bind_host and bind_host not in ("0.0.0.0", "::", "*") and ip == bind_host:
+        return True
+    return False
+
+
 def authenticate_request(headers, query: dict, ip: str, *, limiter: sec.RateLimiter | None = None) -> tuple[AuthContext | None, tuple[int, dict] | None]:
-    """Authenticates the calling device (or local daemon IPC on loopback)."""
+    """Authenticates the calling device (or local daemon IPC on loopback/configured bind IP)."""
     tok = extract_bearer_token(headers, query)
-    if ip in _LOOPBACK_IPS and tok and sec.verify_local_token(tok):
+    if _is_local_ipc_ip(ip) and tok and sec.verify_local_token(tok):
         return AuthContext(authenticated=True, device_id="__local__", session_id="local", session_token=tok, vault_unlocked=True, is_local=True), None
 
     if tok:
@@ -119,7 +160,14 @@ def authenticate_request(headers, query: dict, ip: str, *, limiter: sec.RateLimi
     return None, (401, {"ok": False, "error": "Not signed in or device revoked."})
 
 
-def resolve_vault_state(auth: AuthContext, headers, query: dict, body: dict | None = None) -> bool:
+def resolve_vault_state(
+    auth: AuthContext,
+    headers,
+    query: dict,
+    body: dict | None = None,
+    *,
+    touch: bool = True,
+) -> bool:
     """Populates `auth.vault_unlocked` from the device-bound Vault session token."""
     if auth.is_local:
         auth.vault_unlocked = True
@@ -132,7 +180,7 @@ def resolve_vault_state(auth: AuthContext, headers, query: dict, body: dict | No
     if not vtok:
         auth.vault_unlocked = False
         return False
-    rec = sessions.verify_vault_session(vtok, device_id=auth.device_id, touch=True)
+    rec = sessions.verify_vault_session(vtok, device_id=auth.device_id, touch=touch)
     auth.vault_unlocked = rec is not None
     return auth.vault_unlocked
 
@@ -157,7 +205,7 @@ def check_module_and_vault(
             "module": target_mod,
             "error": f"Module '{target_mod}' is disabled on desktop.",
         }
-    resolve_vault_state(auth, headers, query, body)
+    resolve_vault_state(auth, headers, query, body, touch=policy.touch_vault)
     if requires_vault(policy, dynamic_module=dynamic_module) and not auth.vault_unlocked:
         return 403, {
             "ok": False,
@@ -172,7 +220,7 @@ def check_module_and_vault(
 
 
 def is_stream_authorized(auth: AuthContext, policy: RoutePolicy) -> bool:
-    """Live re-check for long-running SSE, MJPEG, and audio streams."""
+    """Live re-check for long-running SSE, MJPEG, and audio streams (does NOT extend Vault idle timer)."""
     if auth.is_local:
         return True
     if not auth.session_token or sessions.verify_device_session(auth.session_token) is None:
@@ -182,12 +230,23 @@ def is_stream_authorized(auth: AuthContext, policy: RoutePolicy) -> bool:
     if requires_vault(policy):
         if not auth.vault_token:
             return False
-        return sessions.verify_vault_session(auth.vault_token, device_id=auth.device_id, touch=True) is not None
+        return sessions.verify_vault_session(auth.vault_token, device_id=auth.device_id, touch=False) is not None
     return True
 
 
 def assert_all_routes_classified(routes: dict) -> None:
-    """Startup safety check: fails fast if any route lacks a valid RoutePolicy."""
+    """Startup safety check: fails closed if any route lacks an explicit, valid RoutePolicy."""
+    if not isinstance(routes, dict) or not routes:
+        raise RuntimeError("Route table is empty or invalid")
     for key, entry in routes.items():
-        if not isinstance(entry, tuple) or len(entry) != 2 or not isinstance(entry[1], RoutePolicy):
-            raise RuntimeError(f"Route {key!r} is missing a valid RoutePolicy descriptor")
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            raise RuntimeError(f"Route {key!r} is missing a (handler, RoutePolicy) tuple")
+        fn, rp = entry
+        if not callable(fn) or not isinstance(rp, RoutePolicy):
+            raise RuntimeError(f"Route {key!r} is missing a valid callable handler and RoutePolicy")
+        if not rp.capability or ":" in rp.capability:
+            raise RuntimeError(f"Route {key!r} has an implicit or empty capability: {rp.capability!r}")
+        if rp.access == "module" and (not rp.module or rp.module not in config.DEFAULT_MODULES):
+            raise RuntimeError(f"Route {key!r} has invalid module classification: {rp.module!r}")
+        if rp.strict_exempt and rp.capability not in STRICT_EXEMPT_CAPABILITIES:
+            raise RuntimeError(f"Route {key!r} illegally sets strict_exempt=True for {rp.capability!r}")

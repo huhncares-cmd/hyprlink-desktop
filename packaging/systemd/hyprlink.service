@@ -8,6 +8,10 @@ Type=simple
 ExecStart=/usr/bin/hyprlink serve
 Restart=on-failure
 RestartSec=3
+UMask=0077
+PrivateTmp=yes
+MemoryMax=512M
+TasksMax=128
 
 [Install]
 WantedBy=graphical-session.target

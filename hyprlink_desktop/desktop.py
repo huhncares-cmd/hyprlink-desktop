@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import clipboard as clip
 from .system.files import (
+    is_safe_open_target,
     json_dumps,
     list_directory,
     safe_user_path,
@@ -83,6 +84,9 @@ write_clipboard = clip.write_clipboard
 clipboard_history = clip.clipboard_history
 clipboard_action = clip.clipboard_action
 clipboard_media_file = clip.clipboard_media_file
+clipboard_media_meta = clip.clipboard_media_meta
+safe_media_response_headers = clip.safe_media_response_headers
+sanitize_mime = clip.sanitize_mime
 clipboard_live_state = clip.clipboard_live_state
 
 __all__ = [
@@ -105,6 +109,7 @@ __all__ = [
     "extract_otp",
     "handle_phone_notification",
     "hypr_windows",
+    "is_safe_open_target",
     "json_dumps",
     "kde_devices",
     "kde_push",

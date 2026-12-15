@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import http.server
 import json
 import logging
 import os
 import secrets
+import stat
 import subprocess
 import time
 import urllib.parse
@@ -20,6 +22,7 @@ from .. import common as qc
 logger = logging.getLogger(__name__)
 
 CODEX_AUTH_PATH = qc.HOME / ".codex" / "auth.json"
+# Public OAuth 2.0 PKCE client ID (non-secret by RFC 7636; overridable via OPENAI_OAUTH_CLIENT_ID).
 OPENAI_CLIENT_ID = os.environ.get("OPENAI_OAUTH_CLIENT_ID", "app_EMoamEEZ73f0CkXaXp7hrann")
 OPENAI_AUTH_URL = "https://auth.openai.com/oauth/authorize"
 OPENAI_TOKEN_URL = "https://auth.openai.com/oauth/token"
@@ -39,8 +42,31 @@ def _jwt_claims(token: str) -> dict:
         return {}
 
 
+def _is_safe_cred_file(path: Path, *, tighten_if_owned: bool = False) -> bool:
+    """Verifies a credential file is a regular non-symlink file owned by the current user with private mode."""
+    try:
+        if path.is_symlink():
+            logger.warning("Ignoring symlinked credential file: %s", path)
+            return False
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            logger.warning("Ignoring credential file not owned by current user: %s", path)
+            return False
+        if (st.st_mode & 0o077) != 0:
+            if tighten_if_owned:
+                os.chmod(path, 0o600)
+            else:
+                logger.warning("Ignoring overly permissive external credential file (%o): %s", st.st_mode & 0o777, path)
+                return False
+        return True
+    except OSError:
+        return False
+
+
 def get_oauth_status() -> dict:
-    for path in (oauth_path(), CODEX_AUTH_PATH):
+    for path, own_file in ((oauth_path(), True), (CODEX_AUTH_PATH, False)):
+        if not path.exists() or not _is_safe_cred_file(path, tighten_if_owned=own_file):
+            continue
         data = qc.read_json(path, None)
         if not isinstance(data, dict):
             continue
@@ -75,6 +101,8 @@ def _token_request(body: dict) -> dict:
 
 
 def refresh_oauth_token(refresh_token: str) -> str | None:
+    if not refresh_token:
+        return None
     try:
         tokens = _token_request({"grant_type": "refresh_token", "client_id": OPENAI_CLIENT_ID, "refresh_token": refresh_token})
     except Exception as exc:
@@ -82,6 +110,8 @@ def refresh_oauth_token(refresh_token: str) -> str | None:
         return None
     if not tokens.get("access_token"):
         return None
+    if not tokens.get("refresh_token"):
+        tokens["refresh_token"] = refresh_token
     path = oauth_path()
     existing = qc.read_json(path, {}) or {}
     existing.setdefault("tokens", {}).update(tokens)
@@ -107,13 +137,21 @@ def run_oauth_pkce_login() -> dict:
         }
     )
     result = {"ok": False, "error": "Timed out or cancelled"}
+    handled_callback = {"done": False}
 
     class Callback(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def do_GET(self):
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/auth/callback":
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            handled_callback["done"] = True
+            qs = urllib.parse.parse_qs(parsed.query)
             if qs.get("state", [""])[0] != state or not qs.get("code"):
                 result["error"] = qs.get("error_description", ["Sign-in failed"])[0]
             else:
@@ -132,9 +170,10 @@ def run_oauth_pkce_login() -> dict:
                 except Exception as exc:
                     result["error"] = str(exc)
             msg = "Signed in – you can close this tab." if result["ok"] else f"Error: {result['error']}"
+            safe_msg = html.escape(msg)
             body = (
                 "<!DOCTYPE html><meta charset=utf-8>"
-                f"<body style='font:16px sans-serif;background:#111318;color:#e8eaf0;display:grid;place-items:center;height:90vh'>{msg}</body>"
+                f"<body style='font:16px sans-serif;background:#111318;color:#e8eaf0;display:grid;place-items:center;height:90vh'>{safe_msg}</body>"
             ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -144,9 +183,14 @@ def run_oauth_pkce_login() -> dict:
 
     try:
         server = http.server.HTTPServer(("127.0.0.1", OPENAI_REDIRECT_PORT), Callback)
-        server.timeout = 120
         subprocess.Popen(["xdg-open", auth_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=qc.wayland_env())
-        server.handle_request()
+        deadline = time.monotonic() + 120.0
+        while not handled_callback["done"]:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            server.timeout = min(5.0, rem)
+            server.handle_request()
         server.server_close()
     except OSError as exc:
         result["error"] = str(exc)

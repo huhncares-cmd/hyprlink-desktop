@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 from .. import clipboard as clip
@@ -44,11 +45,23 @@ def kde_devices() -> list[dict]:
 def kde_push(device_id: str = "", text: str = "", url: str = "", ping: str = "") -> dict:
     if not shutil.which("kdeconnect-cli"):
         return {"ok": False, "error": "kdeconnect-cli not installed"}
-    dev = device_id or next((d["id"] for d in kde_devices() if d["reachable"]), "")
+    known = kde_devices()
+    if device_id:
+        clean_dev = device_id.strip()
+        if clean_dev.startswith("-") or not any(d["id"] == clean_dev for d in known):
+            return {"ok": False, "error": "Unknown or invalid KDE Connect device ID"}
+        dev = clean_dev
+    else:
+        dev = next((d["id"] for d in known if d["reachable"]), "")
     if not dev:
         return {"ok": False, "error": "No reachable KDE Connect device"}
+    clean_url = (url or "").strip()
+    if clean_url:
+        parsed = urllib.parse.urlparse(clean_url)
+        if clean_url.startswith("-") or parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return {"ok": False, "error": "Only http:// and https:// URLs may be pushed via KDE Connect"}
     errors = []
-    for flag, value in (("--share", url), ("--share-text", text), ("--ping-msg", ping)):
+    for flag, value in (("--share", clean_url), ("--share-text", text), ("--ping-msg", ping)):
         if value:
             res = qc.run(["kdeconnect-cli", "-d", dev, flag, value], timeout=6)
             if not res or res.returncode != 0:
@@ -184,24 +197,20 @@ def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
     qc.run(["adb", "start-server"], timeout=3.0)
     mdns = qc.run(["adb", "mdns", "services"], timeout=2.0)
     candidates: list[str] = []
-    if mdns and mdns.returncode == 0:
-        ip_tls, ip_tcp, other_tls, other_tcp = [], [], [], []
+    if mdns and mdns.returncode == 0 and phone_ip:
+        ip_tls, ip_tcp = [], []
         for line in mdns.stdout.splitlines():
             m = re.search(r"(\d+\.\d+\.\d+\.\d+:\d+)", line)
             if not m:
                 continue
             addr = m.group(1)
-            is_tls = "_adb-tls-connect._tcp" in line
-            matches_ip = bool(phone_ip and addr.startswith(phone_ip + ":"))
-            if matches_ip and is_tls:
+            if not addr.startswith(phone_ip + ":"):
+                continue
+            if "_adb-tls-connect._tcp" in line:
                 ip_tls.append(addr)
-            elif matches_ip:
-                ip_tcp.append(addr)
-            elif is_tls:
-                other_tls.append(addr)
             else:
-                other_tcp.append(addr)
-        candidates.extend(ip_tls + ip_tcp + other_tls + other_tcp)
+                ip_tcp.append(addr)
+        candidates.extend(ip_tls + ip_tcp)
 
     if phone_ip:
         saved = qc.read_json(_adb_ports_path(), {})

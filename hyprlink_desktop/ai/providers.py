@@ -1,81 +1,118 @@
-"""AI provider transports & tool loops: OpenAI-compatible Chat Completions, Gemini API, and Codex OAuth."""
+"""AI provider transports & tool loops: OpenAI-compatible Chat Completions, Gemini API, and Codex OAuth.
+
+Uses pure Python `urllib.request` (no `curl` subprocesses, zero secrets in process argv)
+and sends Gemini API keys exclusively via the `x-goog-api-key` HTTP header.
+"""
 
 from __future__ import annotations
 
 import json
 import re
-import subprocess
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from .oauth import refresh_oauth_token
 from .parsing import Turn, extract_reasoning_text, split_thinking
-from .tools import TOOLS_SPEC, codex_tools, gemini_tools, system_prompt
+from .tools import codex_tools, gemini_tools, system_prompt, tools_spec
+
+_SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
 
 
-def _curl_cmd(url: str, headers: dict, max_time: int, stream: bool = False) -> list[str]:
-    cmd = ["/usr/bin/curl", "-4", "-sS", "--connect-timeout", "10", "--max-time", str(max_time), "-X", "POST", url, "--data-binary", "@-"]
-    if stream:
-        cmd += ["-N", "--speed-time", "45", "--speed-limit", "1"]
-    else:
-        cmd += ["-w", "\n%{http_code}"]
-    for k, v in headers.items():
-        cmd += ["-H", f"{k}: {v}"]
-    return cmd
+def _validate_http_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        raise ValueError(f"Unsupported or invalid provider URL: {url!r}")
+    return url
 
 
-def curl_post_json(url: str, headers: dict, payload: dict, timeout: int = 45) -> tuple[int, str]:
-    proc = subprocess.run(_curl_cmd(url, headers, timeout), input=json.dumps(payload).encode(), capture_output=True, timeout=timeout + 5)
-    if proc.returncode != 0:
-        raise RuntimeError(f"Network error (curl {proc.returncode}): {proc.stderr.decode(errors='replace').strip()}")
-    body, _, code = proc.stdout.decode(errors="replace").rpartition("\n")
-    return (int(code), body) if code.strip().isdigit() else (200, proc.stdout.decode(errors="replace"))
+def _validate_model_id(model: str) -> str:
+    clean = (model or "").strip()
+    if not clean or ".." in clean or not _SAFE_MODEL_RE.fullmatch(clean):
+        raise ValueError(f"Invalid model identifier: {model!r}")
+    return clean
+
+
+def http_post_json(url: str, headers: dict, payload: dict, timeout: int = 45) -> tuple[int, str]:
+    _validate_http_url(url)
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        with exc:
+            return int(exc.code), exc.read().decode("utf-8", errors="replace")
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise RuntimeError(f"Network error: {exc}") from exc
+
+
+# Backwards-compatible export name
+curl_post_json = http_post_json
 
 
 def stream_chat_completion(url: str, headers: dict, payload: dict, turn: Turn) -> tuple[int, dict | str]:
-    proc = subprocess.Popen(_curl_cmd(url, headers, 180, stream=True), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    proc.stdin.write(json.dumps({**payload, "stream": True}).encode())
-    proc.stdin.close()
+    _validate_http_url(url)
+    req = urllib.request.Request(
+        url,
+        data=json.dumps({**payload, "stream": True}).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
     content, reasoning, tool_calls, other = [], [], {}, []
     saw_sse, last_emit = False, 0.0
-    for raw in proc.stdout:
-        line = raw.decode("utf-8", errors="replace").strip()
-        if not line:
-            continue
-        if not line.startswith("data:"):
-            other.append(line)
-            continue
-        saw_sse = True
-        data = line[5:].strip()
-        if data == "[DONE]":
-            continue
-        try:
-            evt = json.loads(data)
-        except ValueError:
-            continue
-        if "error" in evt and not evt.get("choices"):
-            proc.wait(timeout=5)
-            return 400, json.dumps(evt)
-        delta = (evt.get("choices") or [{}])[0].get("delta") or {}
-        r_chunk = extract_reasoning_text(delta)
-        if r_chunk:
-            reasoning.append(r_chunk)
-        if delta.get("content"):
-            content.append(delta["content"])
-        for tc in delta.get("tool_calls") or []:
-            slot = tool_calls.setdefault(
-                tc.get("index", 0),
-                {"id": tc.get("id") or f"call_{len(tool_calls)}", "type": "function", "function": {"name": "", "arguments": ""}},
-            )
-            slot["id"] = tc.get("id") or slot["id"]
-            fn = tc.get("function") or {}
-            slot["function"]["name"] += fn.get("name") or ""
-            slot["function"]["arguments"] += fn.get("arguments") or ""
-        if time.time() - last_emit > 0.2:
-            last_emit = time.time()
-            visible, inline_think = split_thinking("".join(content))
-            thinking = "\n\n".join(p for p in ("".join(reasoning).strip(), inline_think) if p)
-            turn.emit(f"{turn.model} writing…" if visible else f"{turn.model} thinking…", visible, thinking)
-    code = proc.wait(timeout=10)
+    try:
+        resp_cm = urllib.request.urlopen(req, timeout=180)
+    except urllib.error.HTTPError as exc:
+        with exc:
+            return int(exc.code), exc.read().decode("utf-8", errors="replace")
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise RuntimeError(f"Network error: {exc}") from exc
+
+    with resp_cm as resp:
+        for raw in resp:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            if not line.startswith("data:"):
+                other.append(line)
+                continue
+            saw_sse = True
+            data = line[5:].strip()
+            if data == "[DONE]":
+                continue
+            try:
+                evt = json.loads(data)
+            except ValueError:
+                continue
+            if "error" in evt and not evt.get("choices"):
+                return 400, json.dumps(evt)
+            delta = (evt.get("choices") or [{}])[0].get("delta") or {}
+            r_chunk = extract_reasoning_text(delta)
+            if r_chunk:
+                reasoning.append(r_chunk)
+            if delta.get("content"):
+                content.append(delta["content"])
+            for tc in delta.get("tool_calls") or []:
+                slot = tool_calls.setdefault(
+                    tc.get("index", 0),
+                    {"id": tc.get("id") or f"call_{len(tool_calls)}", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                slot["id"] = tc.get("id") or slot["id"]
+                fn = tc.get("function") or {}
+                slot["function"]["name"] += fn.get("name") or ""
+                slot["function"]["arguments"] += fn.get("arguments") or ""
+            if time.time() - last_emit > 0.2:
+                last_emit = time.time()
+                visible, inline_think = split_thinking("".join(content))
+                thinking = "\n\n".join(p for p in ("".join(reasoning).strip(), inline_think) if p)
+                turn.emit(f"{turn.model} writing…" if visible else f"{turn.model} thinking…", visible, thinking)
+
     if not saw_sse and other:
         try:
             parsed = json.loads("\n".join(other))
@@ -84,8 +121,6 @@ def stream_chat_completion(url: str, headers: dict, payload: dict, turn: Turn) -
         except ValueError:
             pass
         return 400, "\n".join(other)
-    if code != 0 and not (content or reasoning or tool_calls):
-        raise RuntimeError(f"Network error (curl {code}): {proc.stderr.read().decode(errors='replace').strip()}")
     msg: dict = {"role": "assistant", "content": "".join(content)}
     if reasoning:
         msg["reasoning_content"] = "".join(reasoning)
@@ -96,8 +131,9 @@ def stream_chat_completion(url: str, headers: dict, payload: dict, turn: Turn) -
 
 def chat_completion(url: str, headers: dict, model: str, messages: list, tools: bool, turn: Turn) -> dict:
     payload: dict = {"model": model, "messages": messages}
-    if tools:
-        payload.update(tools=TOOLS_SPEC, tool_choice="auto")
+    spec = tools_spec(allow_system_actions=turn.allow_system_actions, allow_memory_writes=turn.allow_memory_writes) if tools else []
+    if spec:
+        payload.update(tools=spec, tool_choice="auto")
     code, res = stream_chat_completion(url, headers, payload, turn)
     retries = (
         ("temperature", lambda p: p.update(temperature=1)),
@@ -120,13 +156,16 @@ def chat_completion(url: str, headers: dict, model: str, messages: list, tools: 
             code, res = stream_chat_completion(url, headers, payload, turn)
     if code >= 400 or isinstance(res, str):
         raise RuntimeError(f"HTTP {code}: {str(res)[:400]}")
+    res["_used_native_tools"] = bool(payload.get("tools"))
     return res
 
 
 def _execute_tool(turn: Turn, name: str, args: dict) -> str:
     if name == "save_memory":
         saved = turn.save_memory(str(args.get("title") or "Note"), str(args.get("content") or ""))
-        return f"Saved memory to {saved['path']}"
+        if not saved.get("ok"):
+            return str(saved.get("error") or "Memory write blocked.")
+        return f"Saved memory to ~/ai-memory/{saved.get('filename', 'note.md')}"
     if name == "run_system_command":
         out, code = turn.run_command(str(args.get("description") or ""), str(args.get("command") or ""))
         return f"Exit code: {code}\nOutput:\n{out}"
@@ -138,13 +177,15 @@ def run_openai_compatible(turn: Turn, url: str, headers: dict, messages: list, t
         final_round = round_no == 4
         turn.step("status", f"{turn.model} · Request" if round_no == 0 else f"{turn.model} · Evaluating results")
         turn.emit(f"Sending to {turn.model}…" if round_no == 0 else f"{turn.model} evaluating results…")
-        msg = (chat_completion(url, headers, turn.model, messages, tools and not final_round, turn).get("choices") or [{}])[0].get("message") or {}
+        resp = chat_completion(url, headers, turn.model, messages, tools and not final_round, turn)
+        used_native = bool(resp.get("_used_native_tools"))
+        msg = (resp.get("choices") or [{}])[0].get("message") or {}
         turn.add_thinking(extract_reasoning_text(msg), f"{turn.model} · Reasoning")
         calls = msg.get("tool_calls") or []
         raw_content = msg.get("content") or ""
 
-        if calls:
-            turn.add_text_with_tools(raw_content, "Intermediate result", parse_tools=True, keep_text_if_tools=False)
+        if calls and not final_round:
+            turn.add_text_with_tools(raw_content, "Intermediate result", parse_tools=False, keep_text_if_tools=False)
             messages.append(msg)
             for call in calls:
                 fn = call.get("function") or {}
@@ -156,13 +197,14 @@ def run_openai_compatible(turn: Turn, url: str, headers: dict, messages: list, t
                 messages.append({"role": "tool", "tool_call_id": call.get("id", "call_1"), "content": result})
             continue
 
+        allow_fallback_parse = tools and not used_native and not final_round
         _, text_calls = turn.add_text_with_tools(
             raw_content,
             "Response",
-            parse_tools=True,
-            keep_text_if_tools=not (tools and not final_round),
+            parse_tools=allow_fallback_parse,
+            keep_text_if_tools=not allow_fallback_parse,
         )
-        if tools and text_calls and not final_round:
+        if allow_fallback_parse and text_calls:
             outputs = [f"Tool `{tname}`:\n{_execute_tool(turn, tname, targs)}" for tname, targs in text_calls[:4]]
             messages.append({"role": "assistant", "content": raw_content})
             messages.append(
@@ -181,14 +223,25 @@ def run_openai_compatible(turn: Turn, url: str, headers: dict, messages: list, t
 
 def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str | None, tools: bool) -> dict:
     search = turn.model in ("gemini-search", "google-ai-search")
-    candidates = list(dict.fromkeys(["gemini-3.5-flash" if search else turn.model, "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash"]))
+    raw_candidates = ["gemini-3.5-flash" if search else turn.model, "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash"]
+    candidates = []
+    for c in dict.fromkeys(raw_candidates):
+        try:
+            candidates.append(_validate_model_id(c))
+        except ValueError:
+            continue
+    if not candidates:
+        raise ValueError(f"Invalid Gemini model identifier: {turn.model!r}")
+
     contents = [{"role": "user" if h.get("role") == "user" else "model", "parts": [{"text": h["text"]}]} for h in history[:-1][-8:] if h.get("text")]
-    if search and tools:
+    if search and tools and turn.allow_system_actions:
         prompt += "\n\n[System Commands]\nIf needed, one line per command: EXEC_CMD: <Short description> || <Bash command>"
     contents.append({"role": "user", "parts": [{"text": prompt}] + ([{"inline_data": {"mime_type": "image/jpeg", "data": image}}] if image else [])})
 
     include_thoughts = True
+    gem_headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
     for round_no in range(4):
+        final_round = round_no == 3
         payload: dict = {
             "systemInstruction": {"parts": [{"text": system_prompt("xml" if search else "native", needs_title=turn.needs_title)}]},
             "contents": contents,
@@ -197,28 +250,21 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
             payload["generationConfig"] = {"thinkingConfig": {"includeThoughts": True}}
         if search:
             payload["tools"] = [{"google_search": {}}]
-        elif tools and round_no < 3:
-            payload["tools"] = gemini_tools()
+        elif tools and not final_round:
+            gtools = gemini_tools(allow_system_actions=turn.allow_system_actions, allow_memory_writes=turn.allow_memory_writes)
+            if gtools:
+                payload["tools"] = gtools
         resp, last_err = None, ""
         for model in candidates:
             turn.step("status", f"{model} · Round {round_no + 1}")
             turn.emit(f"Sending to {model}…")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             try:
-                code, body = curl_post_json(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
-                    {"Content-Type": "application/json"},
-                    payload,
-                    timeout=45,
-                )
+                code, body = http_post_json(url, gem_headers, payload, timeout=45)
                 if code == 400 and include_thoughts and "thinking" in body.lower():
                     include_thoughts = False
                     payload.pop("generationConfig", None)
-                    code, body = curl_post_json(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
-                        {"Content-Type": "application/json"},
-                        payload,
-                        timeout=45,
-                    )
+                    code, body = http_post_json(url, gem_headers, payload, timeout=45)
             except RuntimeError as exc:
                 last_err = str(exc)
                 continue
@@ -241,11 +287,12 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
         turn.add_thinking("\n".join(p.get("text", "") for p in parts if p.get("thought")), f"{candidates[0]} · Thinking")
         calls = [p["functionCall"] for p in parts if "functionCall" in p]
         raw_text = "\n".join(p.get("text", "") for p in parts if p.get("text") and not p.get("thought"))
+        allow_fallback_parse = search and tools and not calls and not final_round
         _, text_calls = turn.add_text_with_tools(
             raw_text,
             f"Round {round_no + 1}",
-            parse_tools=True,
-            keep_text_if_tools=not (tools and round_no < 3 and not calls),
+            parse_tools=allow_fallback_parse,
+            keep_text_if_tools=not allow_fallback_parse,
         )
         sources = list(
             dict.fromkeys(
@@ -256,7 +303,7 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
         if sources:
             turn.sections.append("**Sources**\n" + "\n".join(f"- [{t or u}]({u})" for u, t in sources[:6] if u))
 
-        if not calls and not (tools and text_calls and round_no < 3):
+        if (not calls or final_round) and not (allow_fallback_parse and text_calls):
             return turn.finish()
         contents.append(content)
         responses, outputs = [], []
@@ -264,7 +311,18 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
             args = call.get("args") or {}
             if call.get("name") == "save_memory":
                 saved = turn.save_memory(str(args.get("title") or "Note"), str(args.get("content") or ""))
-                responses.append({"functionResponse": {"name": "save_memory", "response": {"ok": True, "path": saved["path"]}}})
+                responses.append(
+                    {
+                        "functionResponse": {
+                            "name": "save_memory",
+                            "response": {
+                                "ok": bool(saved.get("ok")),
+                                "filename": saved.get("filename", ""),
+                                "error": saved.get("error", ""),
+                            },
+                        }
+                    }
+                )
             else:
                 out, code = turn.run_command(str(args.get("description") or ""), str(args.get("command") or ""))
                 responses.append({"functionResponse": {"name": "run_system_command", "response": {"exit_code": code, "output": out}}})
@@ -290,9 +348,12 @@ def call_codex(
     last_err: Exception | None = None
     candidates = list(dict.fromkeys([model if re.search(r"codex|gpt-[456]|o[34]", model) else "gpt-6.1-sol", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.3-codex"]))
 
+    ctools = codex_tools(allow_system_actions=turn.allow_system_actions, allow_memory_writes=turn.allow_memory_writes) if tools else []
+    has_tools = bool(ctools)
+
     for cand in candidates:
-        for use_tools, use_reasoning in ((tools, True), (tools, False), (False, False)):
-            if not tools and use_tools:
+        for use_tools, use_reasoning in ((has_tools, True), (has_tools, False), (False, False)):
+            if not has_tools and use_tools:
                 continue
             payload: dict = {
                 "model": cand,
@@ -302,19 +363,16 @@ def call_codex(
                 "store": False,
             }
             if use_tools:
-                payload["tools"] = codex_tools()
+                payload["tools"] = ctools
             if use_reasoning:
                 payload["reasoning"] = {"summary": "auto"}
 
-            proc = subprocess.Popen(
-                _curl_cmd("https://chatgpt.com/backend-api/codex/responses", headers, 120, stream=True),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+            req = urllib.request.Request(
+                "https://chatgpt.com/backend-api/codex/responses",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
             )
-            proc.stdin.write(json.dumps(payload).encode())
-            proc.stdin.close()
-
             deltas: list[str] = []
             reasoning_parts: list[str] = []
             func_calls: list[dict] = []
@@ -322,52 +380,62 @@ def call_codex(
             final_text = ""
             last_emit = 0.0
 
-            for raw_line in proc.stdout:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                if not line.startswith("data:"):
-                    raw_other.append(line)
-                    continue
-                data = line[5:].strip()
-                if data in ("", "[DONE]"):
-                    continue
-                try:
-                    evt = json.loads(data)
-                except ValueError:
-                    continue
-                etype = evt.get("type", "")
-                if etype == "response.output_text.delta":
-                    deltas.append(evt.get("delta", ""))
-                elif etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta"):
-                    reasoning_parts.append(evt.get("delta", ""))
-                elif etype == "response.output_item.done":
-                    item = evt.get("item") or {}
-                    if item.get("type") == "function_call":
-                        func_calls.append(item)
-                    elif item.get("type") == "reasoning":
-                        for s in item.get("summary") or []:
-                            if isinstance(s, dict) and s.get("text") and not reasoning_parts:
-                                reasoning_parts.append(s["text"])
-                elif etype == "response.completed":
-                    for item in evt.get("response", {}).get("output", []):
-                        if item.get("type") == "function_call" and not any(fc.get("call_id") == item.get("call_id") for fc in func_calls):
-                            func_calls.append(item)
-                        for c in item.get("content", []):
-                            if c.get("type") == "output_text":
-                                final_text += c.get("text", "")
-                            elif c.get("type") in ("reasoning_text", "summary_text") and not reasoning_parts:
-                                reasoning_parts.append(c.get("text", ""))
-                elif etype == "error":
-                    raw_other.append(json.dumps(evt))
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line:
+                            continue
+                        if not line.startswith("data:"):
+                            raw_other.append(line)
+                            continue
+                        data = line[5:].strip()
+                        if data in ("", "[DONE]"):
+                            continue
+                        try:
+                            evt = json.loads(data)
+                        except ValueError:
+                            continue
+                        etype = evt.get("type", "")
+                        if etype == "response.output_text.delta":
+                            deltas.append(evt.get("delta", ""))
+                        elif etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta"):
+                            reasoning_parts.append(evt.get("delta", ""))
+                        elif etype == "response.output_item.done":
+                            item = evt.get("item") or {}
+                            if item.get("type") == "function_call":
+                                func_calls.append(item)
+                            elif item.get("type") == "reasoning":
+                                for s in item.get("summary") or []:
+                                    if isinstance(s, dict) and s.get("text") and not reasoning_parts:
+                                        reasoning_parts.append(s["text"])
+                        elif etype == "response.completed":
+                            for item in evt.get("response", {}).get("output", []):
+                                if item.get("type") == "function_call" and not any(fc.get("call_id") == item.get("call_id") for fc in func_calls):
+                                    func_calls.append(item)
+                                for c in item.get("content", []):
+                                    if c.get("type") == "output_text":
+                                        final_text += c.get("text", "")
+                                    elif c.get("type") in ("reasoning_text", "summary_text") and not reasoning_parts:
+                                        reasoning_parts.append(c.get("text", ""))
+                        elif etype == "error":
+                            raw_other.append(json.dumps(evt))
 
-                if time.time() - last_emit > 0.2:
-                    last_emit = time.time()
-                    visible, inline_think = split_thinking("".join(deltas))
-                    thinking = "\n\n".join(p for p in ("".join(reasoning_parts).strip(), inline_think) if p)
-                    turn.emit(f"Codex ({cand}) writing…" if visible else f"Codex ({cand}) thinking…", visible, thinking)
+                        if time.time() - last_emit > 0.2:
+                            last_emit = time.time()
+                            visible, inline_think = split_thinking("".join(deltas))
+                            thinking = "\n\n".join(p for p in ("".join(reasoning_parts).strip(), inline_think) if p)
+                            turn.emit(f"Codex ({cand}) writing…" if visible else f"Codex ({cand}) thinking…", visible, thinking)
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    err_text = exc.read().decode("utf-8", errors="replace")
+                if exc.code == 401:
+                    raise PermissionError(err_text[:300]) from exc
+                raw_other.append(err_text)
+            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+                last_err = RuntimeError(f"Network error: {exc}")
+                continue
 
-            proc.wait(timeout=10)
             if deltas or final_text or func_calls:
                 return {
                     "text": ("".join(deltas) or final_text).strip(),
@@ -395,10 +463,26 @@ def call_codex(
     return {"text": "(No response from Codex endpoint)", "reasoning": "", "tool_calls": [], "used_native_tools": False}
 
 
-def run_codex_oauth(turn: Turn, oauth: dict, prompt: str, image: str | None, tools: bool) -> dict:
+def run_codex_oauth(
+    turn: Turn,
+    oauth: dict,
+    prompt: str,
+    image: str | None,
+    tools: bool,
+    *,
+    history: list | None = None,
+) -> dict:
     token = oauth["access_token"]
+    input_items: list[dict] = []
+    for h in (history or [])[:-1][-10:]:
+        role = h.get("role")
+        txt = (h.get("text") or "").strip()
+        if not txt or role not in ("user", "assistant"):
+            continue
+        item_type = "input_text" if role == "user" else "output_text"
+        input_items.append({"role": role, "content": [{"type": item_type, "text": txt}]})
     content = [{"type": "input_text", "text": prompt}] + ([{"type": "input_image", "image_url": f"data:image/jpeg;base64,{image}"}] if image else [])
-    input_items: list[dict] = [{"role": "user", "content": content}]
+    input_items.append({"role": "user", "content": content})
 
     for round_no in range(5):
         final_round = round_no == 4
@@ -416,8 +500,8 @@ def run_codex_oauth(turn: Turn, oauth: dict, prompt: str, image: str | None, too
         native_calls = res.get("tool_calls") or []
         raw_text = res.get("text") or ""
 
-        if native_calls:
-            turn.add_text_with_tools(raw_text, f"Round {round_no + 1}", parse_tools=True, keep_text_if_tools=False)
+        if native_calls and not final_round:
+            turn.add_text_with_tools(raw_text, f"Round {round_no + 1}", parse_tools=False, keep_text_if_tools=False)
             for fc in native_calls[:5]:
                 call_id = fc.get("call_id") or fc.get("id") or f"call_{round_no}"
                 fname = str(fc.get("name") or "")
@@ -430,13 +514,14 @@ def run_codex_oauth(turn: Turn, oauth: dict, prompt: str, image: str | None, too
                 input_items.append({"type": "function_call_output", "call_id": call_id, "output": result_str})
             continue
 
+        allow_fallback_parse = tools and not res.get("used_native_tools") and not final_round
         _, text_calls = turn.add_text_with_tools(
             raw_text,
             f"Round {round_no + 1}",
-            parse_tools=True,
-            keep_text_if_tools=not (tools and not final_round),
+            parse_tools=allow_fallback_parse,
+            keep_text_if_tools=not allow_fallback_parse,
         )
-        if tools and text_calls and not final_round:
+        if allow_fallback_parse and text_calls:
             outputs = [f"Tool `{n}`:\n{_execute_tool(turn, n, a)}" for n, a in text_calls[:4]]
             input_items.append({"role": "assistant", "content": [{"type": "output_text", "text": raw_text}]})
             input_items.append(

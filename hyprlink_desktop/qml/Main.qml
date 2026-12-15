@@ -50,10 +50,10 @@ ApplicationWindow {
         }
     }
 
-    // Fast 300ms poll only while AI is streaming or OAuth login is in progress
+    // Fast 300ms poll while AI is streaming, OAuth login is in progress, or a confirmation is pending
     Timer {
         interval: 300
-        running: Api.aiBusy || Api.oauthBusy
+        running: Api.aiBusy || Api.oauthBusy || Api.pendingConfirmation !== null
         repeat: true
         onTriggered: Api.pollAiLive()
     }
@@ -254,6 +254,7 @@ ApplicationWindow {
                             Text {
                                 Layout.fillWidth: true
                                 text: Api.phone.name || "Phone"
+                                textFormat: Text.PlainText
                                 font.family: Theme.fontSans
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold

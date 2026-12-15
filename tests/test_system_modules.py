@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest import mock
 
 from hyprlink_desktop import ai_storage
 from hyprlink_desktop import clipboard as clip
@@ -17,7 +18,7 @@ class SystemModuleTests(IsolatedEnvTestCase):
     def test_otp_extraction(self) -> None:
         self.assertEqual(desk.extract_otp("GitHub", "Your 2FA code is 482-910"), "482910")
         self.assertEqual(desk.extract_otp("Bank", "TAN Bestätigung: 912044"), "912044")
-        self.assertEqual(desk.extract_otp("Chat", "Treffen um 1830 bei dir?"), "")
+        self.assertEqual(desk.extract_otp("Chat", "Meet at 1830 near the station?"), "")
 
     def test_safe_user_path_blocks_traversal_and_sensitive_dirs(self) -> None:
         self.assertIsNone(desk.safe_user_path("/etc/passwd"))
@@ -120,10 +121,10 @@ class SystemModuleTests(IsolatedEnvTestCase):
         self.assertEqual(calls[0][1]["command"], "df -h")
 
     def test_phone_state_update_and_pending_pushes(self) -> None:
-        desk.update_phone(ip="192.168.1.50", name="Pixel 11 Pro", battery=82, charging=True)
+        desk.update_phone(ip="192.168.1.50", name="Test Phone", battery=82, charging=True)
         st = desk._phone_state()
         self.assertEqual(st["ip"], "192.168.1.50")
-        self.assertEqual(st["name"], "Pixel 11 Pro")
+        self.assertEqual(st["name"], "Test Phone")
         self.assertEqual(st["battery"], 82)
         self.assertTrue(st["charging"])
 
@@ -145,61 +146,61 @@ class SystemModuleTests(IsolatedEnvTestCase):
     def test_notification_deduplicates_unchanged_standing_and_old_repost(self) -> None:
         from hyprlink_desktop.system import notifications as nmod
 
-        config.set_module_enabled("notifications", False)  # avoid spawning real notify-send in tests
         nmod.clear_phone_notifications()
         nmod._NOTIF_RECENT.clear()
         nmod._NOTIF_SEEN_EVENTS.clear()
 
-        first = desk.handle_phone_notification(
-            {
-                "key": "0|com.whatsapp|1|chatA|1000",
-                "package": "com.whatsapp",
-                "app_name": "WhatsApp",
-                "title": "Hannah",
-                "text": "bin gleich da",
-                "when_ms": 1700000001000,
-            }
-        )
-        self.assertTrue(first["ok"])
-        self.assertFalse(first.get("deduplicated", False))
+        with mock.patch("shutil.which", return_value=None):
+            first = desk.handle_phone_notification(
+                {
+                    "key": "0|com.example.chat|1|chatA|1000",
+                    "package": "com.example.chat",
+                    "app_name": "Messenger",
+                    "title": "Alice",
+                    "text": "on my way",
+                    "when_ms": 1700000001000,
+                }
+            )
+            self.assertTrue(first["ok"])
+            self.assertFalse(first.get("deduplicated", False))
 
-        # Simulate >15s later: WhatsApp silently re-posts the exact same standing notification
-        nmod._NOTIF_RECENT.clear()
-        repost_same_key = desk.handle_phone_notification(
-            {
-                "key": "0|com.whatsapp|1|chatA|1000",
-                "package": "com.whatsapp",
-                "app_name": "WhatsApp",
-                "title": "Hannah",
-                "text": "bin gleich da",
-                "when_ms": 1700000001000,
-            }
-        )
-        self.assertTrue(repost_same_key.get("deduplicated"))
+            # Simulate >15s later: app silently re-posts the exact same standing notification
+            nmod._NOTIF_RECENT.clear()
+            repost_same_key = desk.handle_phone_notification(
+                {
+                    "key": "0|com.example.chat|1|chatA|1000",
+                    "package": "com.example.chat",
+                    "app_name": "Messenger",
+                    "title": "Alice",
+                    "text": "on my way",
+                    "when_ms": 1700000001000,
+                }
+            )
+            self.assertTrue(repost_same_key.get("deduplicated"))
 
-        # Same old message re-posted under a brand new key (e.g. after app refresh)
-        repost_new_key = desk.handle_phone_notification(
-            {
-                "key": "0|com.whatsapp|2|chatA|1000",
-                "package": "com.whatsapp",
-                "app_name": "WhatsApp",
-                "title": "Hannah",
-                "text": "bin gleich da",
-                "when_ms": 1700000001000,
-            }
-        )
-        self.assertTrue(repost_new_key.get("deduplicated"))
+            # Same old message re-posted under a brand new key (e.g. after app refresh)
+            repost_new_key = desk.handle_phone_notification(
+                {
+                    "key": "0|com.example.chat|2|chatA|1000",
+                    "package": "com.example.chat",
+                    "app_name": "Messenger",
+                    "title": "Alice",
+                    "text": "on my way",
+                    "when_ms": 1700000001000,
+                }
+            )
+            self.assertTrue(repost_new_key.get("deduplicated"))
 
-        # Genuinely new message in the same chat MUST pass through
-        fresh = desk.handle_phone_notification(
-            {
-                "key": "0|com.whatsapp|1|chatA|1000",
-                "package": "com.whatsapp",
-                "app_name": "WhatsApp",
-                "title": "Hannah",
-                "text": "steh vor der Tür",
-                "when_ms": 1700000060000,
-            }
-        )
-        self.assertTrue(fresh["ok"])
-        self.assertFalse(fresh.get("deduplicated", False))
+            # Genuinely new message in the same chat MUST pass through
+            fresh = desk.handle_phone_notification(
+                {
+                    "key": "0|com.example.chat|1|chatA|1000",
+                    "package": "com.example.chat",
+                    "app_name": "Messenger",
+                    "title": "Alice",
+                    "text": "at the door",
+                    "when_ms": 1700000060000,
+                }
+            )
+            self.assertTrue(fresh["ok"])
+            self.assertFalse(fresh.get("deduplicated", False))

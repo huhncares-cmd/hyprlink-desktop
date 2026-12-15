@@ -14,6 +14,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import secrets
 import sys
 import threading
 from pathlib import Path
@@ -71,6 +72,21 @@ def load_user_config() -> dict:
         return {}
 
 
+def _write_json_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def save_user_config(patch: dict) -> dict:
     """Merges `patch` into ~/.config/hyprlink/config.json atomically."""
     path = config_file_path()
@@ -79,12 +95,7 @@ def save_user_config(patch: dict) -> dict:
     with _LOCK:
         cfg = load_user_config()
         cfg.update(patch)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        _write_json_atomic(path, cfg)
         return cfg
 
 
@@ -161,12 +172,7 @@ def set_ai_enabled(enabled: bool) -> dict:
     with _LOCK:
         st = _load_state_overrides()
         st["ai_enabled"] = bool(enabled)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(st, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        _write_json_atomic(path, st)
     return {"ai_available": ai_available(), "ai_enabled": ai_enabled()}
 
 
@@ -207,10 +213,21 @@ def clipboard_set_hook() -> list[str] | None:
     return None
 
 
+def theme_toggle_cmd() -> list[str] | None:
+    cmd = load_user_config().get("theme_toggle")
+    if isinstance(cmd, list) and cmd:
+        return [os.path.expandvars(str(x)) for x in cmd]
+    return None
+
+
 def desktop_actions_map() -> dict[str, list[str]]:
     """Built-in safe desktop actions merged with optional user-configured shell actions."""
     actions: dict[str, list[str]] = {
-        "lock_screen": ["sh", "-c", "pidof hyprlock >/dev/null || setsid -f hyprlock >/dev/null 2>&1"],
+        "lock_screen": [
+            "sh",
+            "-c",
+            "if command -v hyprlock >/dev/null 2>&1; then pidof hyprlock >/dev/null || setsid -f hyprlock >/dev/null 2>&1; else loginctl lock-session; fi",
+        ],
     }
     cfg = load_user_config()
     custom = cfg.get("desktop_actions")
@@ -218,9 +235,9 @@ def desktop_actions_map() -> dict[str, list[str]]:
         for name, cmd in custom.items():
             if isinstance(name, str) and isinstance(cmd, list) and cmd:
                 actions[name.strip()] = [os.path.expandvars(str(x)) for x in cmd]
-    theme_toggle = cfg.get("theme_toggle")
-    if isinstance(theme_toggle, list) and theme_toggle:
-        actions["toggle_theme"] = [os.path.expandvars(str(x)) for x in theme_toggle]
+    tt = theme_toggle_cmd()
+    if tt:
+        actions["toggle_theme"] = tt
     return actions
 
 
@@ -319,7 +336,7 @@ def modules() -> dict[str, bool]:
 
 def module_enabled(name: str) -> bool:
     if name not in DEFAULT_MODULES:
-        return True
+        return False
     return modules().get(name, DEFAULT_MODULES[name])
 
 
@@ -370,7 +387,7 @@ def vault_modules() -> dict[str, bool]:
 
 def module_requires_vault(name: str) -> bool:
     if name not in DEFAULT_VAULT_MODULES:
-        return False
+        return True
     return vault_modules().get(name, DEFAULT_VAULT_MODULES[name])
 
 
@@ -479,6 +496,20 @@ def set_bind_host(host: str) -> tuple[bool, str]:
     return True, clean
 
 
+def allow_local_only_notifications() -> bool:
+    """Whether Android should forward FLAG_LOCAL_ONLY notifications (blocked by default)."""
+    cfg = load_user_config()
+    if "allow_local_only_notifications" in cfg:
+        return bool(cfg["allow_local_only_notifications"])
+    return False
+
+
+def set_allow_local_only_notifications(enabled: bool) -> bool:
+    val = bool(enabled)
+    save_user_config({"allow_local_only_notifications": val})
+    return val
+
+
 def capabilities() -> dict:
     mods = modules()
     vmods = vault_modules()
@@ -488,6 +519,8 @@ def capabilities() -> dict:
         "ai": ai_enabled(),
         "ai_available": ai_available(),
         "calendar": calendar_agent_cmd() is not None,
+        "has_theme_toggle": theme_toggle_cmd() is not None,
+        "allow_local_only_notifications": allow_local_only_notifications(),
         "theme_sync": theme_sync_enabled(),
         "strict_vault": strict,
         "vault_modules": vmods,

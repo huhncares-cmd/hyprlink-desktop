@@ -486,12 +486,38 @@ Flickable {
                         spacing: 2
                         Text {
                             Layout.fillWidth: true
+                            text: "Allow Local-Only Phone Notifications"
+                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Forward Android FLAG_LOCAL_ONLY alerts (blocked by default — includes some banking/2FA prompts)"
+                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+                    StudioSwitch {
+                        checked: Boolean(Api.settings.allow_local_only_notifications)
+                        onToggled: (v) => Api.runAction("set_allow_local_only_notifications", { enabled: v })
+                    }
+                }
+
+                RowDivider {}
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
                             text: "LAN Auto-Discovery (UDP)"
                             font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Advertise this PC via UDP broadcast and include username/IPs in /api/v1/health"
+                            text: "Advertise this PC via UDP broadcast on the configured listen interface"
                             font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
                             elide: Text.ElideRight
                         }

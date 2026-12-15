@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import http.client
 import http.server
+import ipaddress
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import socketserver
@@ -23,12 +27,16 @@ from . import desktop as desk
 from . import policy as pol
 from . import routes as _routes
 from . import security as sec
+from . import terminal as term
 from .routes import LIMITER, PKG_DIR, ROUTES, Request, lan_ips, run_agent
 from .version import APP_NAME, SERVICE_ID, VERSION
 
 logger = logging.getLogger(__name__)
 MAX_BODY = 48 * 1024 * 1024
+MAX_JSON_BODY = 512 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
+MAX_CONCURRENT_CONNS = 64
+_SAFE_HOST_RE = re.compile(r"^(?:[A-Za-z0-9.-]{1,253}|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$")
 
 # Register all HTTP endpoints at module import time and verify every route has a RoutePolicy
 _routes.register_all()
@@ -39,9 +47,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "HyprLink"
     sys_version = ""
     timeout = 60
+    _headers_sent = False
 
     def log_message(self, *_args) -> None:
         pass
+
+    def end_headers(self) -> None:
+        self._headers_sent = True
+        super().end_headers()
+
+    def send_header(self, keyword: str, value: str) -> None:
+        k = str(keyword).replace("\r", "").replace("\n", "")
+        v = str(value).replace("\r", "").replace("\n", "")
+        super().send_header(k, v)
 
     def send_bytes(self, code: int, data: bytes, ctype: str, headers: dict | None = None) -> None:
         self.send_response(code)
@@ -109,6 +127,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return data if isinstance(data, dict) else {}
 
     def _dispatch(self, method: str) -> None:
+        self._headers_sent = False
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
         entry = ROUTES.get((method, parsed.path))
@@ -116,6 +135,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._reject_before_body(404, {"ok": False, "error": f"Unknown endpoint: {parsed.path}"})
             return
         fn, route_policy = entry
+        if not isinstance(route_policy, pol.RoutePolicy):
+            self._reject_before_body(403, {"ok": False, "error": "Unclassified endpoint denied."})
+            return
         ip = self.client_address[0]
 
         if route_policy.access == "public":
@@ -140,16 +162,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
             return
 
-        # Pre-check Vault header before reading large POST uploads (when token is in header)
+        # Pre-check Vault header before reading large POST uploads (when token is in header or body is large)
         if route_policy.access != "public" and pol.requires_vault(route_policy):
-            has_body_token_possible = method == "POST" and not pol.extract_vault_token(self.headers, query)
-            if not has_body_token_possible:
+            try:
+                declared_len = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                declared_len = 0
+            has_small_body_token_possible = (
+                method == "POST"
+                and not pol.extract_vault_token(self.headers, query)
+                and 0 < declared_len <= 4096
+            )
+            if not has_small_body_token_possible:
                 deny = pol.check_module_and_vault(auth, route_policy, self.headers, query)
                 if deny is not None:
                     self._reject_before_body(deny[0], deny[1])
                     return
 
-        body_limit = MAX_BODY if route_policy.access != "public" else MAX_PUBLIC_BODY
+        if route_policy.max_body is not None:
+            body_limit = int(route_policy.max_body)
+        elif route_policy.access == "public":
+            body_limit = MAX_PUBLIC_BODY
+        else:
+            body_limit = MAX_JSON_BODY
         body = self._read_body(limit=body_limit) if method == "POST" else {}
         if body is None:
             return
@@ -165,11 +200,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as exc:
-            self.send_json(500, {"ok": False, "error": str(exc)[:300]})
+            if not self._headers_sent:
+                logger.debug("Unhandled route error on %s %s: %s", method, parsed.path, exc)
+                self.send_json(500, {"ok": False, "error": "Internal server error."})
+            else:
+                self.close_connection = True
             return
         if result is not None:
             code, payload = result if isinstance(result, tuple) else (200, result)
             self.send_json(code, payload)
+
+
+def _allowed_redirect_hosts(sock: socket.socket) -> tuple[set[str], str]:
+    allowed: set[str] = {"localhost", "127.0.0.1", "::1"}
+    sock_ip, sock_port = "localhost", sec.DEFAULT_PORT
+    try:
+        sock_name = sock.getsockname()
+        if isinstance(sock_name, tuple) and len(sock_name) >= 2:
+            sock_ip, sock_port = str(sock_name[0]), int(sock_name[1])
+    except (OSError, ValueError, TypeError):
+        pass
+    if sock_ip and sock_ip not in ("0.0.0.0", "::"):
+        allowed.add(sock_ip)
+    bind_host = config.bind_host()
+    if bind_host and bind_host not in ("0.0.0.0", "::", "*"):
+        allowed.add(bind_host)
+    for ip in lan_ips():
+        allowed.add(ip)
+    fallback_host = f"[{sock_ip}]" if ":" in sock_ip else (sock_ip if sock_ip not in ("", "0.0.0.0", "::") else "localhost")
+    fallback = f"{fallback_host}:{sock_port}" if sock_port and sock_port != 443 else fallback_host
+    return allowed, fallback
 
 
 def _redirect_plain_http(sock: socket.socket) -> None:
@@ -177,15 +237,24 @@ def _redirect_plain_http(sock: socket.socket) -> None:
         head = sock.recv(8192).decode("latin-1", errors="replace")
         parts = head.split(" ", 2)
         path = parts[1] if len(parts) > 2 and parts[1].startswith("/") else "/"
-        host = next((ln.split(":", 1)[1].strip() for ln in head.split("\r\n") if ln.lower().startswith("host:")), "")
-        if not host or not all(c.isalnum() or c in ".-:[]" for c in host):
-            host = "localhost"
-        if any(c in path for c in "\r\n "):
+        if path.startswith("//") or "\\" in path or any(c in path for c in "\r\n "):
             path = "/"
+        raw_host = next((ln.split(":", 1)[1].strip() for ln in head.split("\r\n") if ln.lower().startswith("host:")), "")
+        allowed_hosts, fallback = _allowed_redirect_hosts(sock)
+        host = fallback
+        if raw_host and _SAFE_HOST_RE.fullmatch(raw_host) and ".." not in raw_host:
+            try:
+                parsed_host = urllib.parse.urlparse(f"https://{raw_host}")
+                hostname = (parsed_host.hostname or "").lower()
+                port_num = parsed_host.port
+            except ValueError:
+                hostname, port_num = "", None
+            if hostname in allowed_hosts and (port_num is None or 1 <= port_num <= 65535):
+                host = raw_host
         sock.sendall(
             f"HTTP/1.1 308 Permanent Redirect\r\nLocation: https://{host}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
         )
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 
@@ -197,31 +266,37 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     def __init__(self, address, ssl_ctx: ssl.SSLContext):
         super().__init__(address, Handler)
         self.ssl_ctx = ssl_ctx
+        self._conn_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CONNS)
 
     def finish_request(self, request, client_address) -> None:
-        request.settimeout(30)
-        try:
-            first = request.recv(1, socket.MSG_PEEK)
-        except OSError:
-            return
-        if not first:
-            return
-        if first != b"\x16":
-            _redirect_plain_http(request)
+        if not self._conn_sem.acquire(blocking=False):
             return
         try:
-            tls = self.ssl_ctx.wrap_socket(request, server_side=True)
-        except (ssl.SSLError, OSError):
-            return
-        try:
-            Handler(tls, client_address, self)
-        except OSError:
-            pass
-        finally:
+            request.settimeout(30)
             try:
-                tls.close()
+                first = request.recv(1, socket.MSG_PEEK)
+            except OSError:
+                return
+            if not first:
+                return
+            if first != b"\x16":
+                _redirect_plain_http(request)
+                return
+            try:
+                tls = self.ssl_ctx.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                return
+            try:
+                Handler(tls, client_address, self)
             except OSError:
                 pass
+            finally:
+                try:
+                    tls.close()
+                except OSError:
+                    pass
+        finally:
+            self._conn_sem.release()
 
 
 def _local_connect_host(cfg: dict | None = None) -> str:
@@ -239,28 +314,43 @@ def is_running(port: int, host: str = "") -> bool:
 
 
 def local_api_post(path: str, payload: dict, timeout: float = 3.0) -> dict | None:
-    """Sends a loopback-authenticated POST to the live local daemon so in-memory queues wake immediately."""
-    import urllib.request
-
+    """Sends a pinned-TLS, loopback-authenticated POST to the live local daemon."""
     cfg = sec.load_config()
     port = int(cfg.get("port", sec.DEFAULT_PORT))
     host = _local_connect_host(cfg)
     if not is_running(port, host):
         return None
+    expected_fp = sec.ensure_tls()[2].replace(":", "").lower()
     token = sec.create_local_token(ttl=60)
-    url_host = f"[{host}]" if ":" in host else host
-    req = urllib.request.Request(
-        f"https://{url_host}:{port}{path}",
-        data=desk.json_dumps(payload),
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    ctx = ssl._create_unverified_context()
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
+        conn.connect()
+        der = conn.sock.getpeercert(binary_form=True) if conn.sock else None
+        if not der:
+            return None
+        actual_fp = hashlib.sha256(der).hexdigest().lower()
+        if actual_fp != expected_fp:
+            logger.warning("local_api_post rejected mismatched TLS certificate fingerprint")
+            return None
+        conn.request(
+            "POST",
+            path,
+            body=desk.json_dumps(payload),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
     except Exception:
         return None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def bridge_info() -> dict:
@@ -288,15 +378,29 @@ def bridge_info() -> dict:
     }
 
 
-def _serve_udp_discovery(https_port: int) -> None:
+def _is_loopback_host(host: str) -> bool:
+    clean = (host or "").strip()
+    if clean in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
+    if _is_loopback_host(bind_host):
+        return
     disc_port = https_port + 1
+    udp_host = "0.0.0.0" if bind_host in ("", "0.0.0.0", "::", "*") else bind_host
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.bind(("0.0.0.0", disc_port))
+        sock.bind((udp_host, disc_port))
     except OSError:
         return
+    recent_ips: dict[str, float] = {}
     try:
         while True:
             try:
@@ -307,6 +411,15 @@ def _serve_udp_discovery(https_port: int) -> None:
                 continue
             if not config.discovery_enabled():
                 continue
+            now = time.monotonic()
+            src_ip = str(addr[0]) if addr else ""
+            if src_ip and now - recent_ips.get(src_ip, 0.0) < 0.5:
+                continue
+            if len(recent_ips) >= 256:
+                recent_ips = {k: v for k, v in recent_ips.items() if now - v < 5.0}
+            if src_ip:
+                recent_ips[src_ip] = now
+            advertised_ips = [udp_host] if udp_host != "0.0.0.0" else lan_ips()
             # Minimal LAN discovery payload (no username or capability dump)
             payload = {
                 "service": SERVICE_ID,
@@ -316,7 +429,7 @@ def _serve_udp_discovery(https_port: int) -> None:
                 "hostname": socket.gethostname(),
                 "port": https_port,
                 "cert_sha256": sec.ensure_tls()[2],
-                "ips": lan_ips(),
+                "ips": advertised_ips,
             }
             try:
                 sock.sendto(desk.json_dumps(payload), addr)
@@ -343,13 +456,13 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
             time.sleep(1.0)
 
     threading.Thread(target=watch_clipboard, daemon=True).start()
-    threading.Thread(target=_serve_udp_discovery, args=(port,), daemon=True).start()
+    threading.Thread(target=_serve_udp_discovery, args=(port, host), daemon=True).start()
     tray_obj = None
     if config.tray_icon_enabled():
         try:
-            from .tray import start_tray_in_thread
+            from .tray import start_tray_background
 
-            tray_obj = start_tray_in_thread()
+            tray_obj = start_tray_background()
         except Exception as exc:
             logger.debug("Tray startup skipped: %s", exc)
             tray_obj = None
@@ -364,6 +477,7 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
     try:
         server.serve_forever()
     finally:
+        term.close_all()
         if tray_obj is not None:
             try:
                 tray_obj.stop()

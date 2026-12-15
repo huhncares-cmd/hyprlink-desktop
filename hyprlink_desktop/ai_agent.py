@@ -75,7 +75,7 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
         allow_system_actions=bool(cfg["system_actions"]),
         allow_memory_writes=bool(cfg.get("memory_writes", False)),
     )
-    tools = bool(cfg["system_actions"])
+    tools = bool(cfg["system_actions"]) or bool(cfg.get("memory_writes", False))
 
     ctx, image = "", None
     if cfg["screen_context"]:
@@ -98,7 +98,7 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
             if not oauth.get("connected"):
                 return turn.finish("Not connected to OpenAI yet. Sign in under AI Settings or select another provider with an API key.", ok=False)
             if not oauth.get("api_key"):
-                return run_codex_oauth(turn, oauth, prompt, image, tools)
+                return run_codex_oauth(turn, oauth, prompt, image, tools, history=history)
             url, key = "https://api.openai.com/v1/chat/completions", oauth["api_key"]
         else:
             base = "https://api.openai.com/v1" if provider == "openai_api" else cfg["base_url"].rstrip("/")
@@ -127,6 +127,7 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
         return turn.finish(f"**Error:** {exc}", ok=False)
     finally:
         live_state_path().unlink(missing_ok=True)
+        store.unpin_session()
 
 
 def state_payload(extra: dict | None = None, models: bool | None = None) -> dict:
@@ -161,6 +162,7 @@ def main() -> None:
     p.add_argument("--session-switch")
     p.add_argument("--session-delete")
     p.add_argument("--session-rename", nargs=2, metavar=("ID", "TITLE"))
+    p.add_argument("--session-rename-json")
     p.add_argument("--oauth-login", action="store_true")
     p.add_argument("--save-config")
     p.add_argument("--list-memories", action="store_true")
@@ -190,7 +192,7 @@ def main() -> None:
         out(delete_memory_entry(a.delete_memory))
     elif a.sessions:
         out({"ok": True, "sessions": list_sessions(a.query)})
-    elif a.clear or a.session_new or a.session_switch or a.session_delete or a.session_rename:
+    elif a.clear or a.session_new or a.session_switch or a.session_delete or a.session_rename or a.session_rename_json:
         if a.clear:
             save_history([])
         elif a.session_new:
@@ -203,6 +205,13 @@ def main() -> None:
             delete_session(a.session_delete)
         elif a.session_rename:
             rename_session(*a.session_rename)
+        elif a.session_rename_json:
+            try:
+                rdata = json.loads(a.session_rename_json)
+                if isinstance(rdata, dict) and rdata.get("id"):
+                    rename_session(str(rdata["id"]), str(rdata.get("title") or "")[:80])
+            except ValueError:
+                pass
         out(state_payload())
     elif a.fetch_models:
         out(state_payload(models=True))

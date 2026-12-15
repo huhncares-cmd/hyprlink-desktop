@@ -101,11 +101,11 @@ class ConfigAndCommonTests(IsolatedEnvTestCase):
         self.assertIn("off", off_pal["source"].lower())
 
     def test_unicode_filename_sanitization_and_content_disposition(self) -> None:
-        self.assertEqual(qc.sanitize_filename("Übung 04 (Lösung) — Straße.pdf"), "Übung 04 (Lösung) — Straße.pdf")
+        self.assertEqual(qc.sanitize_filename("Café Notes (Final) — Résumé.pdf"), "Café Notes (Final) — Résumé.pdf")
         self.assertEqual(qc.sanitize_filename("../../etc/passwd"), "passwd")
         self.assertEqual(qc.sanitize_filename("a:b*c?d<e>.txt"), "a_b_c_d_e_.txt")
-        hdr = qc.content_disposition("attachment", "Übung.pdf")
-        self.assertIn("filename*=UTF-8''%C3%9Cbung.pdf", hdr)
+        hdr = qc.content_disposition("attachment", "Résumé.pdf")
+        self.assertIn("filename*=UTF-8''R%C3%A9sum%C3%A9.pdf", hdr)
 
     def test_cli_subcommand_translation(self) -> None:
         self.assertEqual(cli._translate_subcommand(["start"]), ["--daemon"])

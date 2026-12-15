@@ -305,8 +305,24 @@ class HyprLinkTray:
                 config.set_module_enabled("notifications", not config.phone_notifications_enabled())
                 self._bump_layout()
             elif item_id == 31:
-                srv.stop_daemon()
-                srv.start_daemon(force=True)
+                exe = shutil.which("hyprlink")
+                cmd = [exe, "restart"] if exe else [sys.executable, "-m", "hyprlink_desktop", "--restart"]
+                env = qc.wayland_env()
+                pkg_root = str(Path(__file__).resolve().parent.parent)
+                existing_pp = env.get("PYTHONPATH", "")
+                if pkg_root not in existing_pp.split(os.pathsep):
+                    env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
+                try:
+                    subprocess.Popen(
+                        cmd,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except OSError as exc:
+                    logger.warning("Failed to spawn detached bridge restart: %s", exc)
             elif item_id == 32:
                 srv.stop_daemon(disable=True)
 

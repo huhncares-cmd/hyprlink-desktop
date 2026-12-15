@@ -28,7 +28,7 @@ def _sign(priv, nonce_b64: str) -> str:
     return base64.b64encode(sig).decode()
 
 
-def pair_test_device(name: str = "Pixel Test", ip: str = "10.0.0.9"):
+def pair_test_device(name: str = "Test Phone", ip: str = "10.0.0.9"):
     dev_priv, dev_pub = _gen_keypair()
     vlt_priv, vlt_pub = _gen_keypair()
     ps = sec.create_pairing_session()
@@ -64,7 +64,7 @@ class SecurityTests(IsolatedEnvTestCase):
         import shutil
         import subprocess
 
-        uri = "hyprlink://pair?v=2&t=abc123token45678901234567890&fp=16c367b9ef4775bfb041b4b1743573e6315cc532eb00430667ef116051008d5b&h=hc-arch&u=https%3A%2F%2F192.168.1.20%3A8765"
+        uri = "hyprlink://pair?v=2&t=abc123token45678901234567890&fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&h=test-desktop&u=https%3A%2F%2F192.168.1.20%3A8765"
         svg = qr.to_svg(uri)
         self.assertTrue(svg.startswith("<svg"))
         self.assertIn("</svg>", svg)
@@ -84,7 +84,7 @@ class SecurityTests(IsolatedEnvTestCase):
             self.assertEqual(res.stdout.strip(), uri)
 
     def test_qr_pairing_two_key_challenge_replay_and_revoke(self) -> None:
-        paired = pair_test_device("Pixel 11 Pro")
+        paired = pair_test_device("Test Phone")
         self.assertEqual(len(paired["code"].replace(" ", "")), 6)
         self.assertTrue(paired["token"].startswith("hl_dev_"))
 

@@ -190,7 +190,9 @@ ColumnLayout {
                             font.pixelSize: 13
                             color: Theme.textPrimary
                             selectionColor: Theme.alpha(Theme.accent, 0.35)
-                            onLinkActivated: (link) => Qt.openUrlExternally(link)
+                            onLinkActivated: (link) => {
+                                if (/^(https?:|mailto:)/i.test(String(link || ""))) Qt.openUrlExternally(link);
+                            }
                         }
 
                         Rectangle {
@@ -279,6 +281,7 @@ ColumnLayout {
             Text {
                 Layout.fillWidth: true
                 text: Api.liveStatus || "Thinking…"
+                textFormat: Text.PlainText
                 font.family: Theme.fontSans; font.pixelSize: 12; color: Theme.accent
                 elide: Text.ElideRight
             }
@@ -310,6 +313,7 @@ ColumnLayout {
                 Text {
                     Layout.fillWidth: true
                     text: "Confirm Shell Command · " + ((Api.pendingConfirmation && Api.pendingConfirmation.description) ? Api.pendingConfirmation.description : "")
+                    textFormat: Text.PlainText
                     font.family: Theme.fontSans; font.pixelSize: 12; font.weight: Font.DemiBold; color: Theme.textPrimary
                     elide: Text.ElideRight
                 }

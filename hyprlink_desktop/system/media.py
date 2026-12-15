@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 import shutil
+import socket
 import subprocess
 import time
 import urllib.parse
-import urllib.request
-from pathlib import Path
+from typing import Callable
 
 from .. import clipboard as clip
 from .. import common as qc
@@ -64,10 +65,16 @@ def wait_for_media_change(
     *,
     include_media: bool = True,
     include_clipboard: bool = True,
+    is_authorized: Callable[[], bool] | None = None,
 ) -> dict:
     deadline = time.time() + max(1.0, min(timeout, 30.0))
+    last_auth = time.monotonic()
     if not include_media:
         while time.time() < deadline:
+            if is_authorized is not None and time.monotonic() - last_auth >= 2.0:
+                last_auth = time.monotonic()
+                if not is_authorized():
+                    return {"ok": False, "revoked": True}
             if include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq:
                 break
             time.sleep(0.6)
@@ -78,6 +85,10 @@ def wait_for_media_change(
 
     state = media_state()
     while state["sig"] == since and time.time() < deadline:
+        if is_authorized is not None and time.monotonic() - last_auth >= 2.0:
+            last_auth = time.monotonic()
+            if not is_authorized():
+                return {"ok": False, "revoked": True}
         if include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq:
             break
         time.sleep(0.6)
@@ -111,6 +122,92 @@ def media_control(action: str = "", volume: int | None = None, position: float |
     return media_state()
 
 
+_ART_FILE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+
+
+def _resolve_public_art_ip(url: str) -> tuple[urllib.parse.ParseResult, str, int] | None:
+    """Resolves `url` and validates every returned IP is globally routable (blocking loopback, LAN, CGNAT/Tailscale, etc.)."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("https", "http") or not parsed.hostname or not (1 <= port <= 65535):
+        return None
+    host = parsed.hostname
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return None
+    if not infos:
+        return None
+    validated_ip = ""
+    for info in infos:
+        ip_str = info[4][0].split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return None
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
+            return None
+        if not validated_ip:
+            validated_ip = str(ip)
+    return (parsed, validated_ip, port) if validated_ip else None
+
+
+def _is_public_art_url(url: str) -> bool:
+    return _resolve_public_art_ip(url) is not None
+
+
+def _fetch_pinned_public_art(url: str) -> bytes:
+    """Fetches album art by connecting directly to the validated IP (preventing DNS rebinding & redirects)."""
+    import http.client
+    import ssl
+
+    resolved = _resolve_public_art_ip(url)
+    if not resolved:
+        return b""
+    parsed, ip_str, port = resolved
+    host = parsed.hostname or ""
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    host_header = f"[{host}]" if ":" in host else host
+    default_port = 443 if parsed.scheme == "https" else 80
+    if port != default_port:
+        host_header = f"{host_header}:{port}"
+
+    conn: http.client.HTTPConnection | None = None
+    try:
+        if parsed.scheme == "https":
+            ctx = ssl.create_default_context()
+            raw_sock = socket.create_connection((ip_str, port), timeout=5)
+            try:
+                tls_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+            except Exception:
+                raw_sock.close()
+                raise
+            conn = http.client.HTTPSConnection(host, port, timeout=5, context=ctx)
+            conn.sock = tls_sock
+        else:
+            conn = http.client.HTTPConnection(ip_str, port, timeout=5)
+        conn.request("GET", path, headers={"Host": host_header, "User-Agent": "HyprLink", "Connection": "close"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return b""
+        return resp.read(_ART_MAX + 1)
+    except (OSError, ValueError, ssl.SSLError, http.client.HTTPException):
+        return b""
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def media_art() -> tuple[bytes, str] | None:
     url = media_state().get("art_url", "")
     if not url:
@@ -120,12 +217,13 @@ def media_art() -> tuple[bytes, str] | None:
     data = b""
     try:
         if url.startswith("file://"):
-            path = Path(urllib.parse.unquote(url[7:])).resolve()
-            if path.is_file() and path.stat().st_size <= _ART_MAX:
+            from .files import safe_user_path
+
+            path = safe_user_path(urllib.parse.unquote(url[7:]))
+            if path and path.is_file() and path.suffix.lower() in _ART_FILE_EXTS and path.stat().st_size <= _ART_MAX:
                 data = path.read_bytes()
         elif url.startswith(("https://", "http://")):
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "HyprLink"}), timeout=5) as resp:
-                data = resp.read(_ART_MAX + 1)
+            data = _fetch_pinned_public_art(url)
     except (OSError, ValueError):
         data = b""
     valid = (

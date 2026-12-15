@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import urllib.parse
@@ -56,23 +57,42 @@ def read_json(path: Path, default=None):
         return default
 
 
+def _atomic_tmp(path: Path, mode: int) -> tuple[Path, int]:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(16):
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+        try:
+            fd = os.open(tmp, flags, mode)
+            os.fchmod(fd, mode)
+            return tmp, fd
+        except FileExistsError:
+            continue
+    raise OSError(f"Could not create unique temp file next to {path}")
+
+
 def write_json(path: Path, data, indent: int | None = None) -> None:
-    """Atomically writes JSON with mode 0600 (replaces symlinks instead of following them)."""
+    """Atomically writes JSON with mode 0600 using a unique O_EXCL|O_NOFOLLOW temp file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=indent)
-    os.replace(tmp, path)
+    tmp, fd = _atomic_tmp(path, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=indent)
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def write_text(path: Path, text: str, mode: int = 0o644) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
+    tmp, fd = _atomic_tmp(path, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def load_palette() -> dict:
@@ -139,14 +159,19 @@ def is_hyprland_lua() -> bool:
 def build_hypr_command(action: str, **params) -> list[list[str]]:
     """Builds one or more hyprctl commands for both Lua and classic Hyprland configs."""
     use_lua = is_hyprland_lua()
-    addr = str(params.get("address") or "")
+    raw_addr = str(params.get("address") or "")
+    addr = raw_addr if re.fullmatch(r"0x[0-9a-fA-F]+", raw_addr) else ""
+    if raw_addr and not addr:
+        return []
     ws = max(1, min(10, int(params.get("workspace") or 1)))
 
     if use_lua:
         target = f'window = "address:{addr}"' if addr else ""
         mapping: dict[str, list[str]] = {
             "monitors_on": ['hl.dsp.dpms({ action = "on" })'],
+            "monitors_off": ['hl.dsp.dpms({ action = "off" })'],
             "fullscreen": ['hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })'],
+            "toggle_floating": ['hl.dsp.window.float({ action = "toggle" })'],
             "close_window": ["hl.dsp.window.close()"],
             "workspace": [f"hl.dsp.focus({{ workspace = {ws} }})"],
             "focus_window": [f"hl.dsp.focus({{ {target} }})"],
@@ -165,7 +190,9 @@ def build_hypr_command(action: str, **params) -> list[list[str]]:
     # Classic hyprland.conf dispatchers (Hyprland <= 0.54 and non-Lua 0.55+ setups)
     classic: dict[str, list[list[str]]] = {
         "monitors_on": [["hyprctl", "dispatch", "dpms", "on"]],
+        "monitors_off": [["hyprctl", "dispatch", "dpms", "off"]],
         "fullscreen": [["hyprctl", "dispatch", "fullscreen", "0"]],
+        "toggle_floating": [["hyprctl", "dispatch", "togglefloating"]],
         "close_window": [["hyprctl", "dispatch", "killactive"]],
         "workspace": [["hyprctl", "dispatch", "workspace", str(ws)]],
         "focus_window": [["hyprctl", "dispatch", "focuswindow", f"address:{addr}"]],
@@ -204,7 +231,7 @@ def hypr_json(what: str):
 def notify(title: str, body: str = "") -> None:
     if shutil.which("notify-send"):
         subprocess.Popen(
-            ["notify-send", "-a", "HyprLink", title[:80], body[:240]],
+            ["notify-send", "-a", "HyprLink", "--", title[:80], body[:240]],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=wayland_env(),

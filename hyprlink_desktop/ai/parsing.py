@@ -71,9 +71,29 @@ def sanitize_partial_stream(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", visible).strip()
 
 
+_FENCE_RE = re.compile(r"```[^\n]*\n[\s\S]*?```", re.MULTILINE)
+
+
+def _stash_code_fences(text: str) -> tuple[str, list[str]]:
+    stashed: list[str] = []
+
+    def _rep(match: re.Match) -> str:
+        idx = len(stashed)
+        stashed.append(match.group(0))
+        return f"\x00FENCE_{idx}\x00"
+
+    return _FENCE_RE.sub(_rep, text or ""), stashed
+
+
+def _restore_code_fences(text: str, stashed: list[str]) -> str:
+    for idx, block in enumerate(stashed):
+        text = text.replace(f"\x00FENCE_{idx}\x00", block)
+    return text
+
+
 def extract_tool_calls(text: str) -> tuple[str, list[tuple[str, dict]]]:
     calls: list[tuple[str, dict]] = []
-    cleaned = text or ""
+    cleaned, fences = _stash_code_fences(text or "")
 
     def _parse_invokes(block: str) -> None:
         for name, body in _INVOKE_RE.findall(block):
@@ -117,6 +137,7 @@ def extract_tool_calls(text: str) -> tuple[str, list[tuple[str, dict]]]:
             calls.append(("run_system_command", {"description": desc.strip().strip("`*") or c[:40], "command": c}))
     cleaned = _EXEC_CMD_RE.sub("", cleaned)
 
+    cleaned = _restore_code_fences(cleaned, fences)
     cleaned = re.sub(r"```[a-zA-Z0-9_-]*\s*```", "", cleaned)
     cleaned = _LEAK_HEADER_RE.sub("", cleaned)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip(), calls
@@ -212,9 +233,9 @@ class Turn:
         text, title = strip_title(text)
         self.title = self.title or title
         self.add_thinking(thinking, f"{self.model} · Thinking")
-        text = self._memory_directives(text)
         calls: list[tuple[str, dict]] = []
         if parse_tools:
+            text = self._memory_directives(text)
             text, calls = extract_tool_calls(text)
             remaining: list[tuple[str, dict]] = []
             for name, args in calls:
@@ -229,14 +250,16 @@ class Turn:
         return text, calls
 
     def _memory_directives(self, text: str) -> str:
-        found = _MEMORY_TAG_RE.findall(text) + _MEMORY_LINE_RE.findall(text)
+        masked, fences = _stash_code_fences(text)
+        found = _MEMORY_TAG_RE.findall(masked) + _MEMORY_LINE_RE.findall(masked)
         for title, content in found:
             if content.strip():
                 if self.allow_memory_writes:
                     self.save_memory((title or "Note").strip().strip("`*"), content.strip().strip("`"))
                 else:
                     self._record_blocked_memory((title or "Note").strip().strip("`*"))
-        return re.sub(r"\n{3,}", "\n\n", _MEMORY_LINE_RE.sub("", _MEMORY_TAG_RE.sub("", text))).strip()
+        stripped = _MEMORY_LINE_RE.sub("", _MEMORY_TAG_RE.sub("", masked))
+        return re.sub(r"\n{3,}", "\n\n", _restore_code_fences(stripped, fences)).strip()
 
     def _record_blocked_memory(self, title: str) -> None:
         self.actions.append(
@@ -254,6 +277,33 @@ class Turn:
         if not self.allow_memory_writes:
             self._record_blocked_memory(title or "Note")
             return {"ok": False, "blocked": True, "error": "AI memory writes are disabled."}
+        from .. import ai_storage as store
+
+        fname = store._memory_filename(title or "Note")
+        target = store.MEMORY_DIR / fname
+        if target.exists():
+            cmd_desc = f"Overwrite memory ~/ai-memory/{fname}"
+            cmd_preview = f"save_memory --overwrite {fname}\n{content[:300]}"
+
+            def _on_pending(pend: dict | None) -> None:
+                self.pending_confirmation = pend
+                self.emit(f"Confirm overwrite: {fname}" if pend else f"Resuming: {fname}")
+
+            proof, outcome = ai_approval.request_command_approval(cmd_preview, cmd_desc, on_update=_on_pending)
+            if proof is None or not ai_approval.consume_proof(cmd_preview, proof):
+                msg = f"Overwrite of ~/ai-memory/{fname} {outcome} by user."
+                self.actions.append(
+                    {
+                        "description": f"Skipped overwrite: ~/ai-memory/{fname}",
+                        "command": f"save_memory {fname}",
+                        "output": msg,
+                        "status": "rejected" if outcome == "rejected" else "timeout",
+                    }
+                )
+                self.step("memory", f"Overwrite {outcome}: {fname}", msg)
+                self.emit(f"Memory overwrite {outcome}")
+                return {"ok": False, "blocked": True, "error": msg}
+
         saved = save_memory_entry(title, content)
         self.actions.append(
             {

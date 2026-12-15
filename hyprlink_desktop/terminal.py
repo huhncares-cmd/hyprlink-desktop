@@ -2,17 +2,22 @@
 
 Output is kept in a ring buffer with absolute byte offsets so the app can stream
 live output and replay after reconnects, while keystrokes go directly to the PTY.
+Each session is bound to the owning `device_id`, spawns safely via `os.openpty()`
++ `subprocess.Popen` (avoiding `pty.fork()` in a multithreaded server), and is
+terminated aggressively (SIGHUP -> SIGTERM -> SIGKILL) on Vault lock, logout,
+device revocation, or daemon shutdown.
 """
 
 from __future__ import annotations
 
 import fcntl
 import os
-import pty
 import pwd
 import secrets
+import select
 import signal
 import struct
+import subprocess
 import termios
 import threading
 import time
@@ -33,12 +38,14 @@ def _set_size(fd: int, cols: int, rows: int) -> None:
 
 
 class TerminalSession:
-    def __init__(self, cols: int, rows: int) -> None:
+    def __init__(self, cols: int, rows: int, *, device_id: str = "") -> None:
         self.id = secrets.token_hex(6)
+        self.device_id = str(device_id or "")
         self.created = self.touched = time.time()
         self._buf = bytearray()
         self._base = 0
         self._cond = threading.Condition()
+        self._fd_lock = threading.Lock()
         self.alive = True
         self.exit_code: int | None = None
 
@@ -53,23 +60,66 @@ class TerminalSession:
         }
         for key in ("COLUMNS", "LINES", "INVOCATION_ID", "JOURNAL_STREAM"):
             env.pop(key, None)
-        pid, fd = pty.fork()
-        if pid == 0:
+
+        master_fd, slave_fd = os.openpty()
+        try:
+            _set_size(slave_fd, cols, rows)
+
+            def _attach_ctty() -> None:
+                os.setsid()
+                try:
+                    fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+                except OSError:
+                    pass
+
+            self._proc = subprocess.Popen(
+                [shell],
+                executable=shell,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                cwd=str(qc.HOME),
+                env=env,
+                close_fds=True,
+                preexec_fn=_attach_ctty,
+            )
+        except Exception:
             try:
-                os.chdir(qc.HOME)
-                os.execvpe(shell, [f"-{os.path.basename(shell)}"], env)
-            finally:
-                os._exit(127)
-        self.pid, self.fd = pid, fd
-        _set_size(fd, cols, rows)
+                os.close(master_fd)
+            except OSError:
+                pass
+            raise
+        finally:
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
+
+        self.pid = self._proc.pid
+        self.fd: int | None = master_fd
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self) -> None:
-        while True:
+        while self.alive:
+            with self._fd_lock:
+                fd = self.fd
+            if fd is None:
+                break
             try:
-                chunk = os.read(self.fd, 65536)
-            except OSError:
-                chunk = b""
+                ready, _, _ = select.select([fd], [], [], 0.25)
+            except (OSError, ValueError):
+                break
+            if not ready:
+                if self._proc.poll() is not None:
+                    break
+                continue
+            with self._fd_lock:
+                if self.fd != fd or not self.alive:
+                    break
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    chunk = b""
             with self._cond:
                 if not chunk:
                     self.alive = False
@@ -81,19 +131,45 @@ class TerminalSession:
                     del self._buf[:overflow]
                     self._base += overflow
                 self._cond.notify_all()
+        with self._cond:
+            self.alive = False
+            self._cond.notify_all()
         try:
-            _, status = os.waitpid(self.pid, 0)
-            self.exit_code = os.waitstatus_to_exitcode(status)
-        except ChildProcessError:
-            pass
-        try:
-            os.close(self.fd)
+            self.exit_code = self._proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self._terminate_pg(signal.SIGKILL)
+            try:
+                self.exit_code = self._proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.exit_code = -9
         except OSError:
             pass
+        with self._fd_lock:
+            if self.fd is not None:
+                try:
+                    os.close(self.fd)
+                except OSError:
+                    pass
+                self.fd = None
+
+    def _terminate_pg(self, sig: int) -> None:
+        try:
+            pgid = os.getpgid(self.pid)
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                os.kill(self.pid, sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
 
     @property
     def end(self) -> int:
         return self._base + len(self._buf)
+
+    def owned_by(self, device_id: str) -> bool:
+        if not self.device_id or device_id == "__local__":
+            return True
+        return self.device_id == device_id
 
     def read(self, offset: int, timeout: float) -> tuple[bytes, int]:
         self.touched = time.time()
@@ -106,19 +182,42 @@ class TerminalSession:
 
     def write(self, data: str) -> None:
         self.touched = time.time()
-        if self.alive and data:
-            os.write(self.fd, data.encode("utf-8", errors="replace"))
+        if not self.alive or not data:
+            return
+        encoded = data.encode("utf-8", errors="replace")
+        with self._fd_lock:
+            if self.fd is not None and self.alive:
+                try:
+                    os.write(self.fd, encoded)
+                except OSError:
+                    pass
 
     def resize(self, cols: int, rows: int) -> None:
-        if self.alive:
-            _set_size(self.fd, cols, rows)
+        if not self.alive:
+            return
+        with self._fd_lock:
+            if self.fd is not None and self.alive:
+                try:
+                    _set_size(self.fd, cols, rows)
+                except OSError:
+                    pass
 
     def close(self) -> None:
-        if self.alive:
-            try:
-                os.killpg(os.getpgid(self.pid), signal.SIGHUP)
-            except (ProcessLookupError, PermissionError):
-                pass
+        with self._cond:
+            self.alive = False
+            self._cond.notify_all()
+        if self._proc.poll() is not None:
+            return
+        self._terminate_pg(signal.SIGHUP)
+        if self._proc.poll() is None:
+            def _escalate() -> None:
+                for sig, wait_s in ((signal.SIGTERM, 0.35), (signal.SIGKILL, 0.35)):
+                    if self._proc.poll() is not None:
+                        return
+                    time.sleep(wait_s)
+                    if self._proc.poll() is None:
+                        self._terminate_pg(sig)
+            threading.Thread(target=_escalate, daemon=True).start()
 
     def info(self) -> dict:
         return {
@@ -138,36 +237,59 @@ def _reap() -> None:
             _SESSIONS.pop(sid, None)
 
 
-def open_session(cols: int, rows: int, session_id: str = "") -> TerminalSession:
+def open_session(cols: int, rows: int, session_id: str = "", *, device_id: str = "") -> TerminalSession:
     with _LOCK:
         _reap()
         sess = _SESSIONS.get(session_id)
-        if sess and sess.alive:
+        if sess and sess.alive and sess.owned_by(device_id):
             sess.resize(cols, rows)
             return sess
         while len(_SESSIONS) >= MAX_SESSIONS:
             oldest = min(_SESSIONS.values(), key=lambda s: s.touched)
             oldest.close()
             _SESSIONS.pop(oldest.id, None)
-        sess = TerminalSession(cols, rows)
+        sess = TerminalSession(cols, rows, device_id=device_id)
         _SESSIONS[sess.id] = sess
         return sess
 
 
-def get(session_id: str) -> TerminalSession | None:
-    return _SESSIONS.get(session_id or "")
-
-
-def close_session(session_id: str) -> bool:
+def get(session_id: str, *, device_id: str = "") -> TerminalSession | None:
     with _LOCK:
-        sess = _SESSIONS.pop(session_id or "", None)
-    if sess:
+        sess = _SESSIONS.get(session_id or "")
+    if sess is None:
+        return None
+    if device_id and not sess.owned_by(device_id):
+        return None
+    return sess
+
+
+def close_session(session_id: str, *, device_id: str = "") -> bool:
+    with _LOCK:
+        sess = _SESSIONS.get(session_id or "")
+        if sess is None or (device_id and not sess.owned_by(device_id)):
+            return False
+        _SESSIONS.pop(session_id or "", None)
+    sess.close()
+    return True
+
+
+def close_device(device_id: str) -> int:
+    if not device_id:
+        return close_all()
+    to_close: list[TerminalSession] = []
+    with _LOCK:
+        for sid, sess in list(_SESSIONS.items()):
+            if sess.device_id == device_id:
+                to_close.append(_SESSIONS.pop(sid))
+    for sess in to_close:
         sess.close()
-    return sess is not None
+    return len(to_close)
 
 
-def close_all() -> None:
+def close_all() -> int:
     with _LOCK:
-        for sess in _SESSIONS.values():
-            sess.close()
+        sessions = list(_SESSIONS.values())
         _SESSIONS.clear()
+    for sess in sessions:
+        sess.close()
+    return len(sessions)

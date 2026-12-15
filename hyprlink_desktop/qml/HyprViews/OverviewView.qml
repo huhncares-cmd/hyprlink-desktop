@@ -156,6 +156,7 @@ Flickable {
                         spacing: 2
                         Text {
                             text: (modelData.name || modelData.device_name || "Phone") + " wants to pair"
+                            textFormat: Text.PlainText
                             font.family: Theme.fontSans
                             font.pixelSize: 14
                             font.weight: Font.DemiBold
@@ -163,6 +164,7 @@ Flickable {
                         }
                         Text {
                             text: "Verify code on your phone:  " + (modelData.code || "------")
+                            textFormat: Text.PlainText
                             font.family: Theme.fontMono
                             font.pixelSize: 13
                             font.weight: Font.Bold
@@ -328,6 +330,7 @@ Flickable {
                             spacing: 8
                             Text {
                                 text: Api.phone.name || "Smartphone"
+                                textFormat: Text.PlainText
                                 font.family: Theme.fontSans
                                 font.pixelSize: 16
                                 font.weight: Font.DemiBold
@@ -783,6 +786,7 @@ Flickable {
                                     Text {
                                         Layout.fillWidth: true
                                         text: nCard.modelData.app_name || nCard.modelData.app || "Phone"
+                                        textFormat: Text.PlainText
                                         font.family: Theme.fontSans
                                         font.pixelSize: 11
                                         font.weight: Font.DemiBold
@@ -973,6 +977,7 @@ Flickable {
                                             spacing: 6
                                             Text {
                                                 text: modelData.name || "Android Device"
+                                                textFormat: Text.PlainText
                                                 font.family: Theme.fontSans
                                                 font.pixelSize: 12
                                                 font.weight: Font.DemiBold

@@ -140,7 +140,7 @@ def _handle_daemon_cmd(a: argparse.Namespace) -> bool:
     elif a.daemon:
         _out(srv.start_daemon())
     elif a.restart:
-        srv.stop_daemon()
+        srv.stop_daemon(disable=False)
         _out(srv.start_daemon(force=True))
     elif a.stop:
         _out(srv.stop_daemon(disable=True))

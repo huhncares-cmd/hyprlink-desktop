@@ -30,6 +30,31 @@ _CLIP_ITEM: dict = {"kind": "text", "text": "", "mime": "text/plain"}
 _CLIP_WRITER_PROC: subprocess.Popen | None = None
 CLIP_LIMIT = 25
 CLIP_MEDIA_MAX = 20 * 1024 * 1024
+_SAFE_MIME_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$")
+_INLINE_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+
+
+def sanitize_mime(raw: str | None) -> str:
+    clean = (raw or "").split(";", 1)[0].strip().lower()
+    if not _SAFE_MIME_RE.fullmatch(clean):
+        return "application/octet-stream"
+    return clean
+
+
+def safe_media_response_headers(mime: str, filename: str) -> tuple[str, dict[str, str]]:
+    """Returns safe (Content-Type, extra headers) preventing stored XSS and header injection."""
+    clean_mime = sanitize_mime(mime)
+    if clean_mime in _INLINE_IMAGE_MIMES:
+        disp = qc.content_disposition("inline", filename)
+        out_mime = clean_mime
+    else:
+        disp = qc.content_disposition("attachment", filename)
+        out_mime = "application/octet-stream"
+    return out_mime, {
+        "Content-Disposition": disp,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    }
 
 _WLR_PASTE_SRC = r"""
 #include <stdio.h>
@@ -320,38 +345,76 @@ def clipboard_action(action: str, entry_id: str = "") -> list[dict]:
 
 def _store_clip_media(data: bytes, mime: str, filename: str = "") -> tuple[str, Path]:
     media_id = hashlib.sha256(data).hexdigest()[:16]
+    clean_mime = sanitize_mime(mime)
+    raw_ext = Path(qc.sanitize_filename(filename, "file.bin")).suffix.lower()
+    if not re.fullmatch(r"\.[a-z0-9]{1,10}", raw_ext):
+        raw_ext = ".bin"
     ext = {
         "image/png": ".png",
         "image/jpeg": ".jpg",
         "image/webp": ".webp",
         "image/gif": ".gif",
-    }.get(mime, Path(filename).suffix or ".bin")
+    }.get(clean_mime, raw_ext)
     mdir = _clip_media_dir()
     existing = sorted(mdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
     for stale in existing[15:]:
         stale.unlink(missing_ok=True)
     dest = mdir / f"{media_id}{ext}"
     if not dest.exists():
-        dest.write_bytes(data)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(dest, flags, 0o600)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+        except FileExistsError:
+            pass
     return media_id, dest
 
 
-def clipboard_media_file(media_id: str) -> tuple[Path, str, str] | None:
+def _path_allowed_for_clip_media(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    if resolved.is_relative_to(_clip_media_dir().resolve()):
+        return True
+    from .system.files import safe_user_path
+
+    return safe_user_path(str(resolved)) is not None
+
+
+def clipboard_media_meta(media_id: str) -> tuple[Path, str, str, str] | None:
+    """Returns (path, sanitized_mime, filename, kind) after enforcing path safety."""
     mid = re.sub(r"[^0-9a-fA-F]", "", media_id or "")
     if not mid:
         return None
     for entry in clipboard_history():
         if entry.get("media_id") == mid:
-            p = Path(str(entry.get("path") or ""))
-            if p.is_file() and p.stat().st_size <= CLIP_MEDIA_MAX:
-                return p, str(entry.get("mime") or "application/octet-stream"), str(entry.get("filename") or p.name)
+            raw_p = str(entry.get("path") or "")
+            if not raw_p:
+                continue
+            p = Path(raw_p)
+            if p.is_file() and _path_allowed_for_clip_media(p) and p.stat().st_size <= CLIP_MEDIA_MAX:
+                mime = sanitize_mime(str(entry.get("mime") or "application/octet-stream"))
+                kind = str(entry.get("kind") or ("image" if mime in _INLINE_IMAGE_MIMES else "file"))
+                return p, mime, str(entry.get("filename") or p.name), kind
     for p in _clip_media_dir().glob(f"{mid}.*"):
-        if p.is_file():
+        if p.is_file() and p.stat().st_size <= CLIP_MEDIA_MAX:
             mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}.get(
                 p.suffix.lower(), "application/octet-stream"
             )
-            return p, mime, f"clipboard{p.suffix}"
+            kind = "image" if mime in _INLINE_IMAGE_MIMES else "file"
+            return p, mime, f"clipboard{p.suffix}", kind
     return None
+
+
+def clipboard_media_file(media_id: str) -> tuple[Path, str, str] | None:
+    meta = clipboard_media_meta(media_id)
+    if not meta:
+        return None
+    p, mime, name, _ = meta
+    return p, mime, name
 
 
 def read_clipboard_item() -> dict:
@@ -374,17 +437,28 @@ def read_clipboard_item() -> dict:
             pass
 
     if not raw and shutil.which("wl-paste"):
+        types_res = qc.run(["wl-paste", "--list-types"], timeout=1.5)
+        if types_res and types_res.returncode == 0:
+            offered = {ln.strip() for ln in types_res.stdout.splitlines() if ln.strip()}
+            if "x-kde-passwordManagerHint" in offered:
+                return {"kind": "text", "text": "", "mime": "text/plain"}
         res = qc.run(["wl-paste", "--no-newline"], timeout=2.0)
         if res and res.returncode == 0 and res.stdout:
             mime = "text/plain"
             raw = res.stdout.encode("utf-8")
 
     if mime == "text/uri-list" and raw:
+        from .system.files import safe_user_path
+
         uris = [ln.strip() for ln in raw.decode("utf-8", errors="ignore").splitlines() if ln.strip() and not ln.startswith("#")]
-        first_file = next(
-            (Path(urllib.parse.unquote(u[7:])) for u in uris if u.startswith("file://") and Path(urllib.parse.unquote(u[7:])).is_file()),
-            None,
-        )
+        first_file = None
+        for u in uris:
+            if not u.startswith("file://"):
+                continue
+            cand = safe_user_path(urllib.parse.unquote(u[7:]))
+            if cand is not None and cand.is_file():
+                first_file = cand
+                break
         if first_file and first_file.stat().st_size <= CLIP_MEDIA_MAX:
             st = first_file.stat()
             sig = f"file:{first_file}:{st.st_mtime_ns}:{st.st_size}"
@@ -464,24 +538,35 @@ def read_clipboard() -> str:
 def _stop_clip_writer() -> None:
     global _CLIP_WRITER_PROC
     if _CLIP_WRITER_PROC is not None:
-        try:
-            _CLIP_WRITER_PROC.terminate()
-        except OSError:
-            pass
+        proc = _CLIP_WRITER_PROC
         _CLIP_WRITER_PROC = None
+        try:
+            proc.terminate()
+            proc.wait(timeout=0.5)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                proc.kill()
+                proc.wait(timeout=0.5)
+            except (OSError, subprocess.SubprocessError):
+                pass
 
 
-def write_clipboard(text: str, *, source: str = "desktop") -> None:
+def write_clipboard(text: str, *, source: str = "desktop", record_history: bool = True) -> None:
     global _CLIP_LAST, _CLIP_LAST_SIG, _CLIP_SEQ, _CLIP_SOURCE, _CLIP_ITEM, _CLIP_WRITER_PROC
     if not text:
         return
     _stop_clip_writer()
-    _CLIP_LAST = text
-    _CLIP_LAST_SIG = f"text:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
-    _CLIP_SEQ += 1
-    _CLIP_SOURCE = source
-    _CLIP_ITEM = {"kind": "text", "mime": "text/plain", "text": text}
-    record_clipboard(text)
+    sig = f"text:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+    if record_history:
+        _CLIP_LAST = text
+        _CLIP_LAST_SIG = sig
+        _CLIP_SEQ += 1
+        _CLIP_SOURCE = source
+        _CLIP_ITEM = {"kind": "text", "mime": "text/plain", "text": text}
+        record_clipboard(text)
+    else:
+        # Advance last-seen signature so the background watcher does not re-record sensitive OTPs
+        _CLIP_LAST_SIG = sig
 
     wrote = False
     hook = config.clipboard_set_hook()
@@ -495,7 +580,7 @@ def write_clipboard(text: str, *, source: str = "desktop") -> None:
         writer = _clip_writer()
         if writer:
             txt_file = _clip_media_dir() / f"txt_{secrets.token_hex(4)}.txt"
-            txt_file.write_text(text, encoding="utf-8")
+            qc.write_text(txt_file, text, mode=0o600)
             _CLIP_WRITER_PROC = subprocess.Popen(
                 [writer, "text/plain;charset=utf-8", str(txt_file)],
                 env=qc.wayland_env(),
@@ -507,39 +592,28 @@ def write_clipboard(text: str, *, source: str = "desktop") -> None:
 
 
 def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source: str = "phone", save_file_cb=None) -> dict:
-    """Sets an image or file into the Wayland clipboard via wlr-data-control so Ctrl+V works everywhere."""
+    """Sets an image or file into the Wayland clipboard via wlr-data-control (stored privately in clip-media)."""
     global _CLIP_LAST_SIG, _CLIP_SEQ, _CLIP_SOURCE, _CLIP_ITEM, _CLIP_WRITER_PROC
     if not data or len(data) > CLIP_MEDIA_MAX:
         return {"ok": False, "error": "File is empty or exceeds 20 MB limit"}
-    mime = (mime or "application/octet-stream").split(";")[0].strip().lower()
-    is_image = mime.startswith("image/")
+    mime = sanitize_mime(mime)
+    is_image = mime in _INLINE_IMAGE_MIMES
     if is_image:
         media_id, dest = _store_clip_media(data, mime, filename)
         offer_mime = mime
         offer_path = dest
         kind = "image"
-        saved_name = filename or dest.name
+        saved_name = qc.sanitize_filename(filename, dest.name) if filename else dest.name
         sig = f"img:{media_id}"
     else:
-        if save_file_cb is None:
-            shared = config.shared_dir()
-            shared.mkdir(parents=True, exist_ok=True)
-            safe = qc.sanitize_filename(filename, f"upload_{int(time.time())}.bin")
-            dest = shared / safe
-            if dest.exists():
-                dest = shared / f"{dest.stem}_{int(time.time())}{dest.suffix}"
-            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
-        else:
-            dest = save_file_cb(filename or "clipboard_file", data)
+        # Store non-image clipboard media in private 0700/0600 clip-media (never write into shared_dir)
+        media_id, dest = _store_clip_media(data, mime, filename)
         uri_file = _clip_media_dir() / f"uri_{secrets.token_hex(4)}.txt"
-        uri_file.write_text(f"file://{urllib.parse.quote(str(dest))}\r\n", encoding="utf-8")
-        media_id = hashlib.sha256(data).hexdigest()[:16]
+        qc.write_text(uri_file, f"file://{urllib.parse.quote(str(dest))}\r\n", mode=0o600)
         offer_mime = "text/uri-list"
         offer_path = uri_file
         kind = "file"
-        saved_name = dest.name
+        saved_name = qc.sanitize_filename(filename, dest.name) if filename else dest.name
         sig = f"file:{dest}:{dest.stat().st_mtime_ns}:{dest.stat().st_size}"
 
     _stop_clip_writer()
@@ -554,14 +628,15 @@ def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source:
             start_new_session=True,
         )
     elif shutil.which("wl-copy"):
-        subprocess.Popen(
-            ["wl-copy", "--type", offer_mime],
-            stdin=offer_path.open("rb"),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=qc.wayland_env(),
-            start_new_session=True,
-        )
+        with offer_path.open("rb") as fh:
+            _CLIP_WRITER_PROC = subprocess.Popen(
+                ["wl-copy", "--type", offer_mime],
+                stdin=fh,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=qc.wayland_env(),
+                start_new_session=True,
+            )
 
     item = {
         "kind": kind,

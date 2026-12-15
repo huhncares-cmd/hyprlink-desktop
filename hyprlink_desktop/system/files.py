@@ -15,7 +15,39 @@ from .. import config
 _BLOCKED_PARTS = {
     ".ssh", ".gnupg", ".password-store", ".codex", ".aws", ".kube", ".docker", ".pki", "keyrings",
     "quickshell-ai", "hyprlink", ".git-credentials", ".netrc", "google-chrome", "chromium", "BraveSoftware", ".mozilla",
+    ".env", ".npmrc", ".pypirc", ".bash_history", ".zsh_history", ".histfile", ".python_history", ".mysql_history",
+    ".psql_history",
 }
+
+_BLOCKED_SUBPATHS = (
+    (".config", "gh"),
+    (".config", "hyprlink"),
+    (".local", "share", "hyprlink"),
+    (".local", "share", "keyrings"),
+    ("ai-memory",),
+)
+
+_BLOCKED_OPEN_EXTS = frozenset({
+    ".desktop", ".sh", ".bash", ".zsh", ".fish", ".csh", ".ksh",
+    ".py", ".pl", ".rb", ".js", ".mjs", ".cjs", ".jar",
+    ".appimage", ".run", ".bin", ".elf", ".exe", ".msi", ".bat", ".cmd", ".ps1",
+})
+
+
+def _dynamic_blocked_roots() -> list[Path]:
+    from .. import ai_storage
+
+    roots: list[Path] = []
+    for candidate in (
+        config.data_dir(),
+        config.config_file_path().parent,
+        ai_storage.MEMORY_DIR,
+    ):
+        try:
+            roots.append(candidate.expanduser().resolve())
+        except OSError:
+            pass
+    return roots
 
 
 def safe_user_path(raw: str) -> Path | None:
@@ -23,10 +55,18 @@ def safe_user_path(raw: str) -> Path | None:
         path = Path(raw).expanduser().resolve()
     except (OSError, ValueError):
         return None
-    if not path.is_relative_to(qc.HOME.resolve()):
+    home = qc.HOME.resolve()
+    if not path.is_relative_to(home):
         return None
-    if any(part in _BLOCKED_PARTS for part in path.relative_to(qc.HOME.resolve()).parts):
+    rel_parts = path.relative_to(home).parts
+    if any(part in _BLOCKED_PARTS or part.startswith(".env.") for part in rel_parts):
         return None
+    for sub in _BLOCKED_SUBPATHS:
+        if len(rel_parts) >= len(sub) and rel_parts[: len(sub)] == sub:
+            return None
+    for root in _dynamic_blocked_roots():
+        if path == root or path.is_relative_to(root):
+            return None
     return path
 
 
@@ -76,17 +116,47 @@ def save_incoming_file(filename: str, data: bytes) -> Path:
 
 
 def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source: str = "phone") -> dict:
-    return clip.write_clipboard_media(data, mime, filename, source=source, save_file_cb=save_incoming_file)
+    return clip.write_clipboard_media(data, mime, filename, source=source)
 
 
-def xdg_open(target: str) -> None:
+def is_safe_open_target(target: str) -> bool:
+    clean = (target or "").strip()
+    if not clean or any(ch in clean for ch in "\r\n\x00"):
+        return False
+    if clean.startswith(("https://", "http://")):
+        return True
+    p = safe_user_path(clean)
+    if p is None or not p.exists():
+        return False
+    if p.is_file():
+        if p.suffix.lower() in _BLOCKED_OPEN_EXTS:
+            return False
+        if os.access(p, os.X_OK):
+            return False
+    return True
+
+
+def xdg_open(target: str) -> bool:
+    if not is_safe_open_target(target):
+        return False
+    clean = (target or "").strip()
+    if clean.startswith(("https://", "http://")):
+        resolved_target = clean
+    else:
+        p = safe_user_path(clean)
+        if p is None:
+            return False
+        resolved_target = str(p)
+    # resolved_target is guaranteed to start with http://, https://, or an absolute '/' path
+    # (never '-'), and xdg-open 1.2.x rejects '--' as an unknown option.
     subprocess.Popen(
-        ["xdg-open", target],
+        ["xdg-open", resolved_target],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env=qc.wayland_env(),
         start_new_session=True,
     )
+    return True
 
 
 def theme_palette() -> dict:

@@ -17,7 +17,7 @@ from pathlib import Path
 from . import common as qc
 from . import config
 
-SESSION_TTL = 30 * 86400
+SESSION_TTL = 7 * 86400
 _LOCK = threading.Lock()
 _TOUCH_INTERVAL = 30.0
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import socket
-from pathlib import Path
 
 from .. import common as qc
 from .. import config
@@ -12,6 +11,7 @@ from .. import desktop as desk
 from .. import policy as pol
 from .. import security as sec
 from .. import sessions
+from .. import terminal as term
 from ..version import APP_NAME, SERVICE_ID, VERSION
 from . import LIMITER, WEB_INDEX, Request, chat_busy, lan_ips, public_ai_state, route, run_agent
 
@@ -27,19 +27,6 @@ def web_app(r: Request):
         "text/html; charset=utf-8",
         {"Content-Security-Policy": "default-src 'self' 'unsafe-inline'"},
     )
-
-
-@route("GET", "/apk", access="public", capability="apk.download", strict_exempt=True)
-def apk(r: Request):
-    ucfg = config.load_user_config()
-    candidates = [
-        Path(str(ucfg.get("apk_path") or sec.load_config().get("apk_path") or "/nonexistent")).expanduser(),
-        config.shared_dir() / "hyprlink-release.apk",
-    ]
-    apk_path = next((p for p in candidates if p.is_file()), None)
-    if not apk_path:
-        return 404, {"ok": False, "error": "APK not found"}
-    r.h.send_file(apk_path)
 
 
 @route("GET", "/api/v1/health", access="public", capability="health.minimal", strict_exempt=True)
@@ -101,11 +88,12 @@ def auth_device_challenge(r: Request):
     if LIMITER.blocked("challenge", ip=r.ip):
         return 429, {"ok": False, "error": "Too many challenge requests — please slow down."}
     device_id = str(r.b("device_id") or "").strip()
-    if LIMITER.blocked("device_auth", ip=r.ip, device_id=device_id):
+    scoped_dev = f"{r.ip}:{device_id}" if device_id else ""
+    if LIMITER.blocked("device_auth", ip=r.ip, device_id=scoped_dev):
         return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
+    LIMITER.fail("challenge", ip=r.ip)
     ch = sec.new_challenge(device_id, purpose="device")
     if not ch:
-        LIMITER.fail("challenge", ip=r.ip)
         return 401, {"ok": False, "device_unknown": True, "error": "This device is not paired."}
     return {"ok": True, **ch}
 
@@ -113,7 +101,8 @@ def auth_device_challenge(r: Request):
 @route("POST", "/api/v1/auth/device", access="public", capability="auth.device.verify", strict_exempt=True)
 def auth_device_verify(r: Request):
     device_id = str(r.b("device_id") or "").strip()
-    if LIMITER.blocked("device_auth", ip=r.ip, device_id=device_id):
+    scoped_dev = f"{r.ip}:{device_id}" if device_id else ""
+    if LIMITER.blocked("device_auth", ip=r.ip, device_id=scoped_dev):
         return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
     ok = sec.verify_challenge(
         device_id,
@@ -122,47 +111,72 @@ def auth_device_verify(r: Request):
         purpose="device",
     )
     if not ok:
-        LIMITER.fail("device_auth", ip=r.ip, device_id=device_id)
+        LIMITER.fail("device_auth", ip=r.ip, device_id=scoped_dev)
         sec.audit(r.ip, "DEVICE_AUTH_FAILED", f"device={device_id}")
         return 401, {
             "ok": False,
             "device_unknown": ok is None,
             "error": "This device is not paired." if ok is None else "Signature invalid or expired.",
         }
-    LIMITER.reset("device_auth", ip=r.ip, device_id=device_id)
+    LIMITER.reset("device_auth", ip=r.ip, device_id=scoped_dev)
     token, _ = sessions.create_device_session(device_id)
     sec.audit(r.ip, "DEVICE_AUTH_OK", f"device={device_id}")
-    return {
+    payload: dict = {
         "ok": True,
         "token": token,
         "token_type": "Bearer",
         "device_id": device_id,
         "expires_in": sec.SESSION_TTL,
-        "username": sec.CURRENT_USER,
-        "hostname": socket.gethostname(),
-        "uid": os.getuid(),
     }
+    if not config.strict_vault_enabled():
+        payload["hostname"] = socket.gethostname()
+        payload["username"] = sec.CURRENT_USER
+        payload["uid"] = os.getuid()
+    return payload
 
 
-@route("POST", "/api/v1/auth/logout", access="device", capability="auth.logout", strict_exempt=True)
+@route("POST", "/api/v1/auth/logout", access="device", capability="auth.logout", strict_exempt=True, touch_vault=False)
 def logout(r: Request):
-    """Signs out ONLY the calling device's current session (and locks its Vault session)."""
+    """Signs out the calling session, or ALL active device & Vault sessions when `everywhere: true`.
+
+    Explicitly preserves paired device keys in paired-devices.json; use `/api/v1/vault/revoke`
+    (or Desktop Settings) to unpair a device identity.
+    """
+    raw_everywhere = r.body.get("everywhere", False)
+    if not isinstance(raw_everywhere, bool):
+        return 400, {"ok": False, "error": "Field 'everywhere' must be a JSON boolean."}
+    if raw_everywhere:
+        term.close_all()
+        purged = sessions.purge_device("")
+        sec.audit(r.ip, "SESSION_LOGOUT_ALL", f"by={r.auth.device_id} purged={purged}")
+        return {
+            "ok": True,
+            "everywhere": True,
+            "revoked_sessions": purged,
+            "devices_unpaired": False,
+            "message": "Signed out all active device and Vault sessions (paired devices remain paired).",
+        }
     sessions.revoke_device_session(r.auth.session_token)
     if r.auth.device_id and not r.auth.is_local:
         sessions.lock_vault(device_id=r.auth.device_id)
+        term.close_device(r.auth.device_id)
     sec.audit(r.ip, "SESSION_LOGOUT", f"device={r.auth.device_id}")
-    return {"ok": True, "message": "Signed out."}
+    return {"ok": True, "everywhere": False, "devices_unpaired": False, "message": "Signed out."}
 
 
-@route("GET", "/api/v1/auth/me", access="device", capability="auth.me", strict_exempt=True)
+@route("GET", "/api/v1/auth/me", access="device", capability="auth.me", strict_exempt=True, touch_vault=False)
 def me(r: Request):
-    return {
+    strict = config.strict_vault_enabled()
+    payload: dict = {
         "ok": True,
         "device_id": r.auth.device_id,
         "vault_unlocked": r.auth.vault_unlocked,
-        "strict_vault": config.strict_vault_enabled(),
-        "user": {"username": sec.CURRENT_USER, "uid": os.getuid(), "hostname": socket.gethostname()},
+        "strict_vault": strict,
     }
+    # Do not expose desktop user/UID/hostname while Strict Vault is active and locked
+    if not strict or r.auth.vault_unlocked:
+        payload["user"] = {"username": sec.CURRENT_USER, "uid": os.getuid(), "hostname": socket.gethostname()}
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -233,23 +247,25 @@ def vault_unlock_compat(r: Request):
 def _do_vault_lock(r: Request):
     if r.auth.is_local:
         sessions.lock_vault()
+        term.close_all()
     else:
-        sessions.lock_vault(device_id=r.auth.device_id, token=r.auth.vault_token)
+        sessions.lock_vault(device_id=r.auth.device_id)
+        term.close_device(r.auth.device_id)
     sec.audit(r.ip, "VAULT_LOCKED", f"device={r.auth.device_id}")
     return {"ok": True, "locked": True}
 
 
-@route("POST", "/api/v1/vault/lock", access="device", capability="vault.lock", strict_exempt=True)
+@route("POST", "/api/v1/vault/lock", access="device", capability="vault.lock", strict_exempt=True, touch_vault=False)
 def vault_lock_v2(r: Request):
     return _do_vault_lock(r)
 
 
-@route("POST", "/api/v1/shell/lock", access="device", capability="vault.lock", strict_exempt=True)
+@route("POST", "/api/v1/shell/lock", access="device", capability="vault.lock", strict_exempt=True, touch_vault=False)
 def vault_lock_compat(r: Request):
     return _do_vault_lock(r)
 
 
-@route("GET", "/api/v1/vault/state", access="device", capability="vault.state", strict_exempt=True)
+@route("GET", "/api/v1/vault/state", access="device", capability="vault.state", strict_exempt=True, touch_vault=False)
 def vault_state(r: Request):
     return {
         "ok": True,
@@ -260,7 +276,7 @@ def vault_state(r: Request):
     }
 
 
-@route("GET", "/api/v1/shell/state", access="device", capability="vault.state", strict_exempt=True)
+@route("GET", "/api/v1/shell/state", access="device", capability="vault.state", strict_exempt=True, touch_vault=False)
 def shell_state(r: Request):
     return {
         "ok": True,
@@ -290,7 +306,7 @@ def vault_revoke(r: Request):
 # ---------------------------------------------------------------------------
 @route("GET", "/api/v1/status", access="device", capability="status.read")
 def status(r: Request):
-    if sec.list_devices():
+    if sec.list_devices() and pol.feature_allowed(r.auth, "scrcpy"):
         desk.maybe_autoconnect_adb(r.ip, trusted=True)
     caps = config.capabilities()
     ai_ok = pol.feature_allowed(r.auth, "ai")
@@ -316,7 +332,7 @@ def status(r: Request):
     return state
 
 
-@route("GET", "/api/v1/live", access="device", capability="live.poll")
+@route("GET", "/api/v1/live", access="device", capability="live.poll", touch_vault=False)
 def live(r: Request):
     battery, charging = r.q("battery"), r.q("charging").lower()
     desk.update_phone(
@@ -325,7 +341,7 @@ def live(r: Request):
         battery=int(battery) if battery.isdigit() else None,
         charging={"1": True, "true": True, "0": False, "false": False}.get(charging),
     )
-    if sec.list_devices():
+    if sec.list_devices() and pol.feature_allowed(r.auth, "scrcpy"):
         desk.maybe_autoconnect_adb(r.ip, trusted=True)
     caps = config.capabilities()
     allow_media = pol.feature_allowed(r.auth, "media")
