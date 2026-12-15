@@ -58,6 +58,14 @@ class LiveServerTests(IsolatedEnvTestCase):
         with urllib.request.urlopen(req, context=self.ssl_ctx, timeout=5) as resp:
             return json.loads(resp.read())
 
+    def _req_code(self, method: str, path: str, body: dict | None = None, **kw) -> int:
+        try:
+            self._req(method, path, body, **kw)
+            return 200
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code
+
     def test_public_health_is_minimal(self) -> None:
         health = self._req("GET", "/api/v1/health", auth=False)
         self.assertTrue(health["ok"])
@@ -67,18 +75,13 @@ class LiveServerTests(IsolatedEnvTestCase):
         self.assertNotIn("capabilities", health)
 
     def test_linux_password_login_endpoint_removed(self) -> None:
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("POST", "/api/v1/auth/login", {"username": "x", "password": "y"}, auth=False)
-        self.assertEqual(ctx.exception.code, 404)
+        self.assertEqual(self._req_code("POST", "/api/v1/auth/login", {"username": "x", "password": "y"}, auth=False), 404)
 
     def test_authenticated_status_and_ai_403_when_disabled(self) -> None:
         status = self._req("GET", "/api/v1/status")
         self.assertTrue(status["ok"])
         self.assertTrue(status["ai_disabled"])
-
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("POST", "/api/v1/chat", {"prompt": "hi"}, vault=self.vault_token)
-        self.assertEqual(ctx.exception.code, 403)
+        self.assertEqual(self._req_code("POST", "/api/v1/chat", {"prompt": "hi"}, vault=self.vault_token), 403)
 
     def test_macros_roundtrip(self) -> None:
         res = self._req("POST", "/api/v1/macros", {"label": "Mute", "kind": "action", "action": "vol_mute"})
@@ -87,30 +90,20 @@ class LiveServerTests(IsolatedEnvTestCase):
 
     def test_module_disable_enforces_403_on_macropad_media_notifications(self) -> None:
         config.set_module_enabled("macropad", False)
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("GET", "/api/v1/macros")
-        self.assertEqual(ctx.exception.code, 403)
+        self.assertEqual(self._req_code("GET", "/api/v1/macros"), 403)
 
         config.set_module_enabled("media", False)
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("GET", "/api/v1/media")
-        self.assertEqual(ctx.exception.code, 403)
+        self.assertEqual(self._req_code("GET", "/api/v1/media"), 403)
 
         config.set_module_enabled("notifications", False)
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("POST", "/api/v1/phone/notification", {"title": "Test", "text": "Hello"})
-        self.assertEqual(ctx.exception.code, 403)
+        self.assertEqual(self._req_code("POST", "/api/v1/phone/notification", {"title": "Test", "text": "Hello"}), 403)
 
     def test_strict_vault_blocks_and_allows_with_fresh_vault_token(self) -> None:
         config.set_strict_vault(True)
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("GET", "/api/v1/macros")
-        self.assertEqual(ctx.exception.code, 403)
+        self.assertEqual(self._req_code("GET", "/api/v1/macros"), 403)
 
         # Previous Vault token created before Strict Vault enabled is epoch-invalidated
-        with self.assertRaises(urllib.error.HTTPError) as ctx2:
-            self._req("GET", "/api/v1/macros", vault=self.vault_token)
-        self.assertEqual(ctx2.exception.code, 403)
+        self.assertEqual(self._req_code("GET", "/api/v1/macros", vault=self.vault_token), 403)
 
         fresh_vault, _ = sessions.create_vault_session(self.device["device_id"])
         ok = self._req("GET", "/api/v1/macros", vault=fresh_vault)
@@ -124,14 +117,10 @@ class LiveServerTests(IsolatedEnvTestCase):
         lock = self._req("POST", "/api/v1/vault/lock", {}, vault=vtok)
         self.assertTrue(lock["locked"])
 
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("GET", "/api/v1/macros", vault=vtok)
-        self.assertEqual(ctx.exception.code, 403)
+        self.assertEqual(self._req_code("GET", "/api/v1/macros", vault=vtok), 403)
 
     def test_unauthenticated_post_rejected_before_body(self) -> None:
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("POST", "/api/v1/macros", {"label": "x"}, auth=False)
-        self.assertEqual(ctx.exception.code, 401)
+        self.assertEqual(self._req_code("POST", "/api/v1/macros", {"label": "x"}, auth=False), 401)
 
 
 class GuiLocalBridgeTests(IsolatedEnvTestCase):
@@ -161,7 +150,8 @@ class GuiLocalBridgeTests(IsolatedEnvTestCase):
     def test_gui_local_bridge_auth_and_state(self) -> None:
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._gui_req("GET", "/api/state", token="wrong-token")
-        self.assertEqual(ctx.exception.code, 403)
+        with ctx.exception:
+            self.assertEqual(ctx.exception.code, 403)
 
         st = self._gui_req("GET", "/api/state", token=self.ui_token)
         self.assertTrue(st["ok"])

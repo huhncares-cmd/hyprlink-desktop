@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import re
+import shlex
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -72,19 +75,49 @@ def gather_desktop_context(include_screenshot: bool) -> tuple[str, str | None]:
     image = None
     if include_screenshot:
         shot = screenshot_path()
-        res = qc.run(["grim", *(["-o", focused] if focused else []), "-t", "jpeg", "-q", "72", str(shot)], timeout=4)
-        if res and res.returncode == 0 and shot.is_file():
-            if Image is not None:
-                with Image.open(shot) as im:
-                    im = im.convert("RGB")
-                    if im.width > 1280:
-                        im = im.resize((1280, int(im.height * 1280 / im.width)), Image.Resampling.LANCZOS)
-                    buf = io.BytesIO()
-                    im.save(buf, format="JPEG", quality=70)
-                    image = base64.b64encode(buf.getvalue()).decode()
-            else:
-                image = base64.b64encode(shot.read_bytes()).decode()
+        try:
+            res = qc.run(["grim", *(["-o", focused] if focused else []), "-t", "jpeg", "-q", "72", str(shot)], timeout=4)
+            if res and res.returncode == 0 and shot.is_file():
+                if Image is not None:
+                    with Image.open(shot) as im:
+                        im = im.convert("RGB")
+                        if im.width > 1280:
+                            im = im.resize((1280, int(im.height * 1280 / im.width)), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        im.save(buf, format="JPEG", quality=70)
+                        image = base64.b64encode(buf.getvalue()).decode()
+                else:
+                    image = base64.b64encode(shot.read_bytes()).decode()
+        finally:
+            shot.unlink(missing_ok=True)
     return "\n".join(lines), image
+
+
+def _is_gui_launch(stripped: str) -> bool:
+    """Returns True only when the command actually launches a GUI binary (not `grep code` or `ls ~/code`)."""
+    if stripped.endswith("&"):
+        return True
+    first_seg = re.split(r"(?:&&|\|\||[;|])", stripped, maxsplit=1)[0].strip()
+    try:
+        tokens = shlex.split(first_seg)
+    except ValueError:
+        tokens = first_seg.split()
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in ("nohup", "setsid"):
+            return True
+        if tok == "env" or ("=" in tok and not tok.startswith("-")):
+            idx += 1
+            continue
+        break
+    if idx >= len(tokens):
+        return False
+    binary = os.path.basename(tokens[idx])
+    rest = tokens[idx + 1 :]
+    if binary not in _GUI_BINARIES:
+        return False
+    return not any(arg in ("--version", "-v", "-V", "--help", "-h", "--list-extensions") for arg in rest)
 
 
 def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof | None = None) -> tuple[str, int]:
@@ -92,14 +125,7 @@ def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof 
     if not ai_approval.consume_proof(command, approval):
         raise PermissionError("System command execution blocked: valid single-use user approval with matching command hash is required.")
     stripped = command.strip()
-    background = (
-        stripped.endswith("&")
-        or stripped.split()[:1] in (["nohup"], ["setsid"])
-        or (
-            any(re.search(rf"\b{re.escape(b)}\b", stripped) for b in _GUI_BINARIES)
-            and not any(f in stripped for f in ("--version", "--help", "pgrep", "pkill", "killall", "pacman", "yay"))
-        )
-    )
+    background = _is_gui_launch(stripped)
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(
             command,
@@ -117,10 +143,18 @@ def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof 
         except subprocess.TimeoutExpired:
             if background:
                 return "Started in background.", 0
-            proc.kill()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
             return "Timed out: command ran longer than 20 s", 124
         out.seek(0)
-        text = out.read().decode("utf-8", errors="replace").strip()
+        raw_bytes = out.read(65536)
+        text = raw_bytes.decode("utf-8", errors="replace").strip()
     if len(text) > 3500:
         text = text[:3500] + "\n… (truncated)"
     return text or ("Started in background." if background else "(no output)"), code
@@ -203,13 +237,22 @@ TOOLS_SPEC = [
 ]
 
 
-def codex_tools() -> list:
-    return [{"type": "function", **t["function"]} for t in TOOLS_SPEC]
+def tools_spec(*, allow_system_actions: bool = True, allow_memory_writes: bool = False) -> list:
+    out = []
+    if allow_system_actions:
+        out.append(TOOLS_SPEC[0])
+    if allow_memory_writes:
+        out.append(TOOLS_SPEC[1])
+    return out
 
 
-def gemini_tools() -> list:
+def codex_tools(*, allow_system_actions: bool = True, allow_memory_writes: bool = False) -> list:
+    return [{"type": "function", **t["function"]} for t in tools_spec(allow_system_actions=allow_system_actions, allow_memory_writes=allow_memory_writes)]
+
+
+def gemini_tools(*, allow_system_actions: bool = True, allow_memory_writes: bool = False) -> list:
     decls = []
-    for tool in TOOLS_SPEC:
+    for tool in tools_spec(allow_system_actions=allow_system_actions, allow_memory_writes=allow_memory_writes):
         fn = tool["function"]
         props = {k: {"type": "STRING", "description": v["description"]} for k, v in fn["parameters"]["properties"].items()}
         decls.append(
@@ -219,4 +262,4 @@ def gemini_tools() -> list:
                 "parameters": {"type": "OBJECT", "properties": props, "required": fn["parameters"]["required"]},
             }
         )
-    return [{"functionDeclarations": decls}]
+    return [{"functionDeclarations": decls}] if decls else []

@@ -75,7 +75,7 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
         allow_system_actions=bool(cfg["system_actions"]),
         allow_memory_writes=bool(cfg.get("memory_writes", False)),
     )
-    tools = bool(cfg["system_actions"])
+    tools = bool(cfg["system_actions"]) or bool(cfg.get("memory_writes", False))
 
     ctx, image = "", None
     if cfg["screen_context"]:
@@ -98,7 +98,7 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
             if not oauth.get("connected"):
                 return turn.finish("Not connected to OpenAI yet. Sign in under AI Settings or select another provider with an API key.", ok=False)
             if not oauth.get("api_key"):
-                return run_codex_oauth(turn, oauth, prompt, image, tools)
+                return run_codex_oauth(turn, oauth, prompt, image, tools, history=history)
             url, key = "https://api.openai.com/v1/chat/completions", oauth["api_key"]
         else:
             base = "https://api.openai.com/v1" if provider == "openai_api" else cfg["base_url"].rstrip("/")
@@ -127,6 +127,7 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
         return turn.finish(f"**Error:** {exc}", ok=False)
     finally:
         live_state_path().unlink(missing_ok=True)
+        store.unpin_session()
 
 
 def state_payload(extra: dict | None = None, models: bool | None = None) -> dict:

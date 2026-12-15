@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 import shutil
+import socket
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
+from typing import Callable
 
 from .. import clipboard as clip
 from .. import common as qc
@@ -64,10 +67,16 @@ def wait_for_media_change(
     *,
     include_media: bool = True,
     include_clipboard: bool = True,
+    is_authorized: Callable[[], bool] | None = None,
 ) -> dict:
     deadline = time.time() + max(1.0, min(timeout, 30.0))
+    last_auth = time.monotonic()
     if not include_media:
         while time.time() < deadline:
+            if is_authorized is not None and time.monotonic() - last_auth >= 2.0:
+                last_auth = time.monotonic()
+                if not is_authorized():
+                    return {"ok": False, "revoked": True}
             if include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq:
                 break
             time.sleep(0.6)
@@ -78,6 +87,10 @@ def wait_for_media_change(
 
     state = media_state()
     while state["sig"] == since and time.time() < deadline:
+        if is_authorized is not None and time.monotonic() - last_auth >= 2.0:
+            last_auth = time.monotonic()
+            if not is_authorized():
+                return {"ok": False, "revoked": True}
         if include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq:
             break
         time.sleep(0.6)
@@ -111,6 +124,48 @@ def media_control(action: str = "", volume: int | None = None, position: float |
     return media_state()
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_ART_FILE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+
+
+def _is_public_art_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        return False
+    host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        ip_str = info[4][0].split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            return False
+    return True
+
+
 def media_art() -> tuple[bytes, str] | None:
     url = media_state().get("art_url", "")
     if not url:
@@ -120,13 +175,16 @@ def media_art() -> tuple[bytes, str] | None:
     data = b""
     try:
         if url.startswith("file://"):
-            path = Path(urllib.parse.unquote(url[7:])).resolve()
-            if path.is_file() and path.stat().st_size <= _ART_MAX:
+            from .files import safe_user_path
+
+            path = safe_user_path(urllib.parse.unquote(url[7:]))
+            if path and path.is_file() and path.suffix.lower() in _ART_FILE_EXTS and path.stat().st_size <= _ART_MAX:
                 data = path.read_bytes()
-        elif url.startswith(("https://", "http://")):
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "HyprLink"}), timeout=5) as resp:
+        elif url.startswith(("https://", "http://")) and _is_public_art_url(url):
+            req = urllib.request.Request(url, headers={"User-Agent": "HyprLink"})
+            with _NO_REDIRECT_OPENER.open(req, timeout=5) as resp:
                 data = resp.read(_ART_MAX + 1)
-    except (OSError, ValueError):
+    except (OSError, ValueError, urllib.error.URLError):
         data = b""
     valid = (
         data

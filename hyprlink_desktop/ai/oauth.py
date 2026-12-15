@@ -101,6 +101,8 @@ def _token_request(body: dict) -> dict:
 
 
 def refresh_oauth_token(refresh_token: str) -> str | None:
+    if not refresh_token:
+        return None
     try:
         tokens = _token_request({"grant_type": "refresh_token", "client_id": OPENAI_CLIENT_ID, "refresh_token": refresh_token})
     except Exception as exc:
@@ -108,6 +110,8 @@ def refresh_oauth_token(refresh_token: str) -> str | None:
         return None
     if not tokens.get("access_token"):
         return None
+    if not tokens.get("refresh_token"):
+        tokens["refresh_token"] = refresh_token
     path = oauth_path()
     existing = qc.read_json(path, {}) or {}
     existing.setdefault("tokens", {}).update(tokens)
@@ -133,13 +137,21 @@ def run_oauth_pkce_login() -> dict:
         }
     )
     result = {"ok": False, "error": "Timed out or cancelled"}
+    handled_callback = {"done": False}
 
     class Callback(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def do_GET(self):
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/auth/callback":
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            handled_callback["done"] = True
+            qs = urllib.parse.parse_qs(parsed.query)
             if qs.get("state", [""])[0] != state or not qs.get("code"):
                 result["error"] = qs.get("error_description", ["Sign-in failed"])[0]
             else:
@@ -171,9 +183,14 @@ def run_oauth_pkce_login() -> dict:
 
     try:
         server = http.server.HTTPServer(("127.0.0.1", OPENAI_REDIRECT_PORT), Callback)
-        server.timeout = 120
         subprocess.Popen(["xdg-open", auth_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=qc.wayland_env())
-        server.handle_request()
+        deadline = time.monotonic() + 120.0
+        while not handled_callback["done"]:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            server.timeout = min(5.0, rem)
+            server.handle_request()
         server.server_close()
     except OSError as exc:
         result["error"] = str(exc)

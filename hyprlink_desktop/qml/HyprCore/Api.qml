@@ -26,7 +26,7 @@ QtObject {
     property var devices: []
     property var clipboard: []
     property var settings: ({
-        tray_icon: true, theme_sync: true, phone_notifications: true, ai_enabled: false,
+        tray_icon: true, theme_sync: true, phone_notifications: true, allow_local_only_notifications: false, ai_enabled: false,
         strict_vault: false, vault_modules: ({}), vault_ttl: 1800, vault_idle_timeout: 900,
         discovery: true, bind_host: "0.0.0.0",
         modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "",
@@ -141,6 +141,12 @@ QtObject {
             notifications = data.notifications || [];
             pendingPairs = data.pending_pairs || [];
             pairingSession = data.pairing_session || null;
+            if (data.pending_confirmation !== undefined) {
+                pendingConfirmation = data.pending_confirmation || null;
+            }
+            if (data.remote_ai_busy) {
+                aiBusy = true;
+            }
             devices = data.devices || [];
             clipboard = data.clipboard || [];
             settings = data.settings || settings;
@@ -178,7 +184,7 @@ QtObject {
     }
 
     function pollAiLive() {
-        if (!aiBusy && !oauthBusy) return;
+        if (!aiBusy && !oauthBusy && pendingConfirmation === null) return;
         request("GET", "/api/ai/live", null, function(code, data) {
             if (code !== 200 || !data) return;
             const wasBusy = aiBusy;

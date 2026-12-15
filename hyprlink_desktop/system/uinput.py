@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import math
 import os
 import shlex
 import shutil
@@ -81,6 +82,11 @@ class UInput:
         return self._relative(2, 3, sy, sx, self.REL_WHEEL, self.REL_HWHEEL)
 
     def _relative(self, ia: int, ib: int, a: float, b: float, code_a: int, code_b: int) -> bool:
+        if not (math.isfinite(a) and math.isfinite(b)):
+            return False
+        limit = 200.0 if ia >= 2 else 2000.0
+        a = max(-limit, min(limit, float(a)))
+        b = max(-limit, min(limit, float(b)))
         with self._lock:
             self._rem[ia] += a
             self._rem[ib] += b
@@ -125,9 +131,11 @@ class UInput:
                 ok = self._emit([(self.EV_KEY, m, 0) for m in reversed(mod_codes)]) and ok
             return ok
 
+    MAX_TYPE_LEN = 2048
+
     def type_text(self, text: str) -> bool:
         ok = True
-        for ch in text:
+        for ch in text[: self.MAX_TYPE_LEN]:
             ok = self.key({"\n": "enter", "\t": "tab"}.get(ch, ch)) and ok
             time.sleep(0.005)
         return ok

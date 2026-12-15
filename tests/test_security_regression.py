@@ -65,11 +65,12 @@ class SecurityRegressionTests(IsolatedEnvTestCase):
             with urllib.request.urlopen(req, context=self.ssl_ctx, timeout=5) as resp:
                 return resp.status, json.loads(resp.read())
         except urllib.error.HTTPError as exc:
-            try:
-                payload = json.loads(exc.read())
-            except ValueError:
-                payload = {}
-            return exc.code, payload
+            with exc:
+                try:
+                    payload = json.loads(exc.read())
+                except ValueError:
+                    payload = {}
+                return exc.code, payload
 
     # 1. Strict Vault ("Lock Everything") must block EVERY functional endpoint without exception
     def test_strict_vault_overrides_all_individual_settings(self) -> None:

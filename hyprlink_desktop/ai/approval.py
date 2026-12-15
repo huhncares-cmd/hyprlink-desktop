@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import os
+import re
 import secrets
 import threading
 import time
@@ -25,7 +28,9 @@ from .. import common as qc
 
 CONFIRM_TIMEOUT = 60.0
 EXECUTION_GRACE_TTL = 30.0
-PENDING_FILE = "ai-pending-confirm.json"
+PENDING_PREFIX = "ai-pending-"
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_BIDI_AND_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 _APPROVAL_LOCK = threading.Lock()
 _GRANT_SECRET = secrets.token_bytes(32)
@@ -91,23 +96,48 @@ def _issue_grant(approval_id: str, cmd_sha256: str, actor: str, decided_at: floa
     )
 
 
-def _pending_path() -> Path:
-    return qc.runtime_path(PENDING_FILE)
+def sanitize_display_text(text: str) -> str:
+    """Strips ANSI escape codes, control chars, and Unicode Bidi overrides to prevent UI spoofing."""
+    cleaned = _ANSI_RE.sub("", text or "")
+    return _BIDI_AND_CTRL_RE.sub("", cleaned)
+
+
+def _clean_id(approval_id: str) -> str:
+    return "".join(c for c in (approval_id or "") if c.isalnum() or c in "-_")[:40]
+
+
+def _pending_path(approval_id: str) -> Path:
+    return qc.runtime_path(f"{PENDING_PREFIX}{_clean_id(approval_id)}.json")
 
 
 def _decision_path(approval_id: str) -> Path:
-    clean = "".join(c for c in (approval_id or "") if c.isalnum() or c in "-_")[:40]
-    return qc.runtime_path(f"ai-confirm-{clean}.json")
+    return qc.runtime_path(f"ai-confirm-{_clean_id(approval_id)}.json")
 
 
-def pending_confirmation() -> dict | None:
-    data = qc.read_json(_pending_path(), None)
-    if not isinstance(data, dict):
-        return None
-    if float(data.get("expires_at") or 0) <= time.time():
-        _pending_path().unlink(missing_ok=True)
-        return None
-    return data
+def pending_confirmation(approval_id: str = "") -> dict | None:
+    now = time.time()
+    if approval_id:
+        p = _pending_path(approval_id)
+        data = qc.read_json(p, None)
+        if not isinstance(data, dict):
+            return None
+        if float(data.get("expires_at") or 0) <= now:
+            p.unlink(missing_ok=True)
+            return None
+        return data
+    rdir = qc.runtime_path("_").parent
+    best: dict | None = None
+    best_created = -1.0
+    for p in rdir.glob(f"{PENDING_PREFIX}*.json"):
+        data = qc.read_json(p, None)
+        if not isinstance(data, dict) or float(data.get("expires_at") or 0) <= now:
+            p.unlink(missing_ok=True)
+            continue
+        created = float(data.get("created_at") or 0.0)
+        if created >= best_created:
+            best_created = created
+            best = data
+    return best
 
 
 def submit_command_decision(approval_id: str, cmd_sha256: str, *, approved: bool, actor: str = "desktop") -> dict:
@@ -115,9 +145,9 @@ def submit_command_decision(approval_id: str, cmd_sha256: str, *, approved: bool
     parsed_approved = parse_strict_bool(approved)
     if parsed_approved is None:
         return {"ok": False, "error": "Field 'approved' must be a JSON boolean (true or false)."}
-    clean_id = (approval_id or "").strip()
+    clean_id = _clean_id((approval_id or "").strip())
     clean_hash = (cmd_sha256 or "").strip().lower()
-    pend = pending_confirmation()
+    pend = pending_confirmation(clean_id) if clean_id else None
     if not pend or not clean_id or not hmac.compare_digest(str(pend.get("id") or ""), clean_id):
         return {"ok": False, "error": "No matching pending command confirmation."}
     expected_hash = str(pend.get("sha256") or "").lower()
@@ -130,7 +160,15 @@ def submit_command_decision(approval_id: str, cmd_sha256: str, *, approved: bool
         "actor": actor[:60],
         "decided_at": time.time(),
     }
-    qc.write_json(_decision_path(clean_id), decision)
+    dpath = _decision_path(clean_id)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(dpath, flags, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(decision, fh, ensure_ascii=False)
+    except FileExistsError:
+        return {"ok": False, "error": "A decision has already been recorded for this command."}
     return {"ok": True, "id": clean_id, "approved": parsed_approved}
 
 
@@ -192,17 +230,20 @@ def request_command_approval(
     digest = command_hash(command)
     now = time.time()
     deadline = now + max(1.0, float(timeout))
+    safe_desc = sanitize_display_text(description or command[:60]).strip()[:120]
+    safe_cmd_display = sanitize_display_text(command)
     pending = {
         "id": approval_id,
-        "description": (description or command[:60]).strip()[:120],
-        "command": command,
+        "description": safe_desc,
+        "command": safe_cmd_display,
         "sha256": digest,
         "created_at": now,
         "expires_at": deadline,
     }
+    ppath = _pending_path(approval_id)
     dpath = _decision_path(approval_id)
     dpath.unlink(missing_ok=True)
-    qc.write_json(_pending_path(), pending)
+    qc.write_json(ppath, pending)
     if on_update is not None:
         on_update(pending)
     try:
@@ -222,7 +263,7 @@ def request_command_approval(
             time.sleep(0.15)
         return None, "timeout"
     finally:
-        _pending_path().unlink(missing_ok=True)
+        ppath.unlink(missing_ok=True)
         dpath.unlink(missing_ok=True)
         if on_update is not None:
             on_update(None)

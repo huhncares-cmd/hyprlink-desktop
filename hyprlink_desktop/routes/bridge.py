@@ -74,14 +74,19 @@ def clipboard(r: Request):
 
 @route("GET", "/api/v1/clipboard/media", access="module", module="clipboard", capability="clipboard.media")
 def clipboard_media(r: Request):
-    found = desk.clipboard_media_file(r.q("id"))
+    found = desk.clipboard_media_meta(r.q("id"))
     if not found:
         return 404, {"ok": False, "error": "Clipboard media no longer available"}
-    path, mime, name = found
-    r.h.send_bytes(200, path.read_bytes(), mime, {"Content-Disposition": qc.content_disposition("inline", name)})
+    path, mime, name, kind = found
+    if kind == "file":
+        deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module="files")
+        if deny is not None:
+            return deny
+    out_mime, extra_headers = desk.safe_media_response_headers(mime, name)
+    r.h.send_bytes(200, path.read_bytes(), out_mime, extra_headers)
 
 
-@route("POST", "/api/v1/clipboard", access="module", module="clipboard", capability="clipboard.write")
+@route("POST", "/api/v1/clipboard", access="module", module="clipboard", capability="clipboard.write", max_body=48 * 1024 * 1024)
 def clipboard_set(r: Request):
     action = str(r.b("action") or "")
     if action in ("pin", "delete", "clear"):
@@ -90,13 +95,18 @@ def clipboard_set(r: Request):
             "history": [{k: v for k, v in h.items() if k != "path"} for h in desk.clipboard_action(action, str(r.b("id") or ""))],
         }
     if r.b("data_base64"):
+        raw_mime = desk.sanitize_mime(str(r.b("mime") or "application/octet-stream"))
+        if raw_mime not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+            deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module="files")
+            if deny is not None:
+                return deny
         try:
             raw = base64.b64decode(str(r.b("data_base64")))
         except ValueError:
             return 400, {"ok": False, "error": "Invalid media payload"}
         res = desk.write_clipboard_media(
             raw,
-            str(r.b("mime") or "application/octet-stream"),
+            raw_mime,
             str(r.b("filename") or ""),
             source="phone",
         )
@@ -122,10 +132,10 @@ def clipboard_set(r: Request):
     }
 
 
-@route("POST", "/api/v1/share", access="module", module="files", capability="files.share")
+@route("POST", "/api/v1/share", access="module", module="files", capability="files.share", max_body=48 * 1024 * 1024)
 def share(r: Request):
     result: dict = {"ok": True}
-    open_after = bool(r.b("open_on_desktop", True))
+    open_after = bool(r.b("open_on_desktop", False))
     if r.b("data_base64"):
         dest = desk.save_incoming_file(str(r.b("filename") or ""), base64.b64decode(str(r.b("data_base64"))))
         result.update(saved_file=str(dest), filename=dest.name)
@@ -138,8 +148,8 @@ def share(r: Request):
             desk.write_clipboard(text)
         url = next((w for w in text.split() if w.startswith(("https://", "http://"))), "")
         if open_after and url:
-            desk.xdg_open(url)
-            result["opened"] = url
+            if desk.xdg_open(url):
+                result["opened"] = url
         subject = str(r.b("subject") or "")
         qc.notify("Shared from phone" + (f": {subject}" if subject else ""), text[:220])
     return result
@@ -187,24 +197,32 @@ def phone_dismiss(r: Request):
     return desk.queue_phone_dismiss(str(r.b("key") or ""))
 
 
-@route("GET", "/api/v1/phone/actions/wait", access="module", module="notifications", capability="notifications.wait")
+@route("GET", "/api/v1/phone/actions/wait", access="module", module="notifications", capability="notifications.wait", touch_vault=False)
 def phone_actions_wait(r: Request):
     try:
         timeout = float(r.q("timeout", "25"))
     except ValueError:
         timeout = 25.0
-    return {"ok": True, "commands": desk.wait_phone_commands(timeout)}
+    cmds = desk.wait_phone_commands(timeout, is_authorized=lambda: pol.is_stream_authorized(r.auth, r.policy))
+    if cmds is None:
+        return 401, {"ok": False, "error": "Session or Vault authorization revoked."}
+    return {"ok": True, "commands": cmds}
 
 
 def _term(r: Request):
-    sess = term.get(str(r.b("id") or r.q("id")))
+    sess = term.get(str(r.b("id") or r.q("id")), device_id=r.auth.device_id)
     return sess if sess and sess.alive else None
 
 
 @route("POST", "/api/v1/term/open", access="module", module="terminal", capability="terminal.open")
 def term_open(r: Request):
-    existing = term.get(str(r.b("id") or ""))
-    sess = term.open_session(int(r.b("cols") or 80), int(r.b("rows") or 24), str(r.b("id") or ""))
+    existing = term.get(str(r.b("id") or ""), device_id=r.auth.device_id)
+    sess = term.open_session(
+        int(r.b("cols") or 80),
+        int(r.b("rows") or 24),
+        str(r.b("id") or ""),
+        device_id=r.auth.device_id,
+    )
     if sess is not existing:
         sec.audit(r.ip, "TERMINAL_OPENED", sess.id)
     return {"ok": True, **sess.info()}
@@ -212,7 +230,7 @@ def term_open(r: Request):
 
 @route("GET", "/api/v1/term/stream", access="module", module="terminal", capability="terminal.stream")
 def term_stream(r: Request):
-    sess = term.get(r.q("id"))
+    sess = term.get(r.q("id"), device_id=r.auth.device_id)
     if not sess:
         return 404, {"ok": False, "error": "Terminal closed."}
     try:
@@ -264,7 +282,7 @@ def term_resize(r: Request):
 
 @route("POST", "/api/v1/term/close", access="module", module="terminal", capability="terminal.close")
 def term_close(r: Request):
-    closed = term.close_session(str(r.b("id") or ""))
+    closed = term.close_session(str(r.b("id") or ""), device_id=r.auth.device_id)
     if closed:
         sec.audit(r.ip, "TERMINAL_CLOSED", str(r.b("id")))
     return {"ok": True, "closed": closed}
@@ -283,7 +301,7 @@ def file_download(r: Request):
     r.h.send_file(path)
 
 
-@route("POST", "/api/v1/files/upload", access="module", module="files", capability="files.upload")
+@route("POST", "/api/v1/files/upload", access="module", module="files", capability="files.upload", max_body=48 * 1024 * 1024)
 def file_upload(r: Request):
     data = base64.b64decode(str(r.b("data_base64"))) if r.b("data_base64") else str(r.b("text") or "").encode()
     dest = desk.save_incoming_file(str(r.b("filename") or ""), data)
@@ -301,5 +319,6 @@ def file_open(r: Request):
         if not path or not path.exists():
             return 403, {"ok": False, "error": "Only URLs or existing files inside ~ are allowed"}
         target = str(path)
-    desk.xdg_open(target)
+    if not desk.xdg_open(target):
+        return 403, {"ok": False, "error": "Opening executable or launcher files is blocked"}
     return {"ok": True, "opened": target}

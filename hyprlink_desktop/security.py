@@ -94,12 +94,18 @@ def save_config(cfg: dict) -> None:
 
 
 def logout_all_sessions() -> int:
-    """Invalidates every regular and Vault session across all devices."""
+    """Invalidates every regular and Vault session across all devices and closes active terminals."""
+    from . import terminal as term
+
+    term.close_all()
     return sessions.purge_device("")
 
 
 def lock_all_vaults() -> int:
-    """Locks every active Vault session immediately without signing out paired devices."""
+    """Locks every active Vault session immediately and closes active terminals."""
+    from . import terminal as term
+
+    term.close_all()
     return sessions.lock_vault()
 
 
@@ -506,7 +512,8 @@ def poll_pair_status(request_id: str, poll_secret: str) -> dict:
                 out["token"] = tok
                 out["token_type"] = "Bearer"
                 out["expires_in"] = SESSION_TTL
-                out["username"] = CURRENT_USER
+                if not config.strict_vault_enabled():
+                    out["username"] = CURRENT_USER
                 out["hostname"] = socket.gethostname()
                 qc.write_json(qc.runtime_path(PAIR_REQUESTS_NAME), requests)
         return out
@@ -529,7 +536,14 @@ def new_challenge(device_id: str, purpose: str = "vault") -> dict | None:
     with _CHALLENGE_LOCK:
         for cid in [k for k, v in _CHALLENGES.items() if now - v["created"] > CHALLENGE_TTL]:
             _CHALLENGES.pop(cid, None)
-        if len(_CHALLENGES) >= 256:
+        # Bound active challenges per device (max 4) so one device cannot evict another device's challenges
+        same_dev = sorted(
+            [k for k, v in _CHALLENGES.items() if v.get("device_id") == device_id],
+            key=lambda k: _CHALLENGES[k]["created"],
+        )
+        for cid in same_dev[:-3]:
+            _CHALLENGES.pop(cid, None)
+        if len(_CHALLENGES) >= 512:
             oldest = sorted(_CHALLENGES, key=lambda k: _CHALLENGES[k]["created"])[:128]
             for cid in oldest:
                 _CHALLENGES.pop(cid, None)
@@ -627,6 +641,12 @@ def revoke_devices(device_id: str = "") -> int:
         for cid in [k for k, v in _CHALLENGES.items() if not device_id or v.get("device_id") == device_id]:
             _CHALLENGES.pop(cid, None)
     sessions.purge_device(device_id)
+    from . import terminal as term
+
+    if device_id:
+        term.close_device(device_id)
+    else:
+        term.close_all()
     return removed
 
 

@@ -20,7 +20,6 @@ _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 # routes may ever set strict_exempt=True.
 STRICT_EXEMPT_CAPABILITIES = frozenset({
     "web.info",
-    "apk.download",
     "health.minimal",
     "pair.complete",
     "pair.status",
@@ -43,6 +42,8 @@ class RoutePolicy:
     module: str | None = None
     capability: str = ""
     strict_exempt: bool = False
+    touch_vault: bool = True
+    max_body: int | None = None
 
     def __post_init__(self) -> None:
         if self.access not in ("public", "device", "vault_always", "module"):
@@ -150,7 +151,14 @@ def authenticate_request(headers, query: dict, ip: str, *, limiter: sec.RateLimi
     return None, (401, {"ok": False, "error": "Not signed in or device revoked."})
 
 
-def resolve_vault_state(auth: AuthContext, headers, query: dict, body: dict | None = None) -> bool:
+def resolve_vault_state(
+    auth: AuthContext,
+    headers,
+    query: dict,
+    body: dict | None = None,
+    *,
+    touch: bool = True,
+) -> bool:
     """Populates `auth.vault_unlocked` from the device-bound Vault session token."""
     if auth.is_local:
         auth.vault_unlocked = True
@@ -163,7 +171,7 @@ def resolve_vault_state(auth: AuthContext, headers, query: dict, body: dict | No
     if not vtok:
         auth.vault_unlocked = False
         return False
-    rec = sessions.verify_vault_session(vtok, device_id=auth.device_id, touch=True)
+    rec = sessions.verify_vault_session(vtok, device_id=auth.device_id, touch=touch)
     auth.vault_unlocked = rec is not None
     return auth.vault_unlocked
 
@@ -188,7 +196,7 @@ def check_module_and_vault(
             "module": target_mod,
             "error": f"Module '{target_mod}' is disabled on desktop.",
         }
-    resolve_vault_state(auth, headers, query, body)
+    resolve_vault_state(auth, headers, query, body, touch=policy.touch_vault)
     if requires_vault(policy, dynamic_module=dynamic_module) and not auth.vault_unlocked:
         return 403, {
             "ok": False,
@@ -203,7 +211,7 @@ def check_module_and_vault(
 
 
 def is_stream_authorized(auth: AuthContext, policy: RoutePolicy) -> bool:
-    """Live re-check for long-running SSE, MJPEG, and audio streams."""
+    """Live re-check for long-running SSE, MJPEG, and audio streams (does NOT extend Vault idle timer)."""
     if auth.is_local:
         return True
     if not auth.session_token or sessions.verify_device_session(auth.session_token) is None:
@@ -213,7 +221,7 @@ def is_stream_authorized(auth: AuthContext, policy: RoutePolicy) -> bool:
     if requires_vault(policy):
         if not auth.vault_token:
             return False
-        return sessions.verify_vault_session(auth.vault_token, device_id=auth.device_id, touch=True) is not None
+        return sessions.verify_vault_session(auth.vault_token, device_id=auth.device_id, touch=False) is not None
     return True
 
 

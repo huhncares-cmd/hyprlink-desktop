@@ -68,14 +68,21 @@ def _enqueue_phone_command(cmd: dict, fallback_key: str = "", fallback_val=None)
         _queue_push(fallback_key, fallback_val)
 
 
-def wait_phone_commands(timeout: float = 25.0) -> list[dict]:
+def wait_phone_commands(timeout: float = 25.0, *, is_authorized=None) -> list[dict] | None:
     global _ACTION_WAITERS
-    wait_s = max(1.0, min(30.0, float(timeout)))
+    deadline = time.monotonic() + max(1.0, min(30.0, float(timeout)))
     with _ACTION_COND:
         _ACTION_WAITERS += 1
         try:
-            if not _PHONE_ACTION_QUEUE:
-                _ACTION_COND.wait(timeout=wait_s)
+            while not _PHONE_ACTION_QUEUE:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                if is_authorized is not None and not is_authorized():
+                    return None
+                _ACTION_COND.wait(timeout=min(2.0, rem))
+            if is_authorized is not None and not is_authorized():
+                return None
             cmds = list(_PHONE_ACTION_QUEUE)
             _PHONE_ACTION_QUEUE.clear()
             return cmds
@@ -305,8 +312,8 @@ def handle_phone_notification(payload: dict) -> dict:
             opened_exact = queue_phone_open(key, pkg)
             launch_scrcpy(pkg, app_name, open_via_phone=opened_exact)
         elif chosen == "copy" and otp:
-            clip.write_clipboard(otp)
-            qc.notify("2FA code copied", f"Code {otp} copied to clipboard.")
+            clip.write_clipboard(otp, record_history=False)
+            qc.notify("2FA code copied", "Verification code copied to clipboard.")
         elif chosen == "reply" and can_reply:
             reply_text = _prompt_reply_text(app_name, header)
             if reply_text:

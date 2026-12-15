@@ -12,13 +12,13 @@ function escapeHtml(s) {
 }
 
 function inline(raw, t) {
-    let text = String(raw || "");
+    let text = String(raw || "").replace(/\u0000/g, "");
     const stash = [];
     const keep = html => "\u0000" + (stash.push(html) - 1) + "\u0000";
 
     text = text.replace(/``([^`]+)``|`([^`\n]+)`/g, (_, a, b) =>
         keep(`<span style="font-family:'${t.fontMono}'; color:${t.accentCyan};">${escapeHtml(a !== undefined ? a : b)}</span>`));
-    text = text.replace(/\[([^\]]+)\]\(((?:https?|mailto|file):[^\s)]+)\)/g, (_, label, url) =>
+    text = text.replace(/\[([^\]]+)\]\(((?:https?|mailto):[^\s)]+)\)/g, (_, label, url) =>
         keep(`<a href="${escapeHtml(url)}" style="color:${t.accent}; text-decoration:none;">${escapeHtml(label)}</a>`));
     text = escapeHtml(text)
         .replace(/\*\*\*([^\n*]+)\*\*\*/g, "<b><i>$1</i></b>")

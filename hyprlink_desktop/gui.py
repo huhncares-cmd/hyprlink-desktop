@@ -142,12 +142,15 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         "notifications": notifs[:25],
         "pending_pairs": sec.pending_pair_requests(),
         "pairing_session": sec.active_pairing_session(),
+        "pending_confirmation": ai_approval.pending_confirmation(),
+        "remote_ai_busy": ai_agent.live_state_path().is_file(),
         "devices": devices,
         "clipboard": desk.clipboard_history()[:40],
         "settings": {
             "tray_icon": config.tray_icon_enabled(),
             "theme_sync": config.theme_sync_enabled(),
             "phone_notifications": config.phone_notifications_enabled(),
+            "allow_local_only_notifications": config.allow_local_only_notifications(),
             "ai_enabled": config.ai_enabled(),
             "strict_vault": config.strict_vault_enabled(),
             "vault_modules": config.vault_modules(),
@@ -424,6 +427,9 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "set_phone_notifications": lambda b: (
         lambda v: (config.set_module_enabled("notifications", v), {"ok": True, "message": "Phone notifications enabled" if v else "Phone notifications muted"})[1]
     )(bool(b.get("enabled"))),
+    "set_allow_local_only_notifications": lambda b: (
+        lambda v: {"ok": True, "allow_local_only_notifications": v, "message": "Local-only notifications allowed" if v else "Local-only notifications blocked"}
+    )(config.set_allow_local_only_notifications(bool(b.get("enabled")))),
     "set_module": _act_set_module,
     "set_module_vault": _act_set_module_vault,
     "reset_modules": lambda _: (config.reset_modules(), config.reset_vault_modules(), {"ok": True, "modules": config.modules(), "vault_modules": config.vault_modules(), "message": "Modules & Vault rules reset to defaults"})[2],
@@ -475,12 +481,15 @@ def _gui_clip_media(h: "_GuiBridgeHandler", qs: dict, _body: dict):
     info = desk.clipboard_media_file(qs.get("id", [""])[0])
     if not info:
         return 404, {"ok": False, "error": "Not found"}
-    fpath, mime, _ = info
+    fpath, mime, fname = info
+    out_mime, extra_headers = desk.safe_media_response_headers(mime, fname)
     raw = fpath.read_bytes()
     h.send_response(200)
-    h.send_header("Content-Type", mime)
+    h.send_header("Content-Type", out_mime)
     h.send_header("Content-Length", str(len(raw)))
     h.send_header("Cache-Control", "private, max-age=300")
+    for hk, hv in extra_headers.items():
+        h.send_header(hk, hv)
     h.end_headers()
     h.wfile.write(raw)
     return None
@@ -504,14 +513,16 @@ def _gui_ai_state(h: "_GuiBridgeHandler", qs: dict, _body: dict):
 @_gui_route("GET", "/api/ai/live")
 def _gui_ai_live(h: "_GuiBridgeHandler", _qs: dict, _body: dict):
     bs = h.server.bs
-    live = qc.read_json(ai_agent.live_state_path(), None) if bs.ai_busy else None
+    live_path = ai_agent.live_state_path()
+    live = qc.read_json(live_path, None) if (bs.ai_busy or live_path.is_file()) else None
+    busy = bs.ai_busy or isinstance(live, dict)
     return 200, {
         "ok": True,
-        "busy": bs.ai_busy,
+        "busy": busy,
         "oauth_busy": bs.oauth_busy,
         "oauth_result": bs.oauth_result,
         "live_status": (live or {}).get("live_status", ""),
-        "pending_confirmation": (live or {}).get("pending_confirmation") if isinstance(live, dict) else ai_approval.pending_confirmation(),
+        "pending_confirmation": ai_approval.pending_confirmation() or ((live or {}).get("pending_confirmation") if isinstance(live, dict) else None),
         "history": (live or {}).get("history") if isinstance(live, dict) else None,
     }
 

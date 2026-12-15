@@ -64,9 +64,10 @@ def save_macro(item: dict) -> list[dict]:
     }
     macros = [m for m in list_macros() if m.get("id") != macro_id]
     macros.append(entry)
+    trimmed = macros[-30:]
     qc.private_dir(config.data_dir())
-    qc.write_json(_macros_path(), macros[:30], indent=2)
-    return macros[:30]
+    qc.write_json(_macros_path(), trimmed, indent=2)
+    return trimmed
 
 
 def delete_macro(macro_id: str) -> list[dict]:
@@ -76,11 +77,12 @@ def delete_macro(macro_id: str) -> list[dict]:
     return macros
 
 
-def top_processes(limit: int = 12) -> list[dict]:
-    res = qc.run(["ps", "-u", str(os.getuid()), "-o", "pid=,pcpu=,pmem=,rss=,comm=,args=", "--sort=-pcpu"])
+def top_processes(limit: int = 12, *, include_args: bool = False) -> list[dict]:
+    cols = "pid=,pcpu=,pmem=,rss=,comm=,args=" if include_args else "pid=,pcpu=,pmem=,rss=,comm="
+    res = qc.run(["ps", "-u", str(os.getuid()), "-o", cols, "--sort=-pcpu"])
     procs = []
     for line in (res.stdout.splitlines() if res else []):
-        parts = line.split(None, 5)
+        parts = line.split(None, 5 if include_args else 4)
         if len(parts) < 5 or int(parts[0]) == os.getpid() or parts[4] == "ps":
             continue
         procs.append({
@@ -89,7 +91,7 @@ def top_processes(limit: int = 12) -> list[dict]:
             "mem": float(parts[2]),
             "rss_mb": round(int(parts[3]) / 1024, 1),
             "name": parts[4],
-            "cmd": (parts[5] if len(parts) > 5 else parts[4])[:120],
+            "cmd": (parts[5] if include_args and len(parts) > 5 else parts[4])[:120],
         })
         if len(procs) >= limit:
             break
@@ -134,12 +136,12 @@ def move_cursor_normalized(nx: float, ny: float, output: str | None = None) -> l
     return [tx, ty] if qc.hypr_action("move_cursor", x=tx, y=ty) else None
 
 
-def system_info() -> dict:
+def system_info(*, include_args: bool = False) -> dict:
     info = {
         "hostname": socket.gethostname(),
         "kernel": os.uname().release,
         "windows": hypr_windows(),
-        "processes": top_processes(),
+        "processes": top_processes(include_args=include_args),
         "active_window": qc.hypr_json("activewindow") or {},
         "monitors": qc.hypr_json("monitors") or [],
         "load_avg": [round(x, 2) for x in os.getloadavg()],
