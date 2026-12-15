@@ -109,6 +109,7 @@ __all__ = [
     "extract_otp",
     "handle_phone_notification",
     "hypr_windows",
+    "is_safe_open_target",
     "json_dumps",
     "kde_devices",
     "kde_push",

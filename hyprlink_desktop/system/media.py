@@ -9,9 +9,7 @@ import shutil
 import socket
 import subprocess
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Callable
 
 from .. import clipboard as clip
@@ -124,12 +122,6 @@ def media_control(action: str = "", volume: int | None = None, position: float |
     return media_state()
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 _ART_FILE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 
 
