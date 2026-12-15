@@ -90,7 +90,8 @@ def display_set(r: Request):
 @route("POST", "/api/v1/input/mouse", access="device", capability="input.mouse")
 def input_mouse(r: Request):
     is_screen_click = r.b("norm_x", None) is not None and r.b("norm_y", None) is not None
-    target_mod = "screen" if (is_screen_click and config.module_enabled("screen")) else "trackpad"
+    # Strictly authorize normalized screen clicks against "screen" (never fall back to "trackpad")
+    target_mod = "screen" if is_screen_click else "trackpad"
     deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module=target_mod)
     if deny is not None:
         return deny
@@ -140,8 +141,9 @@ def post_macros(r: Request):
 def desktop_action(r: Request):
     """Enforces centralized module & Vault authorization STRICTLY BEFORE executing any desktop action."""
     action = str(r.b("action") or "").strip()
+    # Strictly authorize every action against its actual target module (no disabled-module fallback)
     if action in MEDIA_ACTION_ALIASES:
-        target_mod = "media" if config.module_enabled("media") else "quick_actions"
+        target_mod = "media"
     elif action.startswith("workspace_") and action[10:].isdigit():
         target_mod = "workspaces"
     else:

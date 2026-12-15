@@ -120,6 +120,14 @@ def ensure_memory_dir() -> Path:
             "- **OS:** Linux desktop with Hyprland\n"
             "- **Mobile companion app:** HyprLink (`hyprlink-desktop`, port 8765, HTTPS)\n",
         )
+    # Explicitly tighten permissions on all existing Markdown memory files to 0600
+    for md_file in MEMORY_DIR.glob("*.md"):
+        try:
+            if md_file.is_file() and not md_file.is_symlink():
+                if (md_file.stat().st_mode & 0o777) != 0o600:
+                    os.chmod(md_file, 0o600)
+        except OSError:
+            pass
     return MEMORY_DIR
 
 

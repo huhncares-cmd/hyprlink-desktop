@@ -15,6 +15,25 @@ from . import sessions
 
 _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
+# Explicit allowlist of capabilities permitted to bypass Strict Vault.
+# Only unauthenticated discovery/pairing/auth endpoints and minimal Vault unlock/logout bootstrap
+# routes may ever set strict_exempt=True.
+STRICT_EXEMPT_CAPABILITIES = frozenset({
+    "web.info",
+    "apk.download",
+    "health.minimal",
+    "pair.complete",
+    "pair.status",
+    "auth.device.challenge",
+    "auth.device.verify",
+    "auth.logout",
+    "auth.me",
+    "vault.challenge",
+    "vault.unlock",
+    "vault.lock",
+    "vault.state",
+})
+
 
 @dataclass(frozen=True)
 class RoutePolicy:
@@ -28,10 +47,22 @@ class RoutePolicy:
     def __post_init__(self) -> None:
         if self.access not in ("public", "device", "vault_always", "module"):
             raise ValueError(f"Invalid RoutePolicy.access: {self.access!r}")
+        cap = (self.capability or "").strip()
+        if not cap or ":" in cap or cap.startswith("/"):
+            raise ValueError(f"RoutePolicy requires an explicit capability name, got: {self.capability!r}")
+        if self.access == "public":
+            if self.module is not None:
+                raise ValueError("Public RoutePolicy cannot specify a module")
+            if not self.strict_exempt:
+                raise ValueError(f"Public route {cap!r} must explicitly declare strict_exempt=True")
         if self.access == "module" and not self.module:
             raise ValueError("RoutePolicy with access='module' must specify a module name")
+        if self.access == "vault_always" and self.strict_exempt:
+            raise ValueError("RoutePolicy with access='vault_always' cannot set strict_exempt=True")
         if self.module and self.module not in config.DEFAULT_MODULES:
             raise ValueError(f"Unknown module in RoutePolicy: {self.module!r}")
+        if self.strict_exempt and cap not in STRICT_EXEMPT_CAPABILITIES:
+            raise ValueError(f"Capability {cap!r} is not in STRICT_EXEMPT_CAPABILITIES")
 
 
 @dataclass
@@ -187,7 +218,18 @@ def is_stream_authorized(auth: AuthContext, policy: RoutePolicy) -> bool:
 
 
 def assert_all_routes_classified(routes: dict) -> None:
-    """Startup safety check: fails fast if any route lacks a valid RoutePolicy."""
+    """Startup safety check: fails closed if any route lacks an explicit, valid RoutePolicy."""
+    if not isinstance(routes, dict) or not routes:
+        raise RuntimeError("Route table is empty or invalid")
     for key, entry in routes.items():
-        if not isinstance(entry, tuple) or len(entry) != 2 or not isinstance(entry[1], RoutePolicy):
-            raise RuntimeError(f"Route {key!r} is missing a valid RoutePolicy descriptor")
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            raise RuntimeError(f"Route {key!r} is missing a (handler, RoutePolicy) tuple")
+        fn, rp = entry
+        if not callable(fn) or not isinstance(rp, RoutePolicy):
+            raise RuntimeError(f"Route {key!r} is missing a valid callable handler and RoutePolicy")
+        if not rp.capability or ":" in rp.capability:
+            raise RuntimeError(f"Route {key!r} has an implicit or empty capability: {rp.capability!r}")
+        if rp.access == "module" and (not rp.module or rp.module not in config.DEFAULT_MODULES):
+            raise RuntimeError(f"Route {key!r} has invalid module classification: {rp.module!r}")
+        if rp.strict_exempt and rp.capability not in STRICT_EXEMPT_CAPABILITIES:
+            raise RuntimeError(f"Route {key!r} illegally sets strict_exempt=True for {rp.capability!r}")

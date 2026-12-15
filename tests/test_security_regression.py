@@ -248,7 +248,7 @@ class SecurityRegressionTests(IsolatedEnvTestCase):
 
         # Stream authorization helper reports True while paired + unlocked
         auth_ctx = pol.AuthContext(authenticated=True, device_id=dev_id, session_token=sess_tok, vault_unlocked=True, vault_token=vlt_tok)
-        term_policy = pol.RoutePolicy(access="module", module="terminal")
+        term_policy = pol.RoutePolicy(access="module", module="terminal", capability="terminal.stream")
         self.assertTrue(pol.is_stream_authorized(auth_ctx, term_policy))
 
         # Revoke device -> immediate cutoff on HTTP + stream authorization!
@@ -347,3 +347,258 @@ class SecurityRegressionTests(IsolatedEnvTestCase):
         cfg = ai_storage.load_config()
         self.assertFalse(cfg["system_actions"])
         self.assertFalse(cfg["memory_writes"])
+
+    # 6. Second security review regressions
+    def test_disabled_or_vaulted_modules_cannot_be_bypassed_via_fallbacks(self) -> None:
+        # Media disabled -> media actions in /api/v1/desktop/action MUST fail 403 (never fall back to quick_actions)
+        config.set_module_enabled("quick_actions", True)
+        config.set_module_enabled("media", False)
+        code, payload = self._call("POST", "/api/v1/desktop/action", {"action": "vol_up"}, token=self.dev_a["token"])
+        self.assertEqual(code, 403)
+        self.assertTrue(payload.get("feature_disabled"))
+        self.assertEqual(payload.get("module"), "media")
+
+        # Media enabled & Vault-locked while quick_actions is unlocked -> media action MUST require Vault
+        config.set_module_enabled("media", True)
+        config.set_module_vault("quick_actions", False)
+        config.set_module_vault("media", True)
+        code2, payload2 = self._call("POST", "/api/v1/desktop/action", {"action": "media_play_pause"}, token=self.dev_a["token"])
+        self.assertEqual(code2, 403)
+        self.assertTrue(payload2.get("requires_vault"))
+        self.assertEqual(payload2.get("module"), "media")
+
+        # Screen disabled -> normalized screen click in /api/v1/input/mouse MUST fail 403 (never fall back to trackpad)
+        config.set_module_enabled("trackpad", True)
+        config.set_module_enabled("screen", False)
+        code3, payload3 = self._call(
+            "POST",
+            "/api/v1/input/mouse",
+            {"norm_x": 0.5, "norm_y": 0.5, "button": "left"},
+            token=self.dev_a["token"],
+        )
+        self.assertEqual(code3, 403)
+        self.assertTrue(payload3.get("feature_disabled"))
+        self.assertEqual(payload3.get("module"), "screen")
+
+        # Screen enabled & Vault-locked while trackpad is unlocked -> screen click MUST require Vault
+        config.set_module_enabled("screen", True)
+        config.set_module_vault("trackpad", False)
+        config.set_module_vault("screen", True)
+        code4, payload4 = self._call(
+            "POST",
+            "/api/v1/input/mouse",
+            {"norm_x": 0.25, "norm_y": 0.75},
+            token=self.dev_a["token"],
+        )
+        self.assertEqual(code4, 403)
+        self.assertTrue(payload4.get("requires_vault"))
+        self.assertEqual(payload4.get("module"), "screen")
+
+    def test_route_classification_fails_closed(self) -> None:
+        from hyprlink_desktop import policy as pol
+        from hyprlink_desktop import routes
+
+        # Omitting explicit access or capability must raise TypeError
+        with self.assertRaises(TypeError):
+            routes.route("GET", "/api/v1/unclassified")  # type: ignore[call-arg]
+        with self.assertRaises(TypeError):
+            routes.route("GET", "/api/v1/no-cap", access="device")  # type: ignore[call-arg]
+
+        # Unauthorized strict_exempt must be rejected
+        with self.assertRaises(ValueError):
+            pol.RoutePolicy(access="device", capability="sneaky.bypass", strict_exempt=True)
+
+        # Implicit auto-generated capability format must be rejected
+        with self.assertRaises(ValueError):
+            pol.RoutePolicy(access="device", capability="GET:/api/v1/foo")
+
+        # assert_all_routes_classified rejects empty or malformed tables
+        with self.assertRaises(RuntimeError):
+            pol.assert_all_routes_classified({})
+
+    def test_notifications_respect_vault_and_work_with_vault_token(self) -> None:
+        # Notifications unprotected by default -> Device Token suffices
+        config.set_module_vault("notifications", False)
+        code_open, res_open = self._call(
+            "POST",
+            "/api/v1/phone/notification",
+            {"key": "k-open", "package": "com.example", "title": "Hi", "text": "Open test", "when_ms": 1700001000000},
+            token=self.dev_a["token"],
+        )
+        self.assertEqual(code_open, 200)
+        self.assertTrue(res_open.get("ok"))
+
+        # Enable Vault protection for notifications -> Device Token alone gets 403
+        config.set_module_vault("notifications", True)
+        code_locked, res_locked = self._call(
+            "POST",
+            "/api/v1/phone/notification",
+            {"key": "k-vlt", "package": "com.example", "title": "OTP", "text": "Code 654321", "when_ms": 1700001005000},
+            token=self.dev_a["token"],
+        )
+        self.assertEqual(code_locked, 403)
+        self.assertTrue(res_locked.get("requires_vault"))
+
+        # Providing a valid device-bound Vault token authorizes both notification ingest and actions/wait
+        vtok, _ = sessions.create_vault_session(self.dev_a["device_id"])
+        code_ok, res_ok = self._call(
+            "POST",
+            "/api/v1/phone/notification",
+            {"key": "k-vlt", "package": "com.example", "title": "OTP", "text": "Code 654321", "when_ms": 1700001005000},
+            token=self.dev_a["token"],
+            vault=vtok,
+        )
+        self.assertEqual(code_ok, 200)
+        self.assertTrue(res_ok.get("ok"))
+
+        code_reply, _ = self._call(
+            "POST",
+            "/api/v1/phone/reply",
+            {"key": "k-vlt", "text": "Thanks"},
+            token=self.dev_a["token"],
+            vault=vtok,
+        )
+        self.assertEqual(code_reply, 200)
+
+        code_wait, wait_res = self._call(
+            "GET",
+            "/api/v1/phone/actions/wait?timeout=1",
+            token=self.dev_a["token"],
+            vault=vtok,
+        )
+        self.assertEqual(code_wait, 200)
+        self.assertTrue(wait_res.get("ok"))
+
+    def test_ai_approval_cannot_be_forged_replayed_expired_or_coerced(self) -> None:
+        # 1. Forged ApprovalProof with matching hash MUST be rejected
+        forged = ai_approval.ApprovalProof(
+            approval_id="forged-id",
+            command_sha256=ai_approval.command_hash("echo forged"),
+            approved_by="attacker",
+            approved_at=time.time(),
+            expires_at=time.time() + 30.0,
+            grant_mac="0" * 64,
+        )
+        self.assertFalse(ai_approval.verify_proof("echo forged", forged))
+        with self.assertRaises(PermissionError):
+            ai_tools.execute_system_command("echo forged", approval=forged)
+
+        # 2. Non-boolean "approved": "false" MUST be rejected with 400 (never coerced via bool("false") == True)
+        config.set_ai_enabled(True)
+        vtok, _ = sessions.create_vault_session(self.dev_a["device_id"])
+        code_bad, payload_bad = self._call(
+            "POST",
+            "/api/v1/ai/confirm",
+            {"id": "any", "sha256": "abc", "approved": "false"},
+            token=self.dev_a["token"],
+            vault=vtok,
+        )
+        self.assertEqual(code_bad, 400)
+        self.assertFalse(payload_bad.get("ok"))
+        self.assertFalse(ai_approval.submit_command_decision("any", "abc", approved="false")["ok"])  # type: ignore[arg-type]
+
+        # 3. Genuine approval works ONCE and cannot be replayed or used for a modified command
+        def _approve():
+            for _ in range(50):
+                p = ai_approval.pending_confirmation()
+                if p:
+                    ai_approval.submit_command_decision(p["id"], p["sha256"], approved=True, actor="test")
+                    return
+                time.sleep(0.05)
+
+        t = threading.Thread(target=_approve, daemon=True)
+        t.start()
+        proof, status = ai_approval.request_command_approval("echo once-only", "Test", timeout=5.0)
+        t.join(timeout=2)
+        self.assertEqual(status, "approved")
+        self.assertIsNotNone(proof)
+
+        # Modified command fails without consuming
+        with self.assertRaises(PermissionError):
+            ai_tools.execute_system_command("echo modified", approval=proof)
+
+        # First execution succeeds
+        out, rc = ai_tools.execute_system_command("echo once-only", approval=proof)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "once-only")
+
+        # Replay of the exact same proof MUST fail
+        with self.assertRaises(PermissionError):
+            ai_tools.execute_system_command("echo once-only", approval=proof)
+
+    def test_global_logout_invalidates_all_sessions_without_unpairing(self) -> None:
+        vtok_a, _ = sessions.create_vault_session(self.dev_a["device_id"])
+        vtok_b, _ = sessions.create_vault_session(self.dev_b["device_id"])
+
+        # Invalid non-boolean everywhere flag rejected
+        code_bad, _ = self._call("POST", "/api/v1/auth/logout", {"everywhere": "false"}, token=self.dev_a["token"])
+        self.assertEqual(code_bad, 400)
+
+        # Global logout from dev_a immediately invalidates BOTH dev_a and dev_b regular + Vault sessions
+        code, res = self._call("POST", "/api/v1/auth/logout", {"everywhere": True}, token=self.dev_a["token"])
+        self.assertEqual(code, 200)
+        self.assertTrue(res.get("everywhere"))
+        self.assertFalse(res.get("devices_unpaired"))
+        self.assertGreaterEqual(int(res.get("revoked_sessions", 0)), 4)
+
+        self.assertIsNone(sessions.verify_device_session(self.dev_a["token"]))
+        self.assertIsNone(sessions.verify_device_session(self.dev_b["token"]))
+        self.assertIsNone(sessions.verify_vault_session(vtok_a, device_id=self.dev_a["device_id"]))
+        self.assertIsNone(sessions.verify_vault_session(vtok_b, device_id=self.dev_b["device_id"]))
+
+        # Paired device identities MUST remain intact (distinct from unpairing via /api/v1/vault/revoke)
+        ids = {d["device_id"] for d in sec.list_devices()}
+        self.assertIn(self.dev_a["device_id"], ids)
+        self.assertIn(self.dev_b["device_id"], ids)
+
+    def test_strict_vault_hides_desktop_identity_in_auth_me(self) -> None:
+        config.set_strict_vault(True)
+        code_locked, locked = self._call("GET", "/api/v1/auth/me", token=self.dev_a["token"])
+        self.assertEqual(code_locked, 200)
+        self.assertTrue(locked.get("strict_vault"))
+        self.assertFalse(locked.get("vault_unlocked"))
+        self.assertNotIn("user", locked)
+
+        # Once Vault is unlocked, user details become visible
+        vtok, _ = sessions.create_vault_session(self.dev_a["device_id"])
+        code_open, opened = self._call("GET", "/api/v1/auth/me", token=self.dev_a["token"], vault=vtok)
+        self.assertEqual(code_open, 200)
+        self.assertTrue(opened.get("vault_unlocked"))
+        self.assertIn("user", opened)
+        self.assertIn("username", opened["user"])
+
+    def test_existing_memory_files_tightened_to_0600_and_oauth_rejects_world_readable_codex(self) -> None:
+        from hyprlink_desktop.ai import oauth as ai_oauth
+
+        mem_dir = self.tmp / "ai-memory-legacy"
+        mem_dir.mkdir(mode=0o755)
+        legacy_md = mem_dir / "old-note.md"
+        legacy_md.write_text("# Legacy Note\ncontent\n", encoding="utf-8")
+        os.chmod(legacy_md, 0o644)
+
+        with mock.patch.object(ai_storage, "MEMORY_DIR", mem_dir):
+            ai_storage.ensure_memory_dir()
+            self.assertEqual(stat.S_IMODE(os.stat(mem_dir).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.stat(legacy_md).st_mode), 0o600)
+
+        # World-readable external ~/.codex/auth.json MUST be ignored
+        bad_codex = self.tmp / "codex-auth.json"
+        bad_codex.write_text('{"tokens": {"access_token": "tok.payload.sig"}}', encoding="utf-8")
+        os.chmod(bad_codex, 0o644)
+        with mock.patch.object(ai_oauth, "CODEX_AUTH_PATH", bad_codex):
+            st = ai_oauth.get_oauth_status()
+            self.assertFalse(st["connected"])
+
+    def test_pairing_sas_deterministic_vector(self) -> None:
+        # Cross-platform test vector mirrored in Android Dart tests (test/services_test.dart)
+        sas = sec.compute_pairing_sas(
+            "test-pair-token-v2",
+            b"\x01\x02\x03\x04",
+            b"\x05\x06\x07\x08",
+            b"\x09\x0a\x0b\x0c",
+        )
+        self.assertEqual(sas, "855 056")
+        self.assertNotEqual(
+            sas,
+            sec.compute_pairing_sas("test-pair-token-v2", b"\x01\x02\x03\x04", b"\x05\x06\x07\x08", b"\x09\x0a\x0b\x0d"),
+        )

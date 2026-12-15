@@ -146,23 +146,44 @@ def auth_device_verify(r: Request):
 
 @route("POST", "/api/v1/auth/logout", access="device", capability="auth.logout", strict_exempt=True)
 def logout(r: Request):
-    """Signs out ONLY the calling device's current session (and locks its Vault session)."""
+    """Signs out the calling session, or ALL active device & Vault sessions when `everywhere: true`.
+
+    Explicitly preserves paired device keys in paired-devices.json; use `/api/v1/vault/revoke`
+    (or Desktop Settings) to unpair a device identity.
+    """
+    raw_everywhere = r.body.get("everywhere", False)
+    if not isinstance(raw_everywhere, bool):
+        return 400, {"ok": False, "error": "Field 'everywhere' must be a JSON boolean."}
+    if raw_everywhere:
+        purged = sessions.purge_device("")
+        sec.audit(r.ip, "SESSION_LOGOUT_ALL", f"by={r.auth.device_id} purged={purged}")
+        return {
+            "ok": True,
+            "everywhere": True,
+            "revoked_sessions": purged,
+            "devices_unpaired": False,
+            "message": "Signed out all active device and Vault sessions (paired devices remain paired).",
+        }
     sessions.revoke_device_session(r.auth.session_token)
     if r.auth.device_id and not r.auth.is_local:
         sessions.lock_vault(device_id=r.auth.device_id)
     sec.audit(r.ip, "SESSION_LOGOUT", f"device={r.auth.device_id}")
-    return {"ok": True, "message": "Signed out."}
+    return {"ok": True, "everywhere": False, "devices_unpaired": False, "message": "Signed out."}
 
 
 @route("GET", "/api/v1/auth/me", access="device", capability="auth.me", strict_exempt=True)
 def me(r: Request):
-    return {
+    strict = config.strict_vault_enabled()
+    payload: dict = {
         "ok": True,
         "device_id": r.auth.device_id,
         "vault_unlocked": r.auth.vault_unlocked,
-        "strict_vault": config.strict_vault_enabled(),
-        "user": {"username": sec.CURRENT_USER, "uid": os.getuid(), "hostname": socket.gethostname()},
+        "strict_vault": strict,
     }
+    # Do not expose desktop user/UID/hostname while Strict Vault is active and locked
+    if not strict or r.auth.vault_unlocked:
+        payload["user"] = {"username": sec.CURRENT_USER, "uid": os.getuid(), "hostname": socket.gethostname()}
+    return payload
 
 
 # ---------------------------------------------------------------------------

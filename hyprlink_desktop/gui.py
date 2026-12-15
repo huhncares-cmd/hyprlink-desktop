@@ -518,10 +518,13 @@ def _gui_ai_live(h: "_GuiBridgeHandler", _qs: dict, _body: dict):
 
 @_gui_route("POST", "/api/ai/confirm")
 def _gui_ai_confirm(_h: "_GuiBridgeHandler", _qs: dict, body: dict):
+    approved = ai_approval.parse_strict_bool(body.get("approved"))
+    if approved is None:
+        return 400, {"ok": False, "error": "Field 'approved' must be a JSON boolean (true or false)."}
     res = ai_approval.submit_command_decision(
         str(body.get("id") or ""),
         str(body.get("sha256") or ""),
-        approved=bool(body.get("approved", False)),
+        approved=approved,
         actor="desktop-gui",
     )
     return (200 if res.get("ok") else 400), res

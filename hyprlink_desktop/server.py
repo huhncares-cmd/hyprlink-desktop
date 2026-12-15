@@ -116,6 +116,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._reject_before_body(404, {"ok": False, "error": f"Unknown endpoint: {parsed.path}"})
             return
         fn, route_policy = entry
+        if not isinstance(route_policy, pol.RoutePolicy):
+            self._reject_before_body(403, {"ok": False, "error": "Unclassified endpoint denied."})
+            return
         ip = self.client_address[0]
 
         if route_policy.access == "public":

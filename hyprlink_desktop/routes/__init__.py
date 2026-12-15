@@ -42,20 +42,24 @@ def route(
     method: str,
     path: str,
     *,
-    access: str = "device",
+    access: str,
+    capability: str,
     module: str | None = None,
-    capability: str = "",
     strict_exempt: bool = False,
 ):
+    """Registers an HTTP route with mandatory explicit security classification (fails closed)."""
     rp = pol.RoutePolicy(
         access=access,
         module=module,
-        capability=capability or f"{method}:{path}",
+        capability=capability,
         strict_exempt=strict_exempt,
     )
 
     def deco(fn):
-        ROUTES[(method, path)] = (fn, rp)
+        key = (method, path)
+        if key in ROUTES:
+            raise RuntimeError(f"Duplicate route registration for {key!r}")
+        ROUTES[key] = (fn, rp)
         return fn
 
     return deco

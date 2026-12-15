@@ -88,9 +88,9 @@ def gather_desktop_context(include_screenshot: bool) -> tuple[str, str | None]:
 
 
 def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof | None = None) -> tuple[str, int]:
-    """Executes a user-approved shell command. Refuses execution without a matching ApprovalProof."""
-    if not ai_approval.verify_proof(command, approval):
-        raise PermissionError("System command execution blocked: explicit user confirmation with matching command hash is required.")
+    """Executes a user-approved shell command. Atomically consumes a genuine single-use ApprovalProof."""
+    if not ai_approval.consume_proof(command, approval):
+        raise PermissionError("System command execution blocked: valid single-use user approval with matching command hash is required.")
     stripped = command.strip()
     background = (
         stripped.endswith("&")

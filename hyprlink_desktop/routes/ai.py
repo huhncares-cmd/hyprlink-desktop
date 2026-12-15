@@ -59,7 +59,9 @@ def ai_confirm(r: Request):
     """Explicitly approves or rejects a pending AI shell command bound to its exact SHA-256 hash."""
     approval_id = str(r.b("id") or r.b("approval_id") or "").strip()
     cmd_hash = str(r.b("sha256") or r.b("command_sha256") or "").strip()
-    approved = bool(r.b("approved", False))
+    approved = ai_approval.parse_strict_bool(r.body.get("approved"))
+    if approved is None:
+        return 400, {"ok": False, "error": "Field 'approved' must be a JSON boolean (true or false)."}
     res = ai_approval.submit_command_decision(approval_id, cmd_hash, approved=approved, actor=f"device:{r.auth.device_id}")
     return (200 if res.get("ok") else 400), res
 
