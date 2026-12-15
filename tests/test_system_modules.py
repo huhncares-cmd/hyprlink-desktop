@@ -141,3 +141,65 @@ class SystemModuleTests(IsolatedEnvTestCase):
         self.assertEqual(pushes["pending_reply"]["text"], "On my way")
         self.assertEqual(pushes["pending_notif_action"]["index"], 0)
         self.assertEqual(pushes["pending_dismiss"], "notif_1")
+
+    def test_notification_deduplicates_unchanged_standing_and_old_repost(self) -> None:
+        from hyprlink_desktop.system import notifications as nmod
+
+        config.set_module_enabled("notifications", False)  # avoid spawning real notify-send in tests
+        nmod.clear_phone_notifications()
+        nmod._NOTIF_RECENT.clear()
+        nmod._NOTIF_SEEN_EVENTS.clear()
+
+        first = desk.handle_phone_notification(
+            {
+                "key": "0|com.whatsapp|1|chatA|1000",
+                "package": "com.whatsapp",
+                "app_name": "WhatsApp",
+                "title": "Hannah",
+                "text": "bin gleich da",
+                "when_ms": 1700000001000,
+            }
+        )
+        self.assertTrue(first["ok"])
+        self.assertFalse(first.get("deduplicated", False))
+
+        # Simulate >15s later: WhatsApp silently re-posts the exact same standing notification
+        nmod._NOTIF_RECENT.clear()
+        repost_same_key = desk.handle_phone_notification(
+            {
+                "key": "0|com.whatsapp|1|chatA|1000",
+                "package": "com.whatsapp",
+                "app_name": "WhatsApp",
+                "title": "Hannah",
+                "text": "bin gleich da",
+                "when_ms": 1700000001000,
+            }
+        )
+        self.assertTrue(repost_same_key.get("deduplicated"))
+
+        # Same old message re-posted under a brand new key (e.g. after app refresh)
+        repost_new_key = desk.handle_phone_notification(
+            {
+                "key": "0|com.whatsapp|2|chatA|1000",
+                "package": "com.whatsapp",
+                "app_name": "WhatsApp",
+                "title": "Hannah",
+                "text": "bin gleich da",
+                "when_ms": 1700000001000,
+            }
+        )
+        self.assertTrue(repost_new_key.get("deduplicated"))
+
+        # Genuinely new message in the same chat MUST pass through
+        fresh = desk.handle_phone_notification(
+            {
+                "key": "0|com.whatsapp|1|chatA|1000",
+                "package": "com.whatsapp",
+                "app_name": "WhatsApp",
+                "title": "Hannah",
+                "text": "steh vor der Tür",
+                "when_ms": 1700000060000,
+            }
+        )
+        self.assertTrue(fresh["ok"])
+        self.assertFalse(fresh.get("deduplicated", False))

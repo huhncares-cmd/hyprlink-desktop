@@ -19,7 +19,10 @@ from .phone import _queue_push, launch_scrcpy
 
 _NOTIF_LOCK = threading.Lock()
 _NOTIF_RECENT: dict[str, float] = {}
+_NOTIF_SEEN_EVENTS: dict[str, float] = {}
 _NOTIF_PROCS: dict[str, subprocess.Popen] = {}
+_NOTIF_EVENT_TTL_S = 12 * 3600.0
+_NOTIF_EVENT_MAX = 400
 _OTP_CONTEXT_RE = re.compile(
     r"(?:code|otp|tan|pin|passcode|token|verifizier|bestätig|sicherheit|login|anmeld|einmal|2fa|auth)",
     re.IGNORECASE,
@@ -173,19 +176,58 @@ def handle_phone_notification(payload: dict) -> dict:
             if idx >= 0:
                 actions.append({"index": idx, "title": str(item["title"]).strip()[:48]})
     actions = actions[:5]
+    try:
+        when_ms = max(0, int(payload.get("when_ms") or 0))
+    except (TypeError, ValueError):
+        when_ms = 0
     if not title and not text:
         return {"ok": True, "ignored": True}
 
     sig = f"{pkg}|{title}|{text}"
+    event_sig = f"{sig}|{when_ms}" if when_ms > 0 else ""
     now = time.monotonic()
     with _NOTIF_LOCK:
-        stale = [k for k, ts in _NOTIF_RECENT.items() if now - ts > 15.0]
+        stale = [k for k, ts in _NOTIF_RECENT.items() if now - ts > 60.0]
         for k in stale:
             _NOTIF_RECENT.pop(k, None)
+
+        if event_sig:
+            stale_ev = [k for k, ts in _NOTIF_SEEN_EVENTS.items() if now - ts > _NOTIF_EVENT_TTL_S]
+            for k in stale_ev:
+                _NOTIF_SEEN_EVENTS.pop(k, None)
+            if event_sig in _NOTIF_SEEN_EVENTS:
+                return {"ok": True, "deduplicated": True, "otp": otp}
+
+        existing = phone_notifications()
+        for prev_item in existing:
+            if not isinstance(prev_item, dict):
+                continue
+            same_content = (
+                str(prev_item.get("package") or "") == pkg
+                and str(prev_item.get("title") or "") == title
+                and str(prev_item.get("text") or "") == text
+            )
+            if not same_content:
+                continue
+            # Same active notification key with unchanged content (e.g. WhatsApp/Instagram silent re-post)
+            if str(prev_item.get("key") or "") == key:
+                prev_when = int(prev_item.get("when_ms") or 0)
+                if when_ms == 0 or prev_when == 0 or prev_when == when_ms:
+                    return {"ok": True, "deduplicated": True, "otp": otp}
+            # Same exact message timestamp re-posted under a newly allocated notification key
+            if when_ms > 0 and int(prev_item.get("when_ms") or 0) == when_ms:
+                return {"ok": True, "deduplicated": True, "otp": otp}
+
         prev_ts = _NOTIF_RECENT.get(sig)
-        if prev_ts is not None and now - prev_ts < 5.0:
+        if prev_ts is not None and now - prev_ts < 15.0:
             return {"ok": True, "deduplicated": True, "otp": otp}
         _NOTIF_RECENT[sig] = now
+        if event_sig:
+            _NOTIF_SEEN_EVENTS[event_sig] = now
+            if len(_NOTIF_SEEN_EVENTS) > _NOTIF_EVENT_MAX:
+                oldest = sorted(_NOTIF_SEEN_EVENTS, key=_NOTIF_SEEN_EVENTS.__getitem__)[: len(_NOTIF_SEEN_EVENTS) - _NOTIF_EVENT_MAX]
+                for k in oldest:
+                    _NOTIF_SEEN_EVENTS.pop(k, None)
 
         entry = {
             "key": key,
@@ -196,10 +238,11 @@ def handle_phone_notification(payload: dict) -> dict:
             "otp": otp,
             "can_reply": can_reply,
             "actions": actions,
+            "when_ms": when_ms,
             "time": time.strftime("%H:%M"),
             "ts": time.time(),
         }
-        items = [x for x in phone_notifications() if x.get("key") != key]
+        items = [x for x in existing if x.get("key") != key]
         items.insert(0, entry)
         qc.write_json(_notifs_path(), items[:20])
 
