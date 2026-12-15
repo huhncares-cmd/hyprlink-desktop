@@ -206,6 +206,8 @@ class TerminalSession:
         with self._cond:
             self.alive = False
             self._cond.notify_all()
+        if self._proc.poll() is not None:
+            return
         self._terminate_pg(signal.SIGHUP)
         if self._proc.poll() is None:
             def _escalate() -> None:

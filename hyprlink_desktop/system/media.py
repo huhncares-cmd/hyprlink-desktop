@@ -129,12 +129,12 @@ def _resolve_public_art_ip(url: str) -> tuple[urllib.parse.ParseResult, str, int
     """Resolves `url` and validates every returned IP is globally routable (blocking loopback, LAN, CGNAT/Tailscale, etc.)."""
     try:
         parsed = urllib.parse.urlparse(url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
         return None
-    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+    if parsed.scheme not in ("https", "http") or not parsed.hostname or not (1 <= port <= 65535):
         return None
     host = parsed.hostname
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
@@ -150,7 +150,7 @@ def _resolve_public_art_ip(url: str) -> tuple[urllib.parse.ParseResult, str, int
             return None
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
-        if not ip.is_global:
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
             return None
         if not validated_ip:
             validated_ip = str(ip)

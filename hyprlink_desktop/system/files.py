@@ -139,10 +139,18 @@ def is_safe_open_target(target: str) -> bool:
 def xdg_open(target: str) -> bool:
     if not is_safe_open_target(target):
         return False
-    # is_safe_open_target guarantees target begins with http://, https://, or an absolute / path
+    clean = (target or "").strip()
+    if clean.startswith(("https://", "http://")):
+        resolved_target = clean
+    else:
+        p = safe_user_path(clean)
+        if p is None:
+            return False
+        resolved_target = str(p)
+    # resolved_target is guaranteed to start with http://, https://, or an absolute '/' path
     # (never '-'), and xdg-open 1.2.x rejects '--' as an unknown option.
     subprocess.Popen(
-        ["xdg-open", target],
+        ["xdg-open", resolved_target],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         env=qc.wayland_env(),

@@ -127,6 +127,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return data if isinstance(data, dict) else {}
 
     def _dispatch(self, method: str) -> None:
+        self._headers_sent = False
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
         entry = ROUTES.get((method, parsed.path))
@@ -202,6 +203,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self._headers_sent:
                 logger.debug("Unhandled route error on %s %s: %s", method, parsed.path, exc)
                 self.send_json(500, {"ok": False, "error": "Internal server error."})
+            else:
+                self.close_connection = True
             return
         if result is not None:
             code, payload = result if isinstance(result, tuple) else (200, result)
@@ -240,14 +243,18 @@ def _redirect_plain_http(sock: socket.socket) -> None:
         allowed_hosts, fallback = _allowed_redirect_hosts(sock)
         host = fallback
         if raw_host and _SAFE_HOST_RE.fullmatch(raw_host) and ".." not in raw_host:
-            parsed_host = urllib.parse.urlparse(f"https://{raw_host}")
-            hostname = (parsed_host.hostname or "").lower()
-            if hostname in allowed_hosts:
+            try:
+                parsed_host = urllib.parse.urlparse(f"https://{raw_host}")
+                hostname = (parsed_host.hostname or "").lower()
+                port_num = parsed_host.port
+            except ValueError:
+                hostname, port_num = "", None
+            if hostname in allowed_hosts and (port_num is None or 1 <= port_num <= 65535):
                 host = raw_host
         sock.sendall(
             f"HTTP/1.1 308 Permanent Redirect\r\nLocation: https://{host}{path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode()
         )
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 
