@@ -31,7 +31,7 @@ QtObject {
     property var settings: ({
         tray_icon: true, theme_sync: true, phone_notifications: true, allow_local_only_notifications: false, ai_enabled: false,
         strict_vault: false, vault_modules: ({}), vault_ttl: 1800, vault_idle_timeout: 900,
-        discovery: true, bind_host: "0.0.0.0",
+        discovery: true, bind_host: "0.0.0.0", bind_exposure: "all", bind_candidates: [],
         modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "",
         uinput_ready: true, uinput_command: ""
     })

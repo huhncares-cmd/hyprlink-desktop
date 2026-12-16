@@ -555,7 +555,7 @@ Flickable {
                         RowLayout {
                             spacing: 5
                             StudioChip {
-                                text: "All LAN"
+                                text: "All networks"
                                 active: !root.customBindOpen && (Api.settings.bind_host || "0.0.0.0") === "0.0.0.0"
                                 onClicked: {
                                     root.customBindOpen = false;
@@ -576,6 +576,55 @@ Flickable {
                                 onClicked: {
                                     root.customBindOpen = !root.customBindOpen;
                                     if (root.customBindOpen) bindHostField.text = Api.settings.bind_host || "";
+                                }
+                            }
+                        }
+                    }
+
+                    // Listening on 0.0.0.0 exposes the bridge (and UDP discovery) on every network
+                    // this PC joins, including public Wi-Fi. Make that visible and offer one-click
+                    // alternatives for the detected Tailscale/VPN/LAN addresses.
+                    Rectangle {
+                        id: exposureWarning
+                        visible: (Api.settings.bind_exposure || "all") === "all"
+                        Layout.fillWidth: true
+                        implicitHeight: exposureCol.implicitHeight + 18
+                        radius: 10
+                        color: Theme.alpha(Theme.warning, 0.10)
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.warning, 0.40)
+
+                        ColumnLayout {
+                            id: exposureCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 9; leftMargin: 12; rightMargin: 12 }
+                            spacing: 6
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text { text: "󰀦"; font.family: Theme.fontMono; font.pixelSize: 13; color: Theme.warning }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "Reachable on every network this PC joins (port " + (Api.daemon.port || 8765) + "/tcp"
+                                          + (Api.settings.discovery !== false ? ", discovery " + ((Api.daemon.port || 8765) + 1) + "/udp" : "")
+                                          + "), including public Wi-Fi. Pairing and device keys still protect access, but binding to your home LAN or Tailscale address reduces exposure."
+                                    wrapMode: Text.WordWrap
+                                    font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textPrimary
+                                }
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 5
+                                visible: (Api.settings.bind_candidates || []).length > 0
+                                Repeater {
+                                    model: Api.settings.bind_candidates || []
+                                    delegate: StudioChip {
+                                        required property var modelData
+                                        text: ({ tailscale: "Tailscale", vpn: "VPN", lan: "LAN" })[modelData.kind] + " · " + modelData.iface + " · " + modelData.ip
+                                        onClicked: {
+                                            root.customBindOpen = false;
+                                            Api.runAction("set_bind_host", { host: modelData.ip });
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -19,6 +19,7 @@ from . import common as qc
 from . import config
 from . import desktop as desk
 from . import security as sec
+from .system import network
 from .version import VERSION
 
 logger = logging.getLogger(__name__)
@@ -227,6 +228,8 @@ class HyprLinkTray:
             rows.append(item(2, f"Approve Pairing Request ({pending})", icon="dialog-password"))
         if not desk.uinput_status()["ready"]:
             rows.append(item(3, "Enable Virtual Input (/dev/uinput)…", icon="input-keyboard"))
+        if network.bind_exposure(config.bind_host()) == "all":
+            rows.append(item(4, "Reachable on all networks – restrict…", icon="dialog-warning"))
         rows.extend([
             sep(10),
             item(11, "Open HyprLink", icon="preferences-system"),
@@ -280,6 +283,8 @@ class HyprLinkTray:
                 res = desk.setup_uinput_permission()
                 qc.notify("HyprLink", res.get("message") or "Virtual input setup finished")
                 self._bump_layout()
+            elif item_id == 4:
+                _launch_gui("--page=settings")
             elif item_id == 12:
                 _launch_gui("--send-file")
             elif item_id == 13:

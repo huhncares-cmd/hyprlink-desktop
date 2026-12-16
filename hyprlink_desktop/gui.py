@@ -32,6 +32,7 @@ from . import desktop as desk
 from . import security as sec
 from . import server as server_mod
 from . import theme as theme_mod
+from .system import network
 from .ai import approval as ai_approval
 from .version import VERSION
 
@@ -158,6 +159,8 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "vault_idle_timeout": config.vault_idle_timeout(),
             "discovery": config.discovery_enabled(),
             "bind_host": config.bind_host(),
+            "bind_exposure": network.bind_exposure(config.bind_host()),
+            "bind_candidates": network.bind_candidates(),
             "modules": config.modules(),
             "hyprland_mode": config.hyprland_mode(),
             "shared_dir": str(config.shared_dir()),
