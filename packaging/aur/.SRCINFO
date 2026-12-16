@@ -29,6 +29,6 @@ pkgbase = hyprlink-desktop
 	optdepends = brightnessctl: fallback display brightness control
 	optdepends = avahi: mDNS discovery for one-click Wireless ADB pairing
 	source = hyprlink-desktop-2.1.2.tar.gz::https://github.com/huhncares-cmd/hyprlink-desktop/archive/refs/tags/v2.1.2.tar.gz
-	sha256sums = c28dbd418f87630a2b21764446e309271ba085efb13a06934f553d213b3297a3
+	sha256sums = aaa3c389187a96d8f27ce532ecafd68fad33770c5dd759a013d5a22a61476220
 
 pkgname = hyprlink-desktop
