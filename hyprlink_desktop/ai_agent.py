@@ -172,6 +172,7 @@ def main() -> None:
     p.add_argument("--clear", action="store_true")
     p.add_argument("--sessions", action="store_true")
     p.add_argument("--query", default="")
+    p.add_argument("--sessions-stdin", action="store_true", help="--sessions with the search query read from stdin")
     p.add_argument("--session-new", action="store_true")
     p.add_argument("--session-switch")
     p.add_argument("--session-delete")
@@ -185,6 +186,7 @@ def main() -> None:
     p.add_argument("--save-memory")
     p.add_argument("--save-memory-stdin", action="store_true")
     p.add_argument("--delete-memory")
+    p.add_argument("--delete-memory-stdin", action="store_true", help="--delete-memory with the filename read from stdin")
     p.add_argument("--confirm", nargs=3, metavar=("ID", "SHA256", "DECISION"))
     a = p.parse_args()
 
@@ -206,10 +208,12 @@ def main() -> None:
             out({"ok": True, "saved": saved, "files": mems, "memories": mems})
         except (ValueError, OSError) as exc:
             out({"ok": False, "error": str(exc)})
-    elif a.delete_memory:
-        out(delete_memory_entry(a.delete_memory))
-    elif a.sessions:
-        out({"ok": True, "sessions": list_sessions(a.query)})
+    elif a.delete_memory or a.delete_memory_stdin:
+        name = _read_payload_input().strip() if a.delete_memory_stdin else a.delete_memory
+        out(delete_memory_entry(name))
+    elif a.sessions or a.sessions_stdin:
+        query = _read_payload_input().strip()[:200] if a.sessions_stdin else a.query
+        out({"ok": True, "sessions": list_sessions(query)})
     elif a.clear or a.session_new or a.session_switch or a.session_delete or a.session_rename or a.session_rename_json or a.session_rename_stdin:
         if a.clear:
             save_history([])
