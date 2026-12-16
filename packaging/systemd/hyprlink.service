@@ -9,9 +9,11 @@ ExecStart=/usr/bin/hyprlink serve
 Restart=on-failure
 RestartSec=3
 UMask=0077
-PrivateTmp=yes
-MemoryMax=512M
-TasksMax=128
+# Remote terminal sessions and approved AI commands run inside this unit's cgroup and
+# share /tmp with the desktop (MPRIS album art, build artefacts). No PrivateTmp and no
+# MemoryMax/TasksMax here: they broke album art and OOM-killed builds and GUI apps.
+# A kernel OOM kill of one child (e.g. a large build) must not stop the whole bridge.
+OOMPolicy=continue
 
 [Install]
 WantedBy=graphical-session.target

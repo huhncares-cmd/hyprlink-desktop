@@ -14,6 +14,7 @@ import signal
 import socket
 import socketserver
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -95,7 +96,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_bytes(code, desk.json_dumps(payload), "application/json; charset=utf-8")
 
     def send_file(self, path: Path) -> None:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        # O_NONBLOCK: opening a FIFO must not park the handler thread waiting for a writer.
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(path, flags)
         except OSError:
@@ -103,10 +105,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         try:
             st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                # FIFOs, sockets and device nodes are never served (hang / endless stream / info leak).
+                self.send_json(404, {"ok": False, "error": "File not found"})
+                return
+            os.set_blocking(fd, True)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(st.st_size))
             self.send_header("Content-Disposition", qc.content_disposition("attachment", path.name))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             with os.fdopen(fd, "rb") as fh:
                 fd = -1
@@ -483,6 +492,22 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
         sock.close()
 
 
+def _clipboard_watch_tick() -> bool:
+    """One clipboard watcher poll; returns True when the desktop clipboard was read.
+
+    The clipboard is only read (and recorded into clipboard.json / clip-media/) while the
+    clipboard module is enabled, so disabling it stops all local clipboard persistence.
+    """
+    try:
+        if not config.module_enabled("clipboard"):
+            return False
+        desk.read_clipboard_item()
+        return True
+    except Exception as exc:
+        logger.debug("Clipboard watcher poll failed: %s", exc)
+        return False
+
+
 def serve(*, port_override: int | None = None, host_override: str | None = None) -> None:
     cfg = sec.load_config()
     port = int(port_override if port_override is not None else cfg.get("port", sec.DEFAULT_PORT))
@@ -493,10 +518,7 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
 
     def watch_clipboard() -> None:
         while True:
-            try:
-                desk.read_clipboard_item()
-            except Exception as exc:
-                logger.debug("Clipboard watcher poll failed: %s", exc)
+            _clipboard_watch_tick()
             time.sleep(1.0)
 
     threading.Thread(target=watch_clipboard, daemon=True).start()

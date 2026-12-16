@@ -30,7 +30,10 @@ def calendar_event(r: Request):
     if not cmd:
         return 503, {"ok": False, "error": "Calendar integration is not configured."}
     payload = json.dumps({k: str(r.body.get(k) or "")[:200] for k in ("title", "date", "start", "end", "location")})
-    out = subprocess.run([*cmd, "--add-event", payload], capture_output=True, text=True, timeout=20, env=qc.wayland_env()).stdout
+    # Event details are private: hand them over on stdin ("-"), never in argv (/proc/<pid>/cmdline).
+    out = subprocess.run(
+        [*cmd, "--add-event", "-"], input=payload, capture_output=True, text=True, timeout=20, env=qc.wayland_env()
+    ).stdout
     return json.loads(out or "{}")
 
 

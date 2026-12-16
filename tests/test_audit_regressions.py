@@ -112,46 +112,6 @@ class AuditRegressionTests(IsolatedEnvTestCase):
         list_payload = base64.urlsafe_b64encode(b"[1,2,3]").decode().rstrip("=")
         self.assertEqual(ai_oauth._jwt_claims(f"hdr.{list_payload}.sig"), {})
 
-    def test_files_denylist_open_exts_collision_and_symlink_listing(self) -> None:
-        with tempfile.TemporaryDirectory() as home_tmp:
-            fake_home = Path(home_tmp)
-            shared = fake_home / "Downloads" / "HyprLink"
-            shared.mkdir(parents=True)
-            for rel in (".envrc", ".zshrc", ".config/rclone/rclone.conf", ".config/KeePassXC/db.kdbx", ".claude/creds.json"):
-                p = fake_home / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text("secret", encoding="utf-8")
-
-            html_file = shared / "evil.html"
-            html_file.write_text("<script>alert(1)</script>", encoding="utf-8")
-            svg_file = shared / "evil.svg"
-            svg_file.write_text("<svg/>", encoding="utf-8")
-            safe_txt = shared / "ok.txt"
-            safe_txt.write_text("hello", encoding="utf-8")
-            sym_secret = shared / "innocent.txt"
-            sym_secret.symlink_to(fake_home / ".zshrc")
-
-            with mock.patch.object(sys_files.qc, "HOME", fake_home), mock.patch.object(config, "shared_dir", return_value=shared):
-                self.assertIsNone(sys_files.safe_user_path(str(fake_home / ".envrc")))
-                self.assertIsNone(sys_files.safe_user_path(str(fake_home / ".zshrc")))
-                self.assertIsNone(sys_files.safe_user_path(str(fake_home / ".config/rclone/rclone.conf")))
-                self.assertIsNone(sys_files.safe_user_path(str(fake_home / ".config/KeePassXC/db.kdbx")))
-                self.assertFalse(sys_files.is_safe_open_target(str(html_file)))
-                self.assertFalse(sys_files.is_safe_open_target(str(svg_file)))
-                self.assertFalse(sys_files.is_safe_open_target("http://127.0.0.1:8080/admin"))
-                self.assertFalse(sys_files.is_safe_open_target("https://localhost/test"))
-                self.assertTrue(sys_files.is_safe_open_target("https://example.com/docs"))
-                self.assertTrue(sys_files.is_safe_open_target(str(safe_txt)))
-
-                listing = sys_files.list_directory(str(shared))
-                names = [f["name"] for f in listing["files"]]
-                self.assertIn("ok.txt", names)
-                self.assertNotIn("innocent.txt", names)
-
-                # 5 rapid uploads of identical filename must all succeed without FileExistsError
-                saved_paths = [sys_files.save_incoming_file("same.txt", b"data") for _ in range(5)]
-                self.assertEqual(len({p.name for p in saved_paths}), 5)
-
     def test_announce_pair_request_uses_double_dash_before_device_name(self) -> None:
         calls: list[list[str]] = []
 
@@ -294,6 +254,55 @@ class AuditRegressionTests(IsolatedEnvTestCase):
                 # Private runtime screenshot dir must be rejected
                 with mock.patch.object(sys_media, "media_state", return_value={"art_url": f"file://{ai_screen}"}):
                     self.assertIsNone(sys_media.media_art())
+
+
+
+class FilesHardeningRegressionTests(IsolatedEnvTestCase):
+    """Formerly one kitchen-sink test; each property of system/files.py is now checked on its own."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        home_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(home_tmp.cleanup)
+        self.home = Path(home_tmp.name)
+        self.shared = self.home / "Downloads" / "HyprLink"
+        self.shared.mkdir(parents=True)
+        for rel in (".envrc", ".zshrc", ".config/rclone/rclone.conf", ".config/KeePassXC/db.kdbx", ".claude/creds.json"):
+            p = self.home / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("secret", encoding="utf-8")
+        for patcher in (mock.patch.object(sys_files.qc, "HOME", self.home), mock.patch.object(config, "shared_dir", return_value=self.shared)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_secret_dotfiles_are_denied(self) -> None:
+        for rel in (".envrc", ".zshrc", ".config/rclone/rclone.conf", ".config/KeePassXC/db.kdbx"):
+            self.assertIsNone(sys_files.safe_user_path(str(self.home / rel)), rel)
+
+    def test_active_content_and_local_urls_are_not_opened(self) -> None:
+        html_file = self.shared / "evil.html"
+        html_file.write_text("<script>alert(1)</script>", encoding="utf-8")
+        svg_file = self.shared / "evil.svg"
+        svg_file.write_text("<svg/>", encoding="utf-8")
+        safe_txt = self.shared / "ok.txt"
+        safe_txt.write_text("hello", encoding="utf-8")
+        self.assertFalse(sys_files.is_safe_open_target(str(html_file)))
+        self.assertFalse(sys_files.is_safe_open_target(str(svg_file)))
+        self.assertFalse(sys_files.is_safe_open_target("http://127.0.0.1:8080/admin"))
+        self.assertFalse(sys_files.is_safe_open_target("https://localhost/test"))
+        self.assertTrue(sys_files.is_safe_open_target("https://example.com/docs"))
+        self.assertTrue(sys_files.is_safe_open_target(str(safe_txt)))
+
+    def test_symlinks_to_secrets_are_hidden_from_listings(self) -> None:
+        (self.shared / "ok.txt").write_text("hello", encoding="utf-8")
+        (self.shared / "innocent.txt").symlink_to(self.home / ".zshrc")
+        names = [f["name"] for f in sys_files.list_directory(str(self.shared))["files"]]
+        self.assertIn("ok.txt", names)
+        self.assertNotIn("innocent.txt", names)
+
+    def test_rapid_uploads_with_the_same_name_never_collide(self) -> None:
+        saved_paths = [sys_files.save_incoming_file("same.txt", b"data") for _ in range(5)]
+        self.assertEqual(len({p.name for p in saved_paths}), 5)
 
 
 if __name__ == "__main__":

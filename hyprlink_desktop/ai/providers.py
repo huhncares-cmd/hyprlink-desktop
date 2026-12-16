@@ -18,6 +18,8 @@ from .parsing import Turn, extract_reasoning_text, split_thinking
 from .tools import codex_tools, gemini_tools, system_prompt, tools_spec
 
 _SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
+# Gemini model ids are interpolated into the URL path (`models/{id}:generateContent`): no "/" or ":".
+_GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 _MAX_HTTP_BYTES = 16 * 1024 * 1024
 _MAX_ERR_BYTES = 256 * 1024
 
@@ -46,6 +48,16 @@ def _validate_model_id(model: str) -> str:
     clean = (model or "").strip()
     if not clean or ".." in clean or not _SAFE_MODEL_RE.fullmatch(clean):
         raise ValueError(f"Invalid model identifier: {model!r}")
+    return clean
+
+
+def _validate_gemini_model_id(model: str) -> str:
+    """Strict id for the Gemini REST path; accepts the API's own "models/<id>" spelling."""
+    clean = (model or "").strip()
+    if clean.startswith("models/"):
+        clean = clean[len("models/"):]
+    if not clean or ".." in clean or not _GEMINI_MODEL_RE.fullmatch(clean):
+        raise ValueError(f"Invalid Gemini model identifier: {model!r}")
     return clean
 
 
@@ -249,9 +261,10 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
     candidates = []
     for c in dict.fromkeys(raw_candidates):
         try:
-            candidates.append(_validate_model_id(c))
+            candidates.append(_validate_gemini_model_id(c))
         except ValueError:
             continue
+    candidates = list(dict.fromkeys(candidates))
     if not candidates:
         raise ValueError(f"Invalid Gemini model identifier: {turn.model!r}")
 

@@ -124,8 +124,8 @@ int main(void) {
     wl_display_roundtrip(dpy);
     if (!selection) return 0;
     struct offer *info = zwlr_data_control_offer_v1_get_user_data(selection);
+    if (info && info->secret) return 4;
     if (!info || info->best_prio == 0) return 0;
-    if (info->secret) return 4;
     int fds[2];
     if (pipe(fds) < 0) return 3;
     zwlr_data_control_offer_v1_receive(selection, info->mime, fds[1]);
@@ -226,7 +226,9 @@ int main(int argc, char **argv) {
 
 
 def _build_wlr_tool(name: str, src: str) -> str | None:
-    binary = qc.runtime_path(name)
+    # The source hash is part of the cached name, so an updated helper (e.g. a security fix in
+    # the C code) is rebuilt instead of reusing a stale binary from the tmpfs runtime dir.
+    binary = qc.runtime_path(f"{name}-{hashlib.sha256(src.encode('utf-8')).hexdigest()[:12]}")
     if binary.exists():
         return str(binary)
     with _WLR_BUILD_LOCK:
@@ -430,11 +432,17 @@ def read_clipboard_item() -> dict:
     reader = _clip_reader()
     mime = ""
     raw = b""
+    # True only once the offered MIME types were actually inspected and contain no
+    # password-manager hint. The Qt fallback hook below cannot see MIME types, so it may run
+    # only after such a positive check (fail closed if neither reader nor wl-paste could tell).
+    no_secret_hint = False
     if reader:
         try:
             res = subprocess.run([reader], capture_output=True, timeout=2.5, env=qc.wayland_env())
             if res.returncode == 4:
                 return {"kind": "text", "text": "", "mime": "text/plain"}
+            if res.returncode == 0:
+                no_secret_hint = True
             if res.returncode == 0 and res.stdout.startswith(b"MIME:"):
                 nl = res.stdout.find(b"\n")
                 if nl > 5:
@@ -449,6 +457,7 @@ def read_clipboard_item() -> dict:
             offered = {ln.strip() for ln in types_res.stdout.splitlines() if ln.strip()}
             if "x-kde-passwordManagerHint" in offered:
                 return {"kind": "text", "text": "", "mime": "text/plain"}
+            no_secret_hint = True
         res = qc.run(["wl-paste", "--no-newline"], timeout=2.0)
         if res and res.returncode == 0 and res.stdout:
             mime = "text/plain"
@@ -515,7 +524,7 @@ def read_clipboard_item() -> dict:
         return item
 
     text = raw.decode("utf-8", errors="replace") if raw else ""
-    if not text:
+    if not text and no_secret_hint:
         hook = config.clipboard_get_hook()
         if hook:
             res = qc.run(hook, timeout=2.0)

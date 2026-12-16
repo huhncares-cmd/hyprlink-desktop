@@ -11,6 +11,7 @@ from .. import config
 from .. import desktop as desk
 from .. import policy as pol
 from ..ai import approval as ai_approval
+from ..ai_storage import is_valid_session_id
 from . import (
     CHAT_LOCK,
     REMOTE_CONFIG_KEYS,
@@ -32,7 +33,10 @@ def chat(r: Request):
     overrides = {k: r.body[k] for k in REMOTE_CONFIG_KEYS if k in r.body}
     if overrides:
         run_agent(["--save-config-stdin"], stdin_data=json.dumps(overrides))
-    args = ["--send-stdin"] + ([f"--session={r.b('session_id')}"] if r.b("session_id") else [])
+    session_id = str(r.b("session_id") or "")
+    if session_id and not is_valid_session_id(session_id):
+        return 400, {"ok": False, "error": "Invalid session id."}
+    args = ["--send-stdin"] + ([f"--session={session_id}"] if session_id else [])
     notify_kde = bool(r.b("kde_notify", False)) and pol.feature_allowed(r.auth, "quick_actions")
 
     def work() -> dict:
@@ -110,13 +114,16 @@ def clear_chat(r: Request):
 
 @route("GET", "/api/v1/sessions", access="module", module="ai", capability="ai.sessions.read")
 def sessions(r: Request):
-    return run_agent(["--sessions", f"--query={r.q('q')[:200]}"], timeout=15)
+    # The search query may contain private text: pass it via stdin, never via argv (/proc/<pid>/cmdline).
+    return run_agent(["--sessions-stdin"], timeout=15, stdin_data=r.q("q")[:200])
 
 
 @route("POST", "/api/v1/sessions", access="module", module="ai", capability="ai.sessions.write")
 def session_action(r: Request):
     sid = str(r.b("id") or "")
     act = str(r.b("action") or "")
+    if sid and not is_valid_session_id(sid):
+        return 400, {"ok": False, "error": "Invalid session id."}
     if act == "rename" and sid:
         rename_payload = json.dumps({"id": sid, "title": str(r.b("title") or "")[:80]})
         return public_ai_state(run_agent(["--session-rename-stdin"], timeout=20, stdin_data=rename_payload))
@@ -151,13 +158,17 @@ def memory_list(r: Request):
     return run_agent(["--list-memories"], timeout=10)
 
 
-@route("POST", "/api/v1/memory", access="module", module="ai", capability="ai.memory.write")
+# Manual memory edits from a paired device are explicit user actions and are intentionally NOT
+# governed by the AI `memory_writes` flag (which only controls the model's own save_memory tool).
+# Because notes are injected into every AI prompt, they always require an unlocked Vault, even
+# when the AI module itself is configured without Vault.
+@route("POST", "/api/v1/memory", access="vault_always", module="ai", capability="ai.memory.write")
 def memory_save(r: Request):
     payload = json.dumps({"title": r.b("title"), "content": r.b("content")})
     res = run_agent(["--save-memory-stdin"], timeout=10, stdin_data=payload)
     return (200 if res.get("ok") else 400), res
 
 
-@route("POST", "/api/v1/memory/delete", access="module", module="ai", capability="ai.memory.delete")
+@route("POST", "/api/v1/memory/delete", access="vault_always", module="ai", capability="ai.memory.delete")
 def memory_delete(r: Request):
-    return run_agent([f"--delete-memory={str(r.b('filename') or '')}"], timeout=10)
+    return run_agent(["--delete-memory-stdin"], timeout=10, stdin_data=str(r.b("filename") or "")[:255])

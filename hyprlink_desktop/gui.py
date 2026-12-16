@@ -32,6 +32,7 @@ from . import desktop as desk
 from . import security as sec
 from . import server as server_mod
 from . import theme as theme_mod
+from .system import network
 from .ai import approval as ai_approval
 from .version import VERSION
 
@@ -158,6 +159,8 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "vault_idle_timeout": config.vault_idle_timeout(),
             "discovery": config.discovery_enabled(),
             "bind_host": config.bind_host(),
+            "bind_exposure": network.bind_exposure(config.bind_host()),
+            "bind_candidates": network.bind_candidates(),
             "modules": config.modules(),
             "hyprland_mode": config.hyprland_mode(),
             "shared_dir": str(config.shared_dir()),
@@ -746,7 +749,8 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
 
     token = secrets.token_urlsafe(32)
     token_file = qc.runtime_path(f"gui-token-{os.getpid()}")
-    fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    token_file.unlink(missing_ok=True)  # stale file from a crashed GUI with the same PID
+    fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(token)
 
@@ -766,6 +770,7 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
         f"--url=http://127.0.0.1:{port}",
         f"--token-file={token_file}",
         f"--icon={ICON_PATH}",
+        f"--version={VERSION}",
     ]
     if initial_page in ("overview", "clipboard", "assistant", "settings"):
         argv.append(f"--page={initial_page}")

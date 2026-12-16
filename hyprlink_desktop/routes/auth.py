@@ -72,6 +72,9 @@ def pair_complete(r: Request):
 
 @route("GET", "/api/v1/pair/status", access="public", capability="pair.status", strict_exempt=True)
 def pair_status(r: Request):
+    if LIMITER.blocked("pair_status", ip=r.ip):
+        return 429, {"ok": False, "error": "Too many pairing status requests — please slow down."}
+    LIMITER.fail("pair_status", ip=r.ip)  # counts every poll, not only failures
     rid = r.q("id")[:48]
     psec = (r.h.headers.get("X-Pair-Secret") or r.q("secret"))[:96]
     res = sec.poll_pair_status(rid, psec)

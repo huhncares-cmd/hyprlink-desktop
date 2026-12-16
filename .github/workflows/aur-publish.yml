@@ -9,14 +9,31 @@ on:
         description: 'Release tag to publish (e.g. v1.0.0)'
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   publish-aur:
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
+    env:
+      # Untrusted workflow input: only ever passed to the shell via the environment.
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      REPOSITORY: ${{ github.repository }}
     steps:
-      - name: Checkout repository
+      - name: Validate release tag
+        run: |
+          if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Release tag must look like v1.2.3"
+            exit 1
+          fi
+
+      - name: Checkout release tag
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
 
       - name: Install tools
         run: |
@@ -25,11 +42,10 @@ jobs:
       - name: Prepare AUR package files
         id: prep
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          VER="${TAG#v}"
+          VER="${RELEASE_TAG#v}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
-          URL="https://github.com/${{ github.repository }}/archive/refs/tags/${TAG}.tar.gz"
+          URL="https://github.com/${REPOSITORY}/archive/refs/tags/${RELEASE_TAG}.tar.gz"
           curl -fsSL "$URL" -o "/tmp/hyprlink-desktop-${VER}.tar.gz"
           SHA=$(sha256sum "/tmp/hyprlink-desktop-${VER}.tar.gz" | awk '{print $1}')
 
@@ -48,6 +64,7 @@ jobs:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           AUR_USERNAME: ${{ secrets.AUR_USERNAME || 'huhncares' }}
           AUR_EMAIL: ${{ secrets.AUR_EMAIL || 'huhncares@users.noreply.github.com' }}
+          PKG_VERSION: ${{ steps.prep.outputs.version }}
         run: |
           if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
             echo "AUR_SSH_PRIVATE_KEY secret is not configured — skipping AUR push."
@@ -56,9 +73,12 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/id_aur
           chmod 600 ~/.ssh/id_aur
-          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          # Pinned official AUR host key (fingerprint SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4,
+          # published on https://aur.archlinux.org/) instead of trust-on-first-use ssh-keyscan.
+          printf '%s\n' "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
 
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/id_aur -o IdentitiesOnly=yes"
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/id_aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
           git clone ssh://aur@aur.archlinux.org/hyprlink-desktop.git /tmp/aur-repo
           cd /tmp/aur-repo
           git config user.name "$AUR_USERNAME"
@@ -69,6 +89,10 @@ jobs:
           if git diff --cached --quiet; then
             echo "AUR package is already up to date."
           else
-            git commit -m "Update hyprlink-desktop to ${{ steps.prep.outputs.version }}"
+            git commit -m "Update hyprlink-desktop to ${PKG_VERSION}"
             git push origin HEAD:master
           fi
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_aur

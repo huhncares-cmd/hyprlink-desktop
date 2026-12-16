@@ -194,6 +194,21 @@ def windows(r: Request):
     return {"ok": True, "windows": desk.hypr_windows(), "processes": desk.top_processes(include_args=r.auth.vault_unlocked)}
 
 
+# Killing these from the phone would take down the bridge itself, unlock the screen
+# (hyprlock), end the whole session (compositor) or the user's service manager.
+PROTECTED_PROCESS_NAMES = frozenset({"hyprlock", "Hyprland", "systemd"})
+
+
+def is_protected_process(pid: int) -> bool:
+    if pid in (os.getpid(), os.getppid()):
+        return True
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return True  # cannot identify it: refuse rather than guess
+    return comm in PROTECTED_PROCESS_NAMES
+
+
 @route("POST", "/api/v1/windows/action", access="module", module="windows", capability="windows.action")
 def window_action(r: Request):
     action = str(r.b("action") or "")
@@ -205,9 +220,27 @@ def window_action(r: Request):
         except (TypeError, ValueError):
             return 400, {"ok": False, "error": "Invalid PID"}
         proc = Path(f"/proc/{pid}")
-        if pid <= 1 or not proc.exists() or proc.stat().st_uid != os.getuid():
+        try:
+            # pidfd pins the exact process, so a recycled PID cannot be hit after the checks below.
+            pidfd = os.pidfd_open(pid) if pid > 1 and hasattr(os, "pidfd_open") else -1
+        except OSError:
             return 400, {"ok": False, "error": "Invalid PID"}
-        os.kill(pid, signal.SIGKILL if r.b("force") else signal.SIGTERM)
+        try:
+            if pid <= 1 or not proc.exists() or proc.stat().st_uid != os.getuid():
+                return 400, {"ok": False, "error": "Invalid PID"}
+            if is_protected_process(pid):
+                sec.audit(r.ip, "KILL_PROCESS_BLOCKED", str(pid))
+                return 403, {"ok": False, "error": "This process is protected and cannot be terminated remotely."}
+            sig = signal.SIGKILL if r.b("force") else signal.SIGTERM
+            if pidfd >= 0:
+                signal.pidfd_send_signal(pidfd, sig)
+            else:
+                os.kill(pid, sig)
+        except ProcessLookupError:
+            return 400, {"ok": False, "error": "Invalid PID"}
+        finally:
+            if pidfd >= 0:
+                os.close(pidfd)
         sec.audit(r.ip, "KILL_PROCESS", str(pid))
         time.sleep(0.15)
     else:

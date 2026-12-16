@@ -392,9 +392,14 @@ def fetch_live_models(cfg: dict, force: bool | None = False) -> dict:
 # ---------------------------------------------------------------------------
 # Chat sessions (persistent threads)
 # ---------------------------------------------------------------------------
-_SESSION_ID_RE = re.compile(r"^[0-9a-z-]{6,48}$")
+_SESSION_ID_RE = re.compile(r"^[0-9a-z][0-9a-z-]{5,47}$")  # never starts with "-" (no CLI option look-alikes)
 _SESSION_MAX_MESSAGES = 120
 _PINNED_SESSION_TLS = threading.local()
+
+
+def is_valid_session_id(sid: str) -> bool:
+    """Session ids are server-generated: lowercase alphanumerics and dashes, 6-48 chars."""
+    return bool(_SESSION_ID_RE.match(sid or ""))
 
 
 def _get_pinned_session() -> str | None:

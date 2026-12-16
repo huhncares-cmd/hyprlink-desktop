@@ -30,13 +30,29 @@ CONFIRM_TIMEOUT = 60.0
 EXECUTION_GRACE_TTL = 30.0
 PENDING_PREFIX = "ai-pending-"
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-_BIDI_AND_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-_UNSAFE_CMD_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# Everything that renders differently from what executes (What You See Is What You Sign):
+#   C0 controls except TAB/LF (incl. CR, which rewinds a terminal line), DEL + C1 controls,
+#   soft hyphen, Arabic letter mark, Mongolian vowel separator, zero-width chars, Bidi marks,
+#   embeddings/overrides/isolates, Unicode line/paragraph separators, word joiner and other
+#   invisible operators, and the BOM / zero-width no-break space.
+_INVISIBLE_AND_CTRL = (
+    r"\x00-\x08\x0b-\x1f\x7f-\x9f"
+    r"\u00ad\u061c\u180e"
+    r"\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069"
+    r"\ufeff"
+)
+_BIDI_AND_CTRL_RE = re.compile(f"[{_INVISIBLE_AND_CTRL}]")
+_UNSAFE_CMD_RE = _BIDI_AND_CTRL_RE
 
 
 def contains_unsafe_command_chars(command: str) -> bool:
-    """Returns True if `command` contains ESC/control/Bidi characters that could spoof approval UIs."""
+    """Returns True if `command` contains control, invisible or Bidi characters that could spoof approval UIs."""
     return bool(_UNSAFE_CMD_RE.search(command or ""))
+
+
+def normalize_newlines(text: str) -> str:
+    """Converts CRLF / lone CR line endings to LF (e.g. memory notes edited on Windows)."""
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
 
 _APPROVAL_LOCK = threading.Lock()
 _GRANT_SECRET = secrets.token_bytes(32)
