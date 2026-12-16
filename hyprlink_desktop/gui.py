@@ -766,6 +766,7 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
         f"--url=http://127.0.0.1:{port}",
         f"--token-file={token_file}",
         f"--icon={ICON_PATH}",
+        f"--version={VERSION}",
     ]
     if initial_page in ("overview", "clipboard", "assistant", "settings"):
         argv.append(f"--page={initial_page}")

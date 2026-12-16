@@ -9,11 +9,14 @@ QtObject {
     property string iconPath: ""
     property bool openSendFileOnStart: false
     property string initialPage: "overview"
+    // Package version passed by gui.py (--version=); the literal is only a fallback and is
+    // kept equal to hyprlink_desktop/version.py by tests/test_packaging.py.
+    property string appVersion: "2.1.2"
 
     // Shared reactive application state
-    property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "", version: "2.0.0", auth_protocol: 2 })
+    property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "", version: appVersion, auth_protocol: 2 })
     property var about: ({
-        app_name: "HyprLink Desktop", version: "2.0.0", build_tag: "", auth_protocol: 2,
+        app_name: "HyprLink Desktop", version: appVersion, build_tag: "", auth_protocol: 2,
         license: "GPL-3.0-or-later", author: "Raphael Matjeschk",
         repo_url: "https://github.com/huhncares-cmd/hyprlink-desktop",
         android_repo_url: "https://github.com/huhncares-cmd/hyprlink",
@@ -84,6 +87,7 @@ QtObject {
             else if (a.startsWith("--token=")) token = a.slice(8);
             else if (a.startsWith("--icon=")) iconPath = a.slice(7);
             else if (a.startsWith("--page=")) initialPage = a.slice(7);
+            else if (a.startsWith("--version=")) appVersion = a.slice(10);
             else if (a === "--send-file") openSendFileOnStart = true;
         }
         if (tokenFile && !token) {

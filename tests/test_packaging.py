@@ -34,3 +34,40 @@ class SystemdUnitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VersionDriftTests(unittest.TestCase):
+    """Every hard-coded version must follow hyprlink_desktop/version.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        from hyprlink_desktop.version import VERSION
+
+        cls.version = VERSION
+
+    def test_qml_fallback_version_matches_package(self):
+        import re
+
+        api = (ROOT / "hyprlink_desktop" / "qml" / "HyprCore" / "Api.qml").read_text(encoding="utf-8")
+        match = re.search(r'property string appVersion: "([^"]+)"', api)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(1), self.version)
+        for qml in (ROOT / "hyprlink_desktop" / "qml").rglob("*.qml"):
+            self.assertNotRegex(qml.read_text(encoding="utf-8"), r'version: "\d+\.\d+\.\d+"', qml.name)
+
+    def test_gui_passes_package_version_to_qml(self):
+        src = (ROOT / "hyprlink_desktop" / "gui.py").read_text(encoding="utf-8")
+        self.assertIn('f"--version={VERSION}"', src)
+
+    def test_aur_metadata_is_consistent(self):
+        import re
+
+        pkgbuild = (ROOT / "packaging" / "aur" / "PKGBUILD").read_text(encoding="utf-8")
+        srcinfo = (ROOT / "packaging" / "aur" / ".SRCINFO").read_text(encoding="utf-8")
+        self.assertRegex(pkgbuild, rf"(?m)^pkgver={re.escape(self.version)}$")
+        self.assertRegex(srcinfo, rf"(?m)^\s*pkgver = {re.escape(self.version)}$")
+        sha_pkgbuild = re.search(r"sha256sums=\('([0-9a-f]{64})'\)", pkgbuild)
+        sha_srcinfo = re.search(r"sha256sums = ([0-9a-f]{64})", srcinfo)
+        self.assertIsNotNone(sha_pkgbuild)
+        self.assertIsNotNone(sha_srcinfo)
+        self.assertEqual(sha_pkgbuild.group(1), sha_srcinfo.group(1))

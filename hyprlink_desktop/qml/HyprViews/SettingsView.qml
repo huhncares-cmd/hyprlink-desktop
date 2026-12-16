@@ -832,7 +832,7 @@ Flickable {
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    text: "v" + (Api.about.version || "2.0.0") + (Api.about.build_tag && Api.about.build_tag !== ("v" + (Api.about.version || "2.0.0")) ? "  (" + Api.about.build_tag + ")" : "")
+                    text: "v" + (Api.about.version || Api.appVersion) + (Api.about.build_tag && Api.about.build_tag !== ("v" + (Api.about.version || Api.appVersion)) ? "  (" + Api.about.build_tag + ")" : "")
                     font.family: Theme.fontMono
                     font.pixelSize: 11
                     color: Theme.textMuted
@@ -933,7 +933,7 @@ Flickable {
                         color: Theme.textPrimary
                     }
                     Text {
-                        text: "Version " + (Api.about.version || "2.0.0") + (Api.about.build_tag ? "  ·  " + Api.about.build_tag : "")
+                        text: "Version " + (Api.about.version || Api.appVersion) + (Api.about.build_tag ? "  ·  " + Api.about.build_tag : "")
                         font.family: Theme.fontMono
                         font.pixelSize: 11
                         color: Theme.accent
@@ -977,7 +977,7 @@ Flickable {
                     compact: true
                     onClicked: {
                         const lines = [
-                            (Api.about.app_name || "HyprLink Desktop") + " v" + (Api.about.version || "2.0.0") + (Api.about.build_tag ? " (" + Api.about.build_tag + ")" : ""),
+                            (Api.about.app_name || "HyprLink Desktop") + " v" + (Api.about.version || Api.appVersion) + (Api.about.build_tag ? " (" + Api.about.build_tag + ")" : ""),
                             "Auth Protocol: v" + (Api.about.auth_protocol || 2),
                             "Host: " + (Api.about.hostname || "") + " · Python " + (Api.about.python_version || ""),
                             "Daemon: " + (Api.daemon.running ? ("running on :" + Api.daemon.port) : "stopped"),
