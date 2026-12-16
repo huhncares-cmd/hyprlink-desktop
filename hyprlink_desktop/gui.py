@@ -749,7 +749,8 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
 
     token = secrets.token_urlsafe(32)
     token_file = qc.runtime_path(f"gui-token-{os.getpid()}")
-    fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    token_file.unlink(missing_ok=True)  # stale file from a crashed GUI with the same PID
+    fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(token)
 
