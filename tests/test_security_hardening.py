@@ -486,7 +486,8 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
             )
             self.assertEqual(code, 200)
             self.assertTrue(res.get("ok"))
-            self.assertEqual(mock_agent.call_args[0][0], ["--send=--help list item"])
+            self.assertEqual(mock_agent.call_args[0][0], ["--send-stdin"])
+            self.assertEqual(mock_agent.call_args[1].get("stdin_data"), "--help list item")
             mock_kde.assert_not_called()
 
     def test_otp_copy_does_not_record_clipboard_history(self) -> None:

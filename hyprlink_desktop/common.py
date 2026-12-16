@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -48,6 +50,24 @@ def data_path(name: str) -> Path:
 
 def runtime_path(name: str) -> Path:
     return private_dir(config.runtime_dir()) / name
+
+
+@contextlib.contextmanager
+def file_lock(path: Path):
+    """Cross-process exclusive advisory lock paired with an atomic JSON store."""
+    lock_path = path.with_name(f".{path.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def read_json(path: Path, default=None):

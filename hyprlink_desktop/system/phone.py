@@ -273,6 +273,9 @@ def dismiss_pair_notification(request_id: str = "") -> None:
 
 def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
     """Shows an interactive pairing notification (works standalone) and opens custom pair UI if configured."""
+    safe_name = "".join(ch for ch in str(name or "Smartphone") if ch >= " " and ch != "\x7f").strip()[:60] or "Smartphone"
+    safe_code = "".join(ch for ch in str(code or "") if ch.isdigit() or ch == " ").strip()[:16]
+
     def work() -> None:
         ui_cmd = config.pair_ui_cmd()
         if ui_cmd:
@@ -285,8 +288,9 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 "--wait",
                 "--action=approve=Approve",
                 "--action=deny=Deny",
-                f"{name} wants to pair",
-                f"Code {code} — approve only if the same code is shown in the app.",
+                "--",
+                f"{safe_name} wants to pair",
+                f"Code {safe_code} — approve only if the same code is shown in the app.",
             ]
             proc: subprocess.Popen | None = None
             try:
@@ -315,7 +319,7 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_APPROVED", request_id)
-                    qc.notify("Device paired", f"{name} is now paired.")
+                    qc.notify("Device paired", f"{safe_name} is now paired.")
             elif chosen == "deny":
                 res = sec.decide_pair_request(request_id, approve=False)
                 if res.get("ok"):
@@ -323,8 +327,9 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
         else:
             qc.run([
                 "notify-send", "-a", "HyprLink", "-i", "phone", "-u", "critical",
-                f"{name} wants to pair",
-                f"Code {code} — approve with `hyprlink pair approve`.",
+                "--",
+                f"{safe_name} wants to pair",
+                f"Code {safe_code} — approve with `hyprlink pair approve`.",
             ], timeout=5)
 
     threading.Thread(target=work, daemon=True).start()

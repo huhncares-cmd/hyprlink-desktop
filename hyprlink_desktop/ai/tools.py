@@ -122,6 +122,8 @@ def _is_gui_launch(stripped: str) -> bool:
 
 def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof | None = None) -> tuple[str, int]:
     """Executes a user-approved shell command. Atomically consumes a genuine single-use ApprovalProof."""
+    if ai_approval.contains_unsafe_command_chars(command):
+        raise PermissionError("System command execution blocked: command contains unsafe control or Bidi characters.")
     if not ai_approval.consume_proof(command, approval):
         raise PermissionError("System command execution blocked: valid single-use user approval with matching command hash is required.")
     stripped = command.strip()

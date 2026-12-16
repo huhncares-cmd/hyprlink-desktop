@@ -67,6 +67,7 @@ ApplicationWindow {
             Text {
                 Layout.fillWidth: true
                 text: "Reply to " + win.appName
+                textFormat: Text.PlainText
                 font.family: Theme.fontSans
                 font.pixelSize: 13
                 font.weight: Font.DemiBold
@@ -77,6 +78,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 visible: win.headerText.length > 0
                 text: win.headerText
+                textFormat: Text.PlainText
                 font.family: Theme.fontSans
                 font.pixelSize: 11
                 color: Theme.textMuted

@@ -34,6 +34,7 @@ LOCAL_KEY_NAME = "local-ipc.key"
 _CONFIG_LOCK = threading.Lock()
 _PAIR_LOCK = threading.Lock()
 _CHALLENGE_LOCK = threading.Lock()
+_TLS_LOCK = threading.Lock()
 _CHALLENGES: dict[str, dict] = {}
 
 
@@ -359,7 +360,7 @@ def create_pairing_session(*, urls: list[str] | None = None) -> dict:
 
 
 def active_pairing_session() -> dict | None:
-    """Returns currently active unused QR pairing session (without re-exposing raw token)."""
+    """Returns the currently active unused QR pairing session for local desktop QR display."""
     with _PAIR_LOCK:
         sess_map = _load_pair_sessions()
         for rec in sess_map.values():
@@ -465,7 +466,7 @@ def pending_pair_requests() -> list[dict]:
 
 
 def decide_pair_request(request_id: str, approve: bool) -> dict:
-    with _PAIR_LOCK:
+    with _PAIR_LOCK, qc.file_lock(_devices_path()):
         requests = _pair_requests()
         req = requests.get(request_id or "")
         if not req or req.get("status") != "pending":
@@ -579,7 +580,7 @@ def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purp
         return False
     with _CHALLENGE_LOCK:
         challenge = _CHALLENGES.pop(challenge_id or "", None)
-    with _PAIR_LOCK:
+    with _PAIR_LOCK, qc.file_lock(_devices_path()):
         devices = _devices()
         dev = devices.get(device_id or "")
         if not dev:
@@ -630,7 +631,7 @@ def list_devices() -> list[dict]:
 
 def revoke_devices(device_id: str = "") -> int:
     """Revokes one device (or all if empty) AND immediately invalidates all its sessions & Vault permissions."""
-    with _PAIR_LOCK:
+    with _PAIR_LOCK, qc.file_lock(_devices_path()):
         devices = _devices()
         before = len(devices)
         devices = {k: v for k, v in devices.items() if device_id and k != device_id}
@@ -664,20 +665,22 @@ def ensure_tls() -> tuple[Path, Path, str]:
     """Returns (cert, key, SHA-256 fingerprint of the DER certificate)."""
     tls_dir = _tls_dir()
     cert, key = tls_dir / "cert.pem", tls_dir / "key.pem"
-    if not cert.exists() or not key.exists():
-        qc.private_dir(tls_dir)
-        subprocess.run(
-            [
-                "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                "-nodes", "-days", "3650", "-subj", f"/CN=hyprlink-{socket.gethostname()}",
-                "-keyout", str(key), "-out", str(cert),
-            ],
-            check=True,
-            capture_output=True,
-            timeout=20,
-        )
-        os.chmod(key, 0o600)
-    der = ssl.PEM_cert_to_DER_cert(cert.read_text())
+    with _TLS_LOCK:
+        if not cert.exists() or not key.exists():
+            qc.private_dir(tls_dir)
+            safe_host = "".join(c for c in socket.gethostname() if c.isalnum() or c in "-._")[:48] or "desktop"
+            subprocess.run(
+                [
+                    "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-days", "3650", "-subj", f"/CN=hyprlink-{safe_host}",
+                    "-keyout", str(key), "-out", str(cert),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=20,
+            )
+            os.chmod(key, 0o600)
+        der = ssl.PEM_cert_to_DER_cert(cert.read_text())
     digest = hashlib.sha256(der).hexdigest().upper()
     return cert, key, ":".join(digest[i : i + 2] for i in range(0, len(digest), 2))
 

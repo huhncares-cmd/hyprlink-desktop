@@ -281,9 +281,10 @@ class Turn:
 
         fname = store._memory_filename(title or "Note")
         target = store.MEMORY_DIR / fname
-        if target.exists():
+        bounded_content = (content or "")[:32768]
+        if target.exists() or target.is_symlink():
             cmd_desc = f"Overwrite memory ~/ai-memory/{fname}"
-            cmd_preview = f"save_memory --overwrite {fname}\n{content[:300]}"
+            cmd_preview = f"save_memory --overwrite {fname}\n{bounded_content}"
 
             def _on_pending(pend: dict | None) -> None:
                 self.pending_confirmation = pend
@@ -297,14 +298,14 @@ class Turn:
                         "description": f"Skipped overwrite: ~/ai-memory/{fname}",
                         "command": f"save_memory {fname}",
                         "output": msg,
-                        "status": "rejected" if outcome == "rejected" else "timeout",
+                        "status": "rejected" if outcome in ("rejected", "blocked_unsafe") else "timeout",
                     }
                 )
                 self.step("memory", f"Overwrite {outcome}: {fname}", msg)
                 self.emit(f"Memory overwrite {outcome}")
                 return {"ok": False, "blocked": True, "error": msg}
 
-        saved = save_memory_entry(title, content)
+        saved = save_memory_entry(title, bounded_content)
         self.actions.append(
             {
                 "description": f"Saved: ~/ai-memory/{saved['filename']}",
@@ -341,8 +342,16 @@ class Turn:
 
         proof, outcome = ai_approval.request_command_approval(command, desc, on_update=_on_pending)
         if proof is None:
-            msg = "Command rejected by user." if outcome == "rejected" else "Command confirmation timed out (not executed)."
-            action.update(output=msg, status="rejected" if outcome == "rejected" else "timeout")
+            if outcome == "blocked_unsafe":
+                msg = "Command blocked: contains unsafe escape, control, or Bidi characters."
+                status = "blocked"
+            elif outcome == "rejected":
+                msg = "Command rejected by user."
+                status = "rejected"
+            else:
+                msg = "Command confirmation timed out (not executed)."
+                status = "timeout"
+            action.update(output=msg, status=status)
             self.step("command", f"Not executed ({action['status']}): {desc}", msg)
             self.emit(f"{desc} – {action['status']}")
             return msg, 126

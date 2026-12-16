@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -139,10 +140,33 @@ def _memory_filename(title: str) -> str:
 
 def list_memories() -> list[dict]:
     ensure_memory_dir()
+    mem_root = MEMORY_DIR.resolve()
     items = []
-    for path in sorted(MEMORY_DIR.glob("*.md"), key=lambda f: f.stat().st_mtime, reverse=True):
+    candidates = []
+    for path in MEMORY_DIR.glob("*.md"):
         try:
-            content = path.read_text(encoding="utf-8", errors="replace").strip()
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.resolve().parent != mem_root:
+                continue
+            candidates.append((path.lstat().st_mtime, path))
+        except OSError:
+            continue
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    for _, path in candidates:
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(path, flags)
+            try:
+                st = os.fstat(fd)
+                with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
+                    content = fh.read(128 * 1024).strip()
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                continue
         except OSError:
             continue
         title = next((ln.lstrip("#").strip() for ln in content.splitlines() if ln.startswith("#")), path.stem)
@@ -151,8 +175,8 @@ def list_memories() -> list[dict]:
                 "filename": path.name,
                 "title": title,
                 "content": content,
-                "size": path.stat().st_size,
-                "updated_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(path.stat().st_mtime)),
+                "size": st.st_size,
+                "updated_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime)),
             }
         )
     return items
@@ -161,7 +185,10 @@ def list_memories() -> list[dict]:
 def save_memory_entry(title: str, content: str, filename: str = "") -> dict:
     ensure_memory_dir()
     clean_title = (title or filename or "Note").strip()
-    target = (MEMORY_DIR / _memory_filename(filename or clean_title)).resolve()
+    raw_target = MEMORY_DIR / _memory_filename(filename or clean_title)
+    if raw_target.is_symlink():
+        raise ValueError("Refusing to write through symlinked memory file")
+    target = raw_target.resolve()
     if target.parent != MEMORY_DIR.resolve():
         raise ValueError("Invalid memory filename")
     body = (content or "").strip()
@@ -179,10 +206,14 @@ def delete_memory_entry(filename: str) -> dict:
     ensure_memory_dir()
     name = Path((filename or "").strip()).name
     name = name if name.endswith(".md") else f"{name}.md"
-    target = (MEMORY_DIR / name).resolve()
-    deleted = target.parent == MEMORY_DIR.resolve() and target.is_file()
-    if deleted:
-        target.unlink()
+    raw_target = MEMORY_DIR / name
+    if raw_target.is_symlink():
+        deleted = False
+    else:
+        target = raw_target.resolve()
+        deleted = target.parent == MEMORY_DIR.resolve() and target.is_file()
+        if deleted:
+            target.unlink()
     mems = list_memories()
     return {"ok": deleted, "deleted": name if deleted else "", "files": mems, "memories": mems}
 
@@ -243,13 +274,42 @@ def save_config(cfg: dict) -> None:
     qc.write_json(config_path(), keep, indent=2)
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Redirects are disabled", headers, fp)
+
+
+_HTTP_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def is_local_provider_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
+def validate_provider_url(url: str) -> str:
+    clean = (url or "").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(clean)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or not parsed.netloc:
+        raise ValueError(f"Invalid provider URL: {url!r}")
+    if parsed.scheme == "https":
+        return clean
+    if parsed.scheme == "http" and is_local_provider_url(clean):
+        return clean
+    raise ValueError(f"Provider URL must use https:// (http:// is allowed only for localhost): {url!r}")
+
+
 def apply_config_update(updates: dict) -> tuple[dict, bool]:
     """Merges a partial update; returns (config, whether model lists should be refetched)."""
     cfg = load_config()
     if updates.get("provider") in PROVIDERS:
         cfg["provider"] = updates["provider"]
     if isinstance(updates.get("base_url"), str) and updates["base_url"].strip():
-        cfg["base_url"] = updates["base_url"].strip().rstrip("/")
+        cfg["base_url"] = validate_provider_url(updates["base_url"])
     for key in ("screen_context", "attach_screenshot", "system_actions", "memory_writes"):
         if isinstance(updates.get(key), bool):
             cfg[key] = updates[key]
@@ -267,12 +327,13 @@ def apply_config_update(updates: dict) -> tuple[dict, bool]:
 
 
 def _http_get_json(url: str, headers: dict | None = None, timeout: int = 8) -> dict | None:
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+    try:
+        validate_provider_url(url)
+    except ValueError:
         return None
     req = urllib.request.Request(url, headers=dict(headers or {}), method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _HTTP_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace"))
     except (urllib.error.URLError, OSError, ValueError, TimeoutError):
         return None
@@ -310,7 +371,7 @@ def fetch_live_models(cfg: dict, force: bool | None = False) -> dict:
             models["gemini_api"] = PROVIDER_MODELS["gemini_api"][:2] + live
 
     key = keys.get(provider, "")
-    local = any(h in cfg["base_url"] for h in ("localhost", "127.0.0.1"))
+    local = is_local_provider_url(cfg["base_url"])
     if provider in ("openai_api", "custom") and (key or local):
         base = "https://api.openai.com/v1" if provider == "openai_api" else cfg["base_url"]
         data = _http_get_json(f"{base}/models", {"Authorization": f"Bearer {key}"} if key else None) or {}
@@ -333,18 +394,21 @@ def fetch_live_models(cfg: dict, force: bool | None = False) -> dict:
 # ---------------------------------------------------------------------------
 _SESSION_ID_RE = re.compile(r"^[0-9a-z-]{6,48}$")
 _SESSION_MAX_MESSAGES = 120
-_PINNED_SESSION_ID: str | None = None
+_PINNED_SESSION_TLS = threading.local()
+
+
+def _get_pinned_session() -> str | None:
+    return getattr(_PINNED_SESSION_TLS, "sid", None)
 
 
 def pin_session(sid: str = "") -> str:
-    global _PINNED_SESSION_ID
-    _PINNED_SESSION_ID = sid if (sid and load_session(sid)) else active_session_id()
-    return _PINNED_SESSION_ID
+    chosen = sid if (sid and load_session(sid)) else active_session_id()
+    _PINNED_SESSION_TLS.sid = chosen
+    return chosen
 
 
 def unpin_session() -> None:
-    global _PINNED_SESSION_ID
-    _PINNED_SESSION_ID = None
+    _PINNED_SESSION_TLS.sid = None
 
 
 def _session_path(sid: str) -> Path | None:
@@ -400,10 +464,11 @@ def save_session(sess: dict) -> None:
     if not sess.get("custom_title"):
         sess["title"] = sess.get("auto_title") or _session_title(sess["history"])
     sess["updated"] = time.time()
-    qc.write_json(path, sess)
-    index = _load_index()
-    index[sess["id"]] = _session_meta(sess)
-    qc.write_json(sessions_index_path(), index)
+    with qc.file_lock(sessions_index_path()):
+        qc.write_json(path, sess)
+        index = _load_index()
+        index[sess["id"]] = _session_meta(sess)
+        qc.write_json(sessions_index_path(), index)
 
 
 def set_active_session(sid: str) -> None:
@@ -428,15 +493,15 @@ def create_session() -> dict:
 
 
 def delete_session(sid: str) -> None:
-    global _PINNED_SESSION_ID
     path = _session_path(sid)
-    if path:
-        path.unlink(missing_ok=True)
-    index = _load_index()
-    index.pop(sid, None)
-    qc.write_json(sessions_index_path(), index)
-    if _PINNED_SESSION_ID == sid:
-        _PINNED_SESSION_ID = None
+    with qc.file_lock(sessions_index_path()):
+        if path:
+            path.unlink(missing_ok=True)
+        index = _load_index()
+        index.pop(sid, None)
+        qc.write_json(sessions_index_path(), index)
+    if _get_pinned_session() == sid:
+        unpin_session()
     act = active_session_path()
     try:
         if act.read_text(encoding="utf-8").strip() == sid:
@@ -453,8 +518,9 @@ def rename_session(sid: str, title: str) -> None:
 
 
 def active_session_id() -> str:
-    if _PINNED_SESSION_ID and load_session(_PINNED_SESSION_ID):
-        return _PINNED_SESSION_ID
+    pinned = _get_pinned_session()
+    if pinned and load_session(pinned):
+        return pinned
     try:
         sid = active_session_path().read_text(encoding="utf-8").strip()
         if load_session(sid):

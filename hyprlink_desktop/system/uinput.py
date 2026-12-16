@@ -32,6 +32,7 @@ class UInput:
         **{c: code for row, start in (("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)) for code, c in enumerate(row, start)},
         **{f"f{i}": 58 + i for i in range(1, 11)},
     }
+    MODIFIERS = frozenset({"ctrl", "lctrl", "shift", "lshift", "alt", "lalt", "super", "meta", "win"})
     SHIFTED = dict(zip('!@#$%^&*()_+{}|:"<>?~', "1234567890-=[]\\;',./`"))
 
     def __init__(self) -> None:
@@ -39,9 +40,17 @@ class UInput:
         self._lock = threading.Lock()
         self._rem = [0.0, 0.0, 0.0, 0.0]
 
+    def _close_fd(self, fd: int | None) -> None:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def _open(self) -> int | None:
         if self._fd is not None:
             return self._fd
+        fd: int | None = None
         try:
             fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
             for ev in (self.EV_SYN, self.EV_KEY, self.EV_REL):
@@ -55,6 +64,7 @@ class UInput:
             time.sleep(0.2)
             self._fd = fd
         except OSError:
+            self._close_fd(fd)
             self._fd = None
         return self._fd
 
@@ -68,6 +78,7 @@ class UInput:
                 os.write(fd, struct.pack("llHHi", int(now), int(now % 1 * 1e6), ev_type, code, int(value)))
             return True
         except OSError:
+            self._close_fd(self._fd)
             self._fd = None
             return False
 
@@ -121,7 +132,7 @@ class UInput:
         code = self.KEYS.get(name)
         if code is None:
             return False
-        mod_codes = [self.KEYS[m] for m in dict.fromkeys(mods) if m in self.KEYS]
+        mod_codes = [self.KEYS[m] for m in dict.fromkeys(mods) if m in self.MODIFIERS and m in self.KEYS]
         with self._lock:
             ok = self._emit([(self.EV_KEY, m, 1) for m in mod_codes]) if mod_codes else True
             ok = self._emit([(self.EV_KEY, code, 1)]) and ok
@@ -170,11 +181,14 @@ _POLKIT_AGENTS = (
 
 
 def _has_graphical_polkit_agent() -> bool:
+    uid = os.getuid()
     try:
         for entry in Path("/proc").iterdir():
             if not entry.name.isdigit():
                 continue
             try:
+                if entry.stat().st_uid != uid:
+                    continue
                 comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip().lower()
             except OSError:
                 continue

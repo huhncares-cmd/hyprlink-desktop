@@ -192,9 +192,9 @@ def vault_challenge(r: Request):
     req_dev = str(r.b("device_id") or "").strip()
     if req_dev and not r.auth.is_local and req_dev != r.auth.device_id:
         return 403, {"ok": False, "error": "Device ID mismatch."}
+    LIMITER.fail("challenge", ip=r.ip)
     challenge = sec.new_challenge(device_id, purpose="vault")
     if not challenge:
-        LIMITER.fail("challenge", ip=r.ip)
         return 401, {"ok": False, "device_unknown": True, "error": "This device is not paired."}
     return {"ok": True, **challenge}
 
@@ -294,6 +294,10 @@ def vault_devices(r: Request):
 @route("POST", "/api/v1/vault/revoke", access="vault_always", capability="vault.revoke")
 def vault_revoke(r: Request):
     target = str(r.b("device_id") or "").strip()
+    if target == "__all__" and r.auth.is_local:
+        removed = sec.revoke_devices("")
+        sec.audit(r.ip, "DEVICE_UNPAIRED_ALL", f"removed={removed}")
+        return {"ok": True, "removed": removed}
     if not target:
         return 400, {"ok": False, "error": "device_id required"}
     removed = sec.revoke_devices(target)
@@ -313,9 +317,7 @@ def status(r: Request):
     if caps["ai"] and ai_ok:
         state = public_ai_state(run_agent(["--status"]))
     elif caps["ai"]:
-        state = public_ai_state(run_agent(["--status"]))
-        state = {k: v for k, v in state.items() if k not in _AI_PRIVATE_KEYS}
-        state["ai_locked"] = True
+        state = {"ok": True, "busy": False, "ai_locked": True}
     else:
         state = {"ok": True, "busy": False, "ai_disabled": True, "ai_locked": True}
     state.update(

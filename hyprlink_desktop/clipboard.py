@@ -22,6 +22,7 @@ from . import common as qc
 from . import config
 
 _CLIP_LOCK = threading.Lock()
+_WLR_BUILD_LOCK = threading.Lock()
 _CLIP_LAST = ""
 _CLIP_LAST_SIG = ""
 _CLIP_SEQ = 0
@@ -228,34 +229,40 @@ def _build_wlr_tool(name: str, src: str) -> str | None:
     binary = qc.runtime_path(name)
     if binary.exists():
         return str(binary)
-    xml = next(
-        (
-            p
-            for p in (
-                Path("/usr/share/wlr-protocols/unstable/wlr-data-control-unstable-v1.xml"),
-                Path("/usr/share/qt6/wayland/protocols/wlr-data-control/wlr-data-control-unstable-v1.xml"),
-            )
-            if p.exists()
-        ),
-        None,
-    )
-    if not xml or not shutil.which("wayland-scanner") or not shutil.which("gcc"):
-        return None
-    build = Path(qc.private_dir(config.runtime_dir() / f"wl-build-{name}"))
-    try:
-        subprocess.run(["wayland-scanner", "client-header", str(xml), str(build / "wlr-dc.h")], check=True, timeout=5)
-        subprocess.run(["wayland-scanner", "private-code", str(xml), str(build / "wlr-dc.c")], check=True, timeout=5)
-        (build / "main.c").write_text(src, encoding="utf-8")
-        subprocess.run(
-            ["gcc", "-O2", str(build / "main.c"), str(build / "wlr-dc.c"), "-lwayland-client", "-o", str(binary)],
-            check=True,
-            timeout=20,
+    with _WLR_BUILD_LOCK:
+        if binary.exists():
+            return str(binary)
+        xml = next(
+            (
+                p
+                for p in (
+                    Path("/usr/share/wlr-protocols/unstable/wlr-data-control-unstable-v1.xml"),
+                    Path("/usr/share/qt6/wayland/protocols/wlr-data-control/wlr-data-control-unstable-v1.xml"),
+                )
+                if p.exists()
+            ),
+            None,
         )
-        return str(binary)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
-        shutil.rmtree(build, ignore_errors=True)
+        if not xml or not shutil.which("wayland-scanner") or not shutil.which("gcc"):
+            return None
+        build = Path(qc.private_dir(config.runtime_dir() / f"wl-build-{name}-{os.getpid()}"))
+        try:
+            subprocess.run(["wayland-scanner", "client-header", str(xml), str(build / "wlr-dc.h")], check=True, timeout=5)
+            subprocess.run(["wayland-scanner", "private-code", str(xml), str(build / "wlr-dc.c")], check=True, timeout=5)
+            (build / "main.c").write_text(src, encoding="utf-8")
+            tmp_bin = build / f"{name}.bin"
+            subprocess.run(
+                ["gcc", "-O2", str(build / "main.c"), str(build / "wlr-dc.c"), "-lwayland-client", "-o", str(tmp_bin)],
+                check=True,
+                timeout=20,
+            )
+            os.chmod(tmp_bin, 0o700)
+            os.replace(tmp_bin, binary)
+            return str(binary)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        finally:
+            shutil.rmtree(build, ignore_errors=True)
 
 
 def _clip_reader() -> str | None:

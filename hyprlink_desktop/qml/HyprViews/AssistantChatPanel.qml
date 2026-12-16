@@ -232,6 +232,7 @@ ColumnLayout {
                                     Text {
                                         Layout.fillWidth: true
                                         text: blk.modelData.lang || "code"
+                                        textFormat: Text.PlainText
                                         font.family: Theme.fontMono; font.pixelSize: 10; color: Theme.textMuted
                                     }
                                     StudioIconBtn {

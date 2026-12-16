@@ -69,6 +69,7 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             text: mRow.modelData.label || mRow.modelData.id
+                            textFormat: Text.PlainText
                             font.family: Theme.fontSans
                             font.pixelSize: 13
                             font.weight: mRow.selected ? Font.DemiBold : Font.Normal
@@ -76,6 +77,7 @@ Item {
                         }
                         Text {
                             text: mRow.modelData.id
+                            textFormat: Text.PlainText
                             font.family: Theme.fontMono
                             font.pixelSize: 11
                             color: Theme.textMuted
@@ -166,6 +168,7 @@ Item {
                             text: Api.aiOauth.connected
                                 ? ("Connected · " + (Api.aiOauth.email || "OpenAI") + (Api.aiOauth.plan ? " (" + Api.aiOauth.plan + ")" : ""))
                                 : "Not connected — sign in via browser OAuth PKCE"
+                            textFormat: Text.PlainText
                             font.family: Theme.fontSans
                             font.pixelSize: 11
                             color: Api.aiOauth.connected ? Theme.success : Theme.textMuted

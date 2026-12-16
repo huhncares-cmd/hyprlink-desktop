@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 import time
 
 from . import ai_storage as store
@@ -103,7 +105,7 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
         else:
             base = "https://api.openai.com/v1" if provider == "openai_api" else cfg["base_url"].rstrip("/")
             key = cfg["api_keys"][provider]
-            if not key and not any(h in base for h in ("localhost", "127.0.0.1")):
+            if not key and not store.is_local_provider_url(base):
                 raise ValueError(f"No API key configured for '{provider}' (open AI Settings).")
             url = f"{base}/chat/completions"
         headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})}
@@ -149,11 +151,22 @@ def state_payload(extra: dict | None = None, models: bool | None = None) -> dict
     return payload
 
 
+def _read_payload_input() -> str:
+    env_val = os.environ.pop("HYPRLINK_PAYLOAD", None)
+    if env_val is not None:
+        return env_val
+    try:
+        return sys.stdin.read()
+    except OSError:
+        return ""
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="HyprLink built-in AI assistant backend")
     p.add_argument("--status", action="store_true")
     p.add_argument("--fetch-models", action="store_true")
     p.add_argument("--send")
+    p.add_argument("--send-stdin", action="store_true")
     p.add_argument("--session", default="")
     p.add_argument("--clear", action="store_true")
     p.add_argument("--sessions", action="store_true")
@@ -163,10 +176,13 @@ def main() -> None:
     p.add_argument("--session-delete")
     p.add_argument("--session-rename", nargs=2, metavar=("ID", "TITLE"))
     p.add_argument("--session-rename-json")
+    p.add_argument("--session-rename-stdin", action="store_true")
     p.add_argument("--oauth-login", action="store_true")
     p.add_argument("--save-config")
+    p.add_argument("--save-config-stdin", action="store_true")
     p.add_argument("--list-memories", action="store_true")
     p.add_argument("--save-memory")
+    p.add_argument("--save-memory-stdin", action="store_true")
     p.add_argument("--delete-memory")
     p.add_argument("--confirm", nargs=3, metavar=("ID", "SHA256", "DECISION"))
     a = p.parse_args()
@@ -180,9 +196,10 @@ def main() -> None:
     elif a.list_memories:
         mems = list_memories()
         out({"ok": True, "memory_dir": str(MEMORY_DIR), "files": mems, "memories": mems})
-    elif a.save_memory:
+    elif a.save_memory or a.save_memory_stdin:
         try:
-            data = json.loads(a.save_memory)
+            raw_mem = _read_payload_input() if a.save_memory_stdin else a.save_memory
+            data = json.loads(raw_mem)
             saved = save_memory_entry(str(data.get("title") or "Note"), str(data.get("content") or ""), str(data.get("filename") or ""))
             mems = list_memories()
             out({"ok": True, "saved": saved, "files": mems, "memories": mems})
@@ -192,7 +209,7 @@ def main() -> None:
         out(delete_memory_entry(a.delete_memory))
     elif a.sessions:
         out({"ok": True, "sessions": list_sessions(a.query)})
-    elif a.clear or a.session_new or a.session_switch or a.session_delete or a.session_rename or a.session_rename_json:
+    elif a.clear or a.session_new or a.session_switch or a.session_delete or a.session_rename or a.session_rename_json or a.session_rename_stdin:
         if a.clear:
             save_history([])
         elif a.session_new:
@@ -205,9 +222,10 @@ def main() -> None:
             delete_session(a.session_delete)
         elif a.session_rename:
             rename_session(*a.session_rename)
-        elif a.session_rename_json:
+        elif a.session_rename_json or a.session_rename_stdin:
             try:
-                rdata = json.loads(a.session_rename_json)
+                raw_ren = _read_payload_input() if a.session_rename_stdin else a.session_rename_json
+                rdata = json.loads(raw_ren)
                 if isinstance(rdata, dict) and rdata.get("id"):
                     rename_session(str(rdata["id"]), str(rdata.get("title") or "")[:80])
             except ValueError:
@@ -215,9 +233,10 @@ def main() -> None:
         out(state_payload())
     elif a.fetch_models:
         out(state_payload(models=True))
-    elif a.save_config:
+    elif a.save_config or a.save_config_stdin:
         try:
-            _, refetch = apply_config_update(json.loads(a.save_config))
+            raw_cfg = _read_payload_input() if a.save_config_stdin else a.save_config
+            _, refetch = apply_config_update(json.loads(raw_cfg))
         except ValueError as exc:
             out({"ok": False, "error": str(exc)})
             return
@@ -225,8 +244,9 @@ def main() -> None:
     elif a.oauth_login:
         res = run_oauth_pkce_login()
         out(state_payload({"ok": res["ok"], "error": res.get("error", "")}))
-    elif a.send is not None:
-        out(state_payload(send_chat_message(a.send, a.session)))
+    elif a.send is not None or a.send_stdin:
+        msg_text = _read_payload_input() if a.send_stdin else a.send
+        out(state_payload(send_chat_message(msg_text, a.session)))
     else:
         out(state_payload(models=False))
 

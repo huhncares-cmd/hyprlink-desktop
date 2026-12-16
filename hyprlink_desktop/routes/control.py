@@ -75,11 +75,12 @@ def media_art(r: Request):
 @route("POST", "/api/v1/media", access="module", module="media", capability="media.control")
 def media_control(r: Request):
     volume, position = r.b("volume", None), r.b("position", None)
-    return desk.media_control(
-        str(r.b("action") or ""),
-        int(round(float(volume))) if volume is not None else None,
-        float(position) if position is not None else None,
-    )
+    try:
+        vol_i = int(round(float(volume))) if volume is not None else None
+        pos_f = float(position) if position is not None else None
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "Invalid media parameters"}
+    return desk.media_control(str(r.b("action") or ""), vol_i, pos_f)
 
 
 @route("GET", "/api/v1/display", access="module", module="media", capability="display.read")
@@ -89,7 +90,11 @@ def display(r: Request):
 
 @route("POST", "/api/v1/display", access="module", module="media", capability="display.write")
 def display_set(r: Request):
-    return {"ok": True, "brightness": desk.brightness(int(r.b("brightness", 50)))}
+    try:
+        pct = int(r.b("brightness", 50))
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "Invalid brightness value"}
+    return {"ok": True, "brightness": desk.brightness(pct)}
 
 
 @route("POST", "/api/v1/input/mouse", access="device", capability="input.mouse")
@@ -100,13 +105,18 @@ def input_mouse(r: Request):
     deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module=target_mod)
     if deny is not None:
         return deny
+    try:
+        nx = float(r.b("norm_x")) if is_screen_click else 0.0
+        ny = float(r.b("norm_y")) if is_screen_click else 0.0
+        dx, dy = float(r.b("dx") or 0), float(r.b("dy") or 0)
+        sy, sx = float(r.b("scroll_y") or 0), float(r.b("scroll_x") or 0)
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "Invalid mouse coordinates"}
     ok, coords = True, None
     if is_screen_click:
-        coords = desk.move_cursor_normalized(float(r.b("norm_x")), float(r.b("norm_y")), str(r.b("output") or "")[:32] or None)
+        coords = desk.move_cursor_normalized(nx, ny, str(r.b("output") or "")[:32] or None)
         ok = coords is not None
         time.sleep(0.02)
-    dx, dy = float(r.b("dx") or 0), float(r.b("dy") or 0)
-    sy, sx = float(r.b("scroll_y") or 0), float(r.b("scroll_x") or 0)
     if dx or dy:
         ok = desk.UINPUT.move(dx, dy) and ok
     if sy or sx:
@@ -190,15 +200,23 @@ def window_action(r: Request):
     if action == "kill_process":
         if not r.auth.vault_unlocked:
             return 403, {"ok": False, "requires_2fa": True, "requires_vault": True, "error": "Vault is locked."}
-        pid = int(r.b("pid") or 0)
+        try:
+            pid = int(r.b("pid") or 0)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "Invalid PID"}
         proc = Path(f"/proc/{pid}")
         if pid <= 1 or not proc.exists() or proc.stat().st_uid != os.getuid():
             return 400, {"ok": False, "error": "Invalid PID"}
         os.kill(pid, signal.SIGKILL if r.b("force") else signal.SIGTERM)
         sec.audit(r.ip, "KILL_PROCESS", str(pid))
         time.sleep(0.15)
-    elif not desk.window_action(action, str(r.b("address") or ""), int(r.b("workspace") or 1)):
-        return 400, {"ok": False, "error": f"Window action failed: {action}"}
+    else:
+        try:
+            ws = int(r.b("workspace") or 1)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "Invalid workspace"}
+        if not desk.window_action(action, str(r.b("address") or ""), ws):
+            return 400, {"ok": False, "error": f"Window action failed: {action}"}
     time.sleep(0.1)
     return {"ok": True, "action": action, "windows": desk.hypr_windows(), "processes": desk.top_processes(include_args=r.auth.vault_unlocked)}
 

@@ -18,13 +18,28 @@ from .parsing import Turn, extract_reasoning_text, split_thinking
 from .tools import codex_tools, gemini_tools, system_prompt, tools_spec
 
 _SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
+_MAX_HTTP_BYTES = 16 * 1024 * 1024
+_MAX_ERR_BYTES = 256 * 1024
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Redirects are disabled for AI providers", headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 
 def _validate_http_url(url: str) -> str:
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+    host = (parsed.hostname or "").strip().lower()
+    if not host or not parsed.netloc:
         raise ValueError(f"Unsupported or invalid provider URL: {url!r}")
-    return url
+    if parsed.scheme == "https":
+        return url
+    if parsed.scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
+        return url
+    raise ValueError(f"Provider URL must use https:// (http:// only for localhost): {url!r}")
 
 
 def _validate_model_id(model: str) -> str:
@@ -43,11 +58,11 @@ def http_post_json(url: str, headers: dict, payload: dict, timeout: int = 45) ->
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read().decode("utf-8", errors="replace")
+        with _OPENER.open(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read(_MAX_HTTP_BYTES).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         with exc:
-            return int(exc.code), exc.read().decode("utf-8", errors="replace")
+            return int(exc.code), exc.read(_MAX_ERR_BYTES).decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         raise RuntimeError(f"Network error: {exc}") from exc
 
@@ -65,17 +80,20 @@ def stream_chat_completion(url: str, headers: dict, payload: dict, turn: Turn) -
         method="POST",
     )
     content, reasoning, tool_calls, other = [], [], {}, []
-    saw_sse, last_emit = False, 0.0
+    saw_sse, last_emit, total_bytes = False, 0.0, 0
     try:
-        resp_cm = urllib.request.urlopen(req, timeout=180)
+        resp_cm = _OPENER.open(req, timeout=180)
     except urllib.error.HTTPError as exc:
         with exc:
-            return int(exc.code), exc.read().decode("utf-8", errors="replace")
+            return int(exc.code), exc.read(_MAX_ERR_BYTES).decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         raise RuntimeError(f"Network error: {exc}") from exc
 
     with resp_cm as resp:
         for raw in resp:
+            total_bytes += len(raw)
+            if total_bytes > _MAX_HTTP_BYTES:
+                raise RuntimeError("AI provider response exceeded size limit")
             line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
@@ -99,8 +117,12 @@ def stream_chat_completion(url: str, headers: dict, payload: dict, turn: Turn) -
             if delta.get("content"):
                 content.append(delta["content"])
             for tc in delta.get("tool_calls") or []:
+                try:
+                    tc_idx = int(tc.get("index", 0))
+                except (TypeError, ValueError):
+                    tc_idx = 0
                 slot = tool_calls.setdefault(
-                    tc.get("index", 0),
+                    tc_idx,
                     {"id": tc.get("id") or f"call_{len(tool_calls)}", "type": "function", "function": {"name": "", "arguments": ""}},
                 )
                 slot["id"] = tc.get("id") or slot["id"]
@@ -269,8 +291,16 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
                 last_err = str(exc)
                 continue
             if code == 200:
-                resp, candidates = json.loads(body), [model] + [c for c in candidates if c != model]
-                break
+                try:
+                    parsed_resp = json.loads(body)
+                except ValueError:
+                    last_err = f"Invalid JSON response from Gemini ({model})"
+                    continue
+                if isinstance(parsed_resp, dict):
+                    resp, candidates = parsed_resp, [model] + [c for c in candidates if c != model]
+                    break
+                last_err = f"Unexpected JSON payload from Gemini ({model})"
+                continue
             last_err = f"HTTP {code} ({model}): {body[:300]}"
             if code not in (400, 404, 429, 500, 502, 503, 504):
                 break
@@ -309,7 +339,8 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
         responses, outputs = [], []
         for call in calls:
             args = call.get("args") or {}
-            if call.get("name") == "save_memory":
+            cname = str(call.get("name") or "")
+            if cname == "save_memory":
                 saved = turn.save_memory(str(args.get("title") or "Note"), str(args.get("content") or ""))
                 responses.append(
                     {
@@ -323,9 +354,11 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
                         }
                     }
                 )
-            else:
+            elif cname == "run_system_command":
                 out, code = turn.run_command(str(args.get("description") or ""), str(args.get("command") or ""))
                 responses.append({"functionResponse": {"name": "run_system_command", "response": {"exit_code": code, "output": out}}})
+            else:
+                responses.append({"functionResponse": {"name": cname or "unknown", "response": {"error": f"Unknown tool: {cname}"}}})
         if not calls:
             for tname, targs in text_calls[:4]:
                 outputs.append(f"Tool `{tname}`:\n{_execute_tool(turn, tname, targs)}")
@@ -381,8 +414,12 @@ def call_codex(
             last_emit = 0.0
 
             try:
-                with urllib.request.urlopen(req, timeout=120) as resp:
+                total_codex_bytes = 0
+                with _OPENER.open(req, timeout=120) as resp:
                     for raw_line in resp:
+                        total_codex_bytes += len(raw_line)
+                        if total_codex_bytes > _MAX_HTTP_BYTES:
+                            raise RuntimeError("Codex stream exceeded size limit")
                         line = raw_line.decode("utf-8", errors="replace").strip()
                         if not line:
                             continue
@@ -428,7 +465,7 @@ def call_codex(
                             turn.emit(f"Codex ({cand}) writing…" if visible else f"Codex ({cand}) thinking…", visible, thinking)
             except urllib.error.HTTPError as exc:
                 with exc:
-                    err_text = exc.read().decode("utf-8", errors="replace")
+                    err_text = exc.read(_MAX_ERR_BYTES).decode("utf-8", errors="replace")
                 if exc.code == 401:
                     raise PermissionError(err_text[:300]) from exc
                 raw_other.append(err_text)
