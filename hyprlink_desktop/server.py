@@ -14,6 +14,7 @@ import signal
 import socket
 import socketserver
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -95,7 +96,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_bytes(code, desk.json_dumps(payload), "application/json; charset=utf-8")
 
     def send_file(self, path: Path) -> None:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        # O_NONBLOCK: opening a FIFO must not park the handler thread waiting for a writer.
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(path, flags)
         except OSError:
@@ -103,10 +105,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         try:
             st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                # FIFOs, sockets and device nodes are never served (hang / endless stream / info leak).
+                self.send_json(404, {"ok": False, "error": "File not found"})
+                return
+            os.set_blocking(fd, True)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(st.st_size))
             self.send_header("Content-Disposition", qc.content_disposition("attachment", path.name))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             with os.fdopen(fd, "rb") as fh:
                 fd = -1

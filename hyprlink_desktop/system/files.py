@@ -5,7 +5,9 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 import secrets
+import socket
 import subprocess
 import time
 import urllib.parse
@@ -32,6 +34,11 @@ _BLOCKED_SUBPATHS = (
     (".config", "op"),
     (".config", "Bitwarden"),
     (".config", "KeePassXC"),
+    (".config", "1password"),
+    (".config", "vivaldi"),
+    (".config", "microsoft-edge"),
+    (".librewolf",),
+    (".var", "app"),  # Flatpak app data: browser profiles, password managers, tokens
     (".config", "sops"),
     (".config", "age"),
     (".config", "tailscale"),
@@ -44,6 +51,12 @@ _BLOCKED_SUBPATHS = (
     (".local", "share", "fish", "fish_history"),
     ("ai-memory",),
 )
+
+# Sub-paths and hidden (dot) entries are matched case-insensitively (".config/keepassxc" vs
+# ".config/KeePassXC", case-folding filesystems). Bare names such as "hyprlink" stay exact so the
+# default share folder ~/Downloads/HyprLink is not swallowed by the ~/.config/hyprlink rule.
+_BLOCKED_DOT_PARTS_CF = frozenset(p.casefold() for p in _BLOCKED_PARTS if p.startswith("."))
+_BLOCKED_SUBPATHS_CF = tuple(tuple(p.casefold() for p in sub) for sub in _BLOCKED_SUBPATHS)
 
 _BLOCKED_OPEN_EXTS = frozenset({
     ".desktop", ".directory", ".url", ".webloc",
@@ -79,13 +92,14 @@ def safe_user_path(raw: str) -> Path | None:
     home = qc.HOME.resolve()
     if not path.is_relative_to(home):
         return None
-    rel_parts = path.relative_to(home).parts
-    if any(
-        part in _BLOCKED_PARTS or part.startswith((".env.", ".env_", ".env-"))
+    raw_parts = path.relative_to(home).parts
+    rel_parts = tuple(part.casefold() for part in raw_parts)
+    if any(part in _BLOCKED_PARTS for part in raw_parts) or any(
+        part in _BLOCKED_DOT_PARTS_CF or part.startswith((".env.", ".env_", ".env-"))
         for part in rel_parts
     ):
         return None
-    for sub in _BLOCKED_SUBPATHS:
+    for sub in _BLOCKED_SUBPATHS_CF:
         if len(rel_parts) >= len(sub) and rel_parts[: len(sub)] == sub:
             return None
     for root in _dynamic_blocked_roots():
@@ -154,6 +168,57 @@ def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source:
     return clip.write_clipboard_media(data, mime, filename, source=source)
 
 
+_DNS_LABEL_RE = re.compile(r"^(?!-)[a-z0-9_-]{1,63}(?<!-)$")
+_NUMERIC_HOST_RE = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)(?:\.(?:0x[0-9a-f]*|[0-9]+)){0,3}$")
+
+
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        mapped = ip.ipv4_mapped or ip.sixtofour
+        if mapped is not None and _is_blocked_ip(mapped):
+            return True
+    return (
+        ip.is_loopback
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+        or (isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("0.0.0.0/8"))
+    )
+
+
+def _is_safe_url_host(host: str) -> bool:
+    """Rejects loopback / link-local targets in every spelling a browser would accept.
+
+    Browsers resolve legacy IPv4 forms ("2130706433", "0x7f000001", "0177.0.0.1", "127.1") and
+    the whole *.localhost zone to the local machine, so they are normalised or refused here
+    instead of falling through as "not an IP address".
+    """
+    host = host.strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost") or host == "localhost.localdomain":
+        return False
+    try:
+        return not _is_blocked_ip(ipaddress.ip_address(host.split("%", 1)[0]))
+    except ValueError:
+        pass
+    if _NUMERIC_HOST_RE.match(host):
+        try:
+            legacy = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return False  # numeric-looking but not a valid address: refuse rather than guess
+        return not _is_blocked_ip(legacy)
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return False
+    labels = ascii_host.split(".")
+    if len(ascii_host) > 253 or not all(_DNS_LABEL_RE.match(label) for label in labels):
+        return False
+    # A purely numeric last label would be treated as an IPv4 address by URL parsers.
+    return not labels[-1].isdigit()
+
+
 def is_safe_open_target(target: str) -> bool:
     clean = (target or "").strip()
     if not clean or any(ch in clean for ch in "\r\n\x00\t"):
@@ -167,15 +232,7 @@ def is_safe_open_target(target: str) -> bool:
             _ = parsed.port
         except ValueError:
             return False
-        if not host or host in ("localhost", "localhost.localdomain"):
-            return False
-        try:
-            ip = ipaddress.ip_address(host)
-            if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
-                return False
-        except ValueError:
-            pass
-        return True
+        return _is_safe_url_host(host)
     p = safe_user_path(clean)
     if p is None or not p.exists():
         return False
