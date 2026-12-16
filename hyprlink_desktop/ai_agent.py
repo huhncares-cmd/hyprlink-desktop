@@ -109,10 +109,11 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
                 raise ValueError(f"No API key configured for '{provider}' (open AI Settings).")
             url = f"{base}/chat/completions"
         headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})}
-        system = system_prompt(needs_title=needs_title) + (f"\n\n[Memory (~/ai-memory)]\n{mem}" if mem else "")
-        messages = [{"role": "system", "content": system}]
+        # Memory notes are untrusted data: keep them out of the privileged system role and send
+        # them in the user turn, exactly like the Gemini and Codex providers do.
+        messages = [{"role": "system", "content": system_prompt(needs_title=needs_title)}]
         messages += [{"role": h["role"], "content": h.get("text", "")} for h in history[:-1][-10:] if h.get("role") in ("user", "assistant")]
-        user_prompt = f"[Desktop Context]\n{ctx}\n\n[Request]\n{user_text}" if ctx else user_text
+        user_prompt = prompt
         messages.append(
             {
                 "role": "user",

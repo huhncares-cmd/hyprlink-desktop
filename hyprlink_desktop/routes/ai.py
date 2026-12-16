@@ -151,13 +151,17 @@ def memory_list(r: Request):
     return run_agent(["--list-memories"], timeout=10)
 
 
-@route("POST", "/api/v1/memory", access="module", module="ai", capability="ai.memory.write")
+# Manual memory edits from a paired device are explicit user actions and are intentionally NOT
+# governed by the AI `memory_writes` flag (which only controls the model's own save_memory tool).
+# Because notes are injected into every AI prompt, they always require an unlocked Vault, even
+# when the AI module itself is configured without Vault.
+@route("POST", "/api/v1/memory", access="vault_always", module="ai", capability="ai.memory.write")
 def memory_save(r: Request):
     payload = json.dumps({"title": r.b("title"), "content": r.b("content")})
     res = run_agent(["--save-memory-stdin"], timeout=10, stdin_data=payload)
     return (200 if res.get("ok") else 400), res
 
 
-@route("POST", "/api/v1/memory/delete", access="module", module="ai", capability="ai.memory.delete")
+@route("POST", "/api/v1/memory/delete", access="vault_always", module="ai", capability="ai.memory.delete")
 def memory_delete(r: Request):
     return run_agent([f"--delete-memory={str(r.b('filename') or '')}"], timeout=10)
