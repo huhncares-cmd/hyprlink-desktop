@@ -10,7 +10,6 @@ import os
 import secrets
 import socket
 import ssl
-import subprocess
 import threading
 import time
 import urllib.parse
@@ -276,8 +275,16 @@ def _save_pair_sessions(data: dict[str, dict]) -> None:
     qc.write_json(qc.runtime_path(PAIR_SESSIONS_NAME), data)
 
 
+def _pair_requests_path() -> Path:
+    return qc.runtime_path(PAIR_REQUESTS_NAME)
+
+
+def _write_pair_requests(requests: dict[str, dict]) -> None:
+    qc.write_json(_pair_requests_path(), requests)
+
+
 def _pair_requests() -> dict[str, dict]:
-    data = qc.read_json(qc.runtime_path(PAIR_REQUESTS_NAME), {})
+    data = qc.read_json(_pair_requests_path(), {})
     now = time.time()
     return (
         {k: v for k, v in data.items() if isinstance(v, dict) and now - v.get("created", 0) < PAIR_TTL}
@@ -408,7 +415,7 @@ def submit_qr_pairing(
 
     tok_hash = hashlib.sha256(clean_tok.encode("utf-8")).hexdigest()
     now = time.time()
-    with _PAIR_LOCK:
+    with _PAIR_LOCK, qc.file_lock(_pair_requests_path()):
         sess_map = _load_pair_sessions()
         matched_sid = None
         for sid, rec in sess_map.items():
@@ -441,7 +448,7 @@ def submit_qr_pairing(
             "status": "pending",
             "poll_secret_hash": hashlib.sha256(poll_secret.encode("utf-8")).hexdigest(),
         }
-        qc.write_json(qc.runtime_path(PAIR_REQUESTS_NAME), requests)
+        _write_pair_requests(requests)
 
     return {
         "request_id": request_id,
@@ -469,7 +476,7 @@ def pending_pair_requests() -> list[dict]:
 
 
 def decide_pair_request(request_id: str, approve: bool) -> dict:
-    with _PAIR_LOCK, qc.file_lock(_devices_path()):
+    with _PAIR_LOCK, qc.file_lock(_devices_path()), qc.file_lock(_pair_requests_path()):
         requests = _pair_requests()
         req = requests.get(request_id or "")
         if not req or req.get("status") != "pending":
@@ -488,18 +495,23 @@ def decide_pair_request(request_id: str, approve: bool) -> dict:
             }
             qc.private_dir(config.data_dir())
             qc.write_json(_devices_path(), devices, indent=2)
-            initial_token, _ = sessions.create_device_session(device_id)
-            req.update(status="approved", device_id=device_id, issued_token=initial_token)
+            # No session token is minted here: approval can happen in another process (CLI, GUI,
+            # notification action), and a token written to pair-requests.json would sit there in
+            # plaintext. The daemon mints it on the phone's first authorized poll instead.
+            req.update(status="approved", device_id=device_id, token_issued=False)
         else:
             req["status"] = "denied"
-        qc.write_json(qc.runtime_path(PAIR_REQUESTS_NAME), requests)
+        _write_pair_requests(requests)
     return {"ok": True, "status": req["status"], **({"device_id": req["device_id"]} if req.get("device_id") else {})}
 
 
 def poll_pair_status(request_id: str, poll_secret: str) -> dict:
     """Returns pairing status; hands over the initial device session token ONCE to the rightful phone."""
-    with _PAIR_LOCK:
+    with _PAIR_LOCK, qc.file_lock(_pair_requests_path()):
+        raw = qc.read_json(_pair_requests_path(), {})
         requests = _pair_requests()
+        if isinstance(raw, dict) and len(raw) != len(requests):
+            _write_pair_requests(requests)  # actively drop expired requests (and any legacy tokens)
         req = requests.get(request_id or "")
         if not req:
             return {"status": "expired"}
@@ -510,16 +522,22 @@ def poll_pair_status(request_id: str, poll_secret: str) -> dict:
         status = req.get("status", "pending")
         out: dict = {"status": status}
         if status == "approved":
-            out["device_id"] = req.get("device_id", "")
-            tok = req.pop("issued_token", "")
-            if tok:
+            device_id = str(req.get("device_id") or "")
+            out["device_id"] = device_id
+            legacy_token = req.pop("issued_token", "")  # written by <= 2.1.2 before an upgrade
+            if device_id and (legacy_token or not req.get("token_issued", True)):
+                req["token_issued"] = True
+                _write_pair_requests(requests)  # mark first, so a crash can never hand out two tokens
+                try:
+                    tok = legacy_token or sessions.create_device_session(device_id)[0]
+                except ValueError:  # device revoked between approval and first poll
+                    return {"status": "denied"}
                 out["token"] = tok
                 out["token_type"] = "Bearer"
                 out["expires_in"] = SESSION_TTL
                 if not config.strict_vault_enabled():
                     out["username"] = CURRENT_USER
                     out["hostname"] = socket.gethostname()
-                qc.write_json(qc.runtime_path(PAIR_REQUESTS_NAME), requests)
         return out
 
 
@@ -664,6 +682,57 @@ def audit(ip: str, event: str, detail: str = "", exit_code: int = 0) -> None:
 # ---------------------------------------------------------------------------
 # TLS (self-signed EC P-256, authenticated out-of-band via QR fingerprint)
 # ---------------------------------------------------------------------------
+def _write_private_bytes(path: Path, data: bytes, mode: int) -> None:
+    """Writes `data` atomically; the file is created with `mode` from the start (no umask window)."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _generate_tls_pair(cert: Path, key: Path) -> None:
+    import datetime as dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    safe_host = "".join(c for c in socket.gethostname() if c.isalnum() or c in "-._")[:48] or "desktop"
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"hyprlink-{safe_host}")])
+    now = dt.datetime.now(dt.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=3650))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(private_key.public_key()), critical=False)
+        .sign(private_key, hashes.SHA256())
+    )
+    key_pem = private_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    # Key first: a cert without its key is regenerated on the next start, never served.
+    _write_private_bytes(key, key_pem, 0o600)
+    _write_private_bytes(cert, certificate.public_bytes(serialization.Encoding.PEM), 0o644)
+
+
 def ensure_tls() -> tuple[Path, Path, str]:
     """Returns (cert, key, SHA-256 fingerprint of the DER certificate)."""
     tls_dir = _tls_dir()
@@ -671,18 +740,10 @@ def ensure_tls() -> tuple[Path, Path, str]:
     with _TLS_LOCK:
         if not cert.exists() or not key.exists():
             qc.private_dir(tls_dir)
-            safe_host = "".join(c for c in socket.gethostname() if c.isalnum() or c in "-._")[:48] or "desktop"
-            subprocess.run(
-                [
-                    "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                    "-nodes", "-days", "3650", "-subj", f"/CN=hyprlink-{safe_host}",
-                    "-keyout", str(key), "-out", str(cert),
-                ],
-                check=True,
-                capture_output=True,
-                timeout=20,
-            )
-            os.chmod(key, 0o600)
+            # Cross-process lock: GUI, CLI and daemon must never generate two different pairs.
+            with qc.file_lock(tls_dir / "key.pem"):
+                if not cert.exists() or not key.exists():
+                    _generate_tls_pair(cert, key)
         der = ssl.PEM_cert_to_DER_cert(cert.read_text())
     digest = hashlib.sha256(der).hexdigest().upper()
     return cert, key, ":".join(digest[i : i + 2] for i in range(0, len(digest), 2))
