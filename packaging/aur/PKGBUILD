@@ -14,8 +14,6 @@ depends=(
   'qt6-declarative'
   'qt6-wayland'
   'qt6-svg'
-  'curl'
-  'openssl'
   'grim'
   'playerctl'
   'wireplumber'
