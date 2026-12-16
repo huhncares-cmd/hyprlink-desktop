@@ -31,15 +31,15 @@ def chat(r: Request):
     # Only allow safe provider/model selection from remote devices (security flags are desktop-only)
     overrides = {k: r.body[k] for k in REMOTE_CONFIG_KEYS if k in r.body}
     if overrides:
-        run_agent([f"--save-config={json.dumps(overrides)}"])
-    args = [f"--send={prompt}"] + ([f"--session={r.b('session_id')}"] if r.b("session_id") else [])
+        run_agent(["--save-config-stdin"], stdin_data=json.dumps(overrides))
+    args = ["--send-stdin"] + ([f"--session={r.b('session_id')}"] if r.b("session_id") else [])
     notify_kde = bool(r.b("kde_notify", False)) and pol.feature_allowed(r.auth, "quick_actions")
 
     def work() -> dict:
         with CHAT_LOCK:
             set_chat_busy(True)
             try:
-                res = run_agent(args, timeout=240)
+                res = run_agent(args, timeout=240, stdin_data=prompt)
             finally:
                 set_chat_busy(False)
         if notify_kde and res.get("history"):
@@ -116,13 +116,15 @@ def sessions(r: Request):
 @route("POST", "/api/v1/sessions", access="module", module="ai", capability="ai.sessions.write")
 def session_action(r: Request):
     sid = str(r.b("id") or "")
-    rename_payload = json.dumps({"id": sid, "title": str(r.b("title") or "")[:80]})
+    act = str(r.b("action") or "")
+    if act == "rename" and sid:
+        rename_payload = json.dumps({"id": sid, "title": str(r.b("title") or "")[:80]})
+        return public_ai_state(run_agent(["--session-rename-stdin"], timeout=20, stdin_data=rename_payload))
     args = {
         "new": ["--session-new"],
         "switch": [f"--session-switch={sid}"],
         "delete": [f"--session-delete={sid}"],
-        "rename": [f"--session-rename-json={rename_payload}"],
-    }.get(str(r.b("action")))
+    }.get(act)
     if not args or (args[0] != "--session-new" and not sid):
         return 400, {"ok": False, "error": "Unknown session action"}
     return public_ai_state(run_agent(args, timeout=20))
@@ -136,7 +138,7 @@ def ai_config(r: Request):
             "ok": False,
             "error": "AI security permissions can only be changed in the Desktop app.",
         }
-    return public_ai_state(run_agent([f"--save-config={json.dumps(safe_patch)}"]))
+    return public_ai_state(run_agent(["--save-config-stdin"], stdin_data=json.dumps(safe_patch)))
 
 
 @route("POST", "/api/v1/models/fetch", access="module", module="ai", capability="ai.models")
@@ -152,7 +154,7 @@ def memory_list(r: Request):
 @route("POST", "/api/v1/memory", access="module", module="ai", capability="ai.memory.write")
 def memory_save(r: Request):
     payload = json.dumps({"title": r.b("title"), "content": r.b("content")})
-    res = run_agent([f"--save-memory={payload}"], timeout=10)
+    res = run_agent(["--save-memory-stdin"], timeout=10, stdin_data=payload)
     return (200 if res.get("ok") else 400), res
 
 

@@ -96,11 +96,13 @@ Flickable {
                         Text {
                             Layout.fillWidth: true
                             text: mCard.modelData.title || mCard.modelData.filename
+                            textFormat: Text.PlainText
                             font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.DemiBold; color: Theme.textPrimary
                             elide: Text.ElideRight
                         }
                         Text {
                             text: mCard.modelData.filename
+                            textFormat: Text.PlainText
                             font.family: Theme.fontMono; font.pixelSize: 10; color: Theme.textMuted
                         }
                         StudioIconBtn {

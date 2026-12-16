@@ -322,6 +322,7 @@ ApplicationWindow {
             }
             Text {
                 text: Api.toastText
+                textFormat: Text.PlainText
                 font.family: Theme.fontSans
                 font.pixelSize: 12
                 font.weight: Font.Medium

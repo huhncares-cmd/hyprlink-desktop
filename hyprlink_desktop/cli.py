@@ -148,7 +148,9 @@ def _handle_daemon_cmd(a: argparse.Namespace) -> bool:
         running = srv.is_running(int(sec.load_config().get("port", sec.DEFAULT_PORT)))
         _out(srv.stop_daemon(disable=True) if running else srv.start_daemon(force=True))
     elif a.logout_all:
-        sec.logout_all_sessions()
+        res = srv.local_api_post("/api/v1/auth/logout", {"everywhere": True})
+        if not (isinstance(res, dict) and res.get("ok")):
+            sec.logout_all_sessions()
         _out(srv.bridge_info())
     elif a.ai_enable or a.ai_disable or a.ai_toggle:
         new_val = True if a.ai_enable else False if a.ai_disable else (not config.ai_enabled())
@@ -157,7 +159,7 @@ def _handle_daemon_cmd(a: argparse.Namespace) -> bool:
         info = srv.start_daemon()
         _out({**info, "kde_push": desk.kde_push(a.kde_pair, url=info["base_url"], ping="HyprLink ready")})
     elif a.kde_ask:
-        reply = (srv.run_agent(["--send", a.kde_ask], timeout=240).get("history") or [{}])[-1].get("text", "")
+        reply = (srv.run_agent(["--send-stdin"], timeout=240, stdin_data=a.kde_ask).get("history") or [{}])[-1].get("text", "")
         _out({"ok": True, "reply": reply, "kde_push": desk.kde_push(text=reply[:1800], ping="Reply from assistant")})
     else:
         return False
@@ -215,11 +217,20 @@ def _handle_vault_cmd(a: argparse.Namespace) -> bool:
     if a.vault_devices:
         _out({"ok": True, "devices": sec.list_devices()})
     elif a.vault_revoke:
-        _out({"ok": True, "removed": sec.revoke_devices(a.vault_revoke), "devices": sec.list_devices()})
+        res = srv.local_api_post("/api/v1/vault/revoke", {"device_id": a.vault_revoke})
+        removed = int(res.get("removed") or 0) if (isinstance(res, dict) and res.get("ok")) else sec.revoke_devices(a.vault_revoke)
+        _out({"ok": True, "removed": removed, "devices": sec.list_devices()})
     elif a.vault_revoke_all:
-        _out({"ok": True, "removed": sec.revoke_devices()})
+        res = srv.local_api_post("/api/v1/vault/revoke", {"device_id": "__all__"})
+        removed = int(res.get("removed") or 0) if (isinstance(res, dict) and res.get("ok")) else sec.revoke_devices()
+        _out({"ok": True, "removed": removed})
     elif a.vault_lock:
-        _out({"ok": True, "locked": sec.lock_all_vaults()})
+        res = srv.local_api_post("/api/v1/vault/lock", {})
+        if isinstance(res, dict) and res.get("ok"):
+            locked = 1
+        else:
+            locked = sec.lock_all_vaults()
+        _out({"ok": True, "locked": locked})
     elif a.pair_qr:
         sess = sec.create_pairing_session()
         if sys.stdout.isatty():

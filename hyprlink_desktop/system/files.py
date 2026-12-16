@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import secrets
 import subprocess
 import time
+import urllib.parse
 from pathlib import Path
 
 from .. import clipboard as clip
@@ -15,22 +18,40 @@ from .. import config
 _BLOCKED_PARTS = {
     ".ssh", ".gnupg", ".password-store", ".codex", ".aws", ".kube", ".docker", ".pki", "keyrings",
     "quickshell-ai", "hyprlink", ".git-credentials", ".netrc", "google-chrome", "chromium", "BraveSoftware", ".mozilla",
-    ".env", ".npmrc", ".pypirc", ".bash_history", ".zsh_history", ".histfile", ".python_history", ".mysql_history",
-    ".psql_history",
+    ".env", ".envrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".claude", ".gemini", ".huggingface",
+    ".thunderbird", ".zen", ".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile",
+    ".bash_history", ".zsh_history", ".histfile", ".python_history", ".mysql_history", ".psql_history",
+    "fish_history", "kwalletd",
 }
 
 _BLOCKED_SUBPATHS = (
     (".config", "gh"),
+    (".config", "git", "credentials"),
+    (".config", "gcloud"),
+    (".config", "rclone"),
+    (".config", "op"),
+    (".config", "Bitwarden"),
+    (".config", "KeePassXC"),
+    (".config", "sops"),
+    (".config", "age"),
+    (".config", "tailscale"),
+    (".config", "syncthing"),
     (".config", "hyprlink"),
+    (".cargo", "credentials.toml"),
     (".local", "share", "hyprlink"),
     (".local", "share", "keyrings"),
+    (".local", "share", "kwalletd"),
+    (".local", "share", "fish", "fish_history"),
     ("ai-memory",),
 )
 
 _BLOCKED_OPEN_EXTS = frozenset({
-    ".desktop", ".sh", ".bash", ".zsh", ".fish", ".csh", ".ksh",
-    ".py", ".pl", ".rb", ".js", ".mjs", ".cjs", ".jar",
-    ".appimage", ".run", ".bin", ".elf", ".exe", ".msi", ".bat", ".cmd", ".ps1",
+    ".desktop", ".directory", ".url", ".webloc",
+    ".sh", ".bash", ".zsh", ".fish", ".csh", ".ksh",
+    ".py", ".pyc", ".pl", ".rb", ".lua", ".php", ".js", ".mjs", ".cjs", ".jar", ".jnlp",
+    ".html", ".htm", ".xhtml", ".svg", ".mhtml",
+    ".appimage", ".run", ".bin", ".elf", ".deb", ".rpm", ".flatpakref", ".flatpakrepo",
+    ".exe", ".msi", ".bat", ".cmd", ".ps1",
 })
 
 
@@ -59,7 +80,10 @@ def safe_user_path(raw: str) -> Path | None:
     if not path.is_relative_to(home):
         return None
     rel_parts = path.relative_to(home).parts
-    if any(part in _BLOCKED_PARTS or part.startswith(".env.") for part in rel_parts):
+    if any(
+        part in _BLOCKED_PARTS or part.startswith((".env.", ".env_", ".env-"))
+        for part in rel_parts
+    ):
         return None
     for sub in _BLOCKED_SUBPATHS:
         if len(rel_parts) >= len(sub) and rel_parts[: len(sub)] == sub:
@@ -77,8 +101,12 @@ def list_directory(raw_dir: str = "") -> dict:
     if not target or not target.is_dir():
         target = shared
     entries = []
+    home_resolved = qc.HOME.resolve()
+    target_in_home = target.resolve().is_relative_to(home_resolved)
     for p in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))[:300]:
         if p.name.startswith("."):
+            continue
+        if (target_in_home or p.is_symlink()) and safe_user_path(str(p)) is None:
             continue
         try:
             st = p.stat()
@@ -91,7 +119,7 @@ def list_directory(raw_dir: str = "") -> dict:
             "size": st.st_size if p.is_file() else 0,
             "mtime": int(st.st_mtime),
         })
-    parent = target.parent if target != qc.HOME else qc.HOME
+    parent = target.parent if target != home_resolved else home_resolved
     return {
         "ok": True,
         "dir": str(target),
@@ -106,13 +134,20 @@ def save_incoming_file(filename: str, data: bytes) -> Path:
     shared = config.shared_dir()
     shared.mkdir(parents=True, exist_ok=True)
     name = qc.sanitize_filename(filename, f"upload_{int(time.time())}.bin")
-    dest = shared / name
-    if dest.exists():
-        dest = shared / f"{dest.stem}_{int(time.time())}{dest.suffix}"
-    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-    return dest
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    base = shared / name
+    candidates = [base, shared / f"{base.stem}_{int(time.time())}{base.suffix}"]
+    for _ in range(12):
+        candidates.append(shared / f"{base.stem}_{int(time.time())}_{secrets.token_hex(3)}{base.suffix}")
+    for dest in candidates:
+        try:
+            fd = os.open(dest, flags, 0o644)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            return dest
+        except FileExistsError:
+            continue
+    raise OSError("Could not allocate unique destination filename")
 
 
 def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source: str = "phone") -> dict:
@@ -121,9 +156,25 @@ def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source:
 
 def is_safe_open_target(target: str) -> bool:
     clean = (target or "").strip()
-    if not clean or any(ch in clean for ch in "\r\n\x00"):
+    if not clean or any(ch in clean for ch in "\r\n\x00\t"):
         return False
     if clean.startswith(("https://", "http://")):
+        if any(ch.isspace() for ch in clean):
+            return False
+        try:
+            parsed = urllib.parse.urlparse(clean)
+            host = (parsed.hostname or "").strip().lower()
+            _ = parsed.port
+        except ValueError:
+            return False
+        if not host or host in ("localhost", "localhost.localdomain"):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+                return False
+        except ValueError:
+            pass
         return True
     p = safe_user_path(clean)
     if p is None or not p.exists():

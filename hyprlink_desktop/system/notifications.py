@@ -21,8 +21,12 @@ _NOTIF_LOCK = threading.Lock()
 _NOTIF_RECENT: dict[str, float] = {}
 _NOTIF_SEEN_EVENTS: dict[str, float] = {}
 _NOTIF_PROCS: dict[str, subprocess.Popen] = {}
+_NOTIF_SEM = threading.BoundedSemaphore(16)
 _NOTIF_EVENT_TTL_S = 12 * 3600.0
 _NOTIF_EVENT_MAX = 400
+_NOTIF_RECENT_MAX = 256
+_OTP_STRICT_RE = re.compile(r"^\d{4,8}$")
+_SAFE_KEY_RE = re.compile(r"[^\w.|/@+-]+")
 _OTP_CONTEXT_RE = re.compile(
     r"(?:code|otp|tan|pin|passcode|token|verifizier|bestätig|sicherheit|login|anmeld|einmal|2fa|auth)",
     re.IGNORECASE,
@@ -155,23 +159,34 @@ def _prompt_reply_text(app_name: str, header: str) -> str:
         res = qc.run(["rofi", "-dmenu", "-p", f"Reply ({app_name})", "-lines", "0"], input="", timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     if shutil.which("kdialog"):
-        res = qc.run(["kdialog", "--inputbox", header, "--title", f"Reply ({app_name})"], timeout=120)
+        safe_hdr = header.lstrip("-") if header.startswith("-") else header
+        res = qc.run(["kdialog", "--title", f"Reply ({app_name})", "--inputbox", safe_hdr or "Reply"], timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     if shutil.which("zenity"):
-        res = qc.run(["zenity", "--entry", f"--title=Reply ({app_name})", f"--text={header}"], timeout=120)
+        res = qc.run(["zenity", "--entry", "--no-markup", f"--title=Reply ({app_name})", f"--text={header}"], timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     return ""
 
 
+def _clean_text(raw, limit: int) -> str:
+    return "".join(ch for ch in str(raw or "") if ch >= " " or ch == "\n").strip()[:limit]
+
+
+def _clean_otp(raw) -> str:
+    digits = re.sub(r"[-\s]+", "", str(raw or "").strip())
+    return digits if _OTP_STRICT_RE.fullmatch(digits) else ""
+
+
 def handle_phone_notification(payload: dict) -> dict:
-    key = str(payload.get("key") or secrets.token_hex(6)).strip()
-    pkg = str(payload.get("package") or "").strip()
-    app_name = str(payload.get("app_name") or pkg or "Smartphone").strip()[:60]
-    title = str(payload.get("title") or "").strip()[:160]
-    text = str(payload.get("text") or "").strip()[:600]
+    raw_key = str(payload.get("key") or "").strip().replace("\x00", "")
+    key = _SAFE_KEY_RE.sub("_", raw_key)[:96] or secrets.token_hex(6)
+    pkg = _clean_text(payload.get("package"), 120)
+    app_name = _clean_text(payload.get("app_name") or pkg or "Smartphone", 60) or "Smartphone"
+    title = _clean_text(payload.get("title"), 160)
+    text = _clean_text(payload.get("text"), 600)
     can_reply = bool(payload.get("can_reply", False))
-    reply_title = str(payload.get("reply_title") or "Reply").strip()[:40]
-    otp = str(payload.get("otp") or "").strip() or extract_otp(title, text)
+    reply_title = _clean_text(payload.get("reply_title") or "Reply", 40) or "Reply"
+    otp = _clean_otp(payload.get("otp")) or extract_otp(title, text)
     raw_actions = payload.get("actions") if isinstance(payload.get("actions"), list) else []
     actions: list[dict] = []
     for item in raw_actions:
@@ -229,6 +244,10 @@ def handle_phone_notification(payload: dict) -> dict:
         if prev_ts is not None and now - prev_ts < 15.0:
             return {"ok": True, "deduplicated": True, "otp": otp}
         _NOTIF_RECENT[sig] = now
+        if len(_NOTIF_RECENT) > _NOTIF_RECENT_MAX:
+            oldest_r = sorted(_NOTIF_RECENT, key=_NOTIF_RECENT.__getitem__)[: len(_NOTIF_RECENT) - _NOTIF_RECENT_MAX]
+            for k in oldest_r:
+                _NOTIF_RECENT.pop(k, None)
         if event_sig:
             _NOTIF_SEEN_EVENTS[event_sig] = now
             if len(_NOTIF_SEEN_EVENTS) > _NOTIF_EVENT_MAX:
@@ -338,5 +357,13 @@ def handle_phone_notification(payload: dict) -> dict:
     if not config.phone_notifications_enabled():
         return {"ok": True, "muted": True, "otp": otp}
 
-    threading.Thread(target=_show_interactive, daemon=True).start()
+    def _bounded_interactive() -> None:
+        if not _NOTIF_SEM.acquire(blocking=False):
+            return
+        try:
+            _show_interactive()
+        finally:
+            _NOTIF_SEM.release()
+
+    threading.Thread(target=_bounded_interactive, daemon=True).start()
     return {"ok": True, "otp": otp}

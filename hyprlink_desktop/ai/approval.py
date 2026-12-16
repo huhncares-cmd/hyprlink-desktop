@@ -31,6 +31,12 @@ EXECUTION_GRACE_TTL = 30.0
 PENDING_PREFIX = "ai-pending-"
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _BIDI_AND_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_UNSAFE_CMD_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def contains_unsafe_command_chars(command: str) -> bool:
+    """Returns True if `command` contains ESC/control/Bidi characters that could spoof approval UIs."""
+    return bool(_UNSAFE_CMD_RE.search(command or ""))
 
 _APPROVAL_LOCK = threading.Lock()
 _GRANT_SECRET = secrets.token_bytes(32)
@@ -226,16 +232,19 @@ def request_command_approval(
     on_update: Callable[[dict | None], None] | None = None,
 ) -> tuple[ApprovalProof | None, str]:
     """Blocks until the user explicitly approves or rejects `command`, or until timeout."""
+    if not (command or "").strip():
+        return None, "rejected"
+    if contains_unsafe_command_chars(command):
+        return None, "blocked_unsafe"
     approval_id = secrets.token_urlsafe(12)
     digest = command_hash(command)
     now = time.time()
     deadline = now + max(1.0, float(timeout))
     safe_desc = sanitize_display_text(description or command[:60]).strip()[:120]
-    safe_cmd_display = sanitize_display_text(command)
     pending = {
         "id": approval_id,
         "description": safe_desc,
-        "command": safe_cmd_display,
+        "command": command,
         "sha256": digest,
         "created_at": now,
         "expires_at": deadline,

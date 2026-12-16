@@ -137,9 +137,13 @@ def share(r: Request):
     result: dict = {"ok": True}
     open_after = bool(r.b("open_on_desktop", False))
     if r.b("data_base64"):
-        dest = desk.save_incoming_file(str(r.b("filename") or ""), base64.b64decode(str(r.b("data_base64"))))
+        try:
+            raw_bytes = base64.b64decode(str(r.b("data_base64")), validate=True)
+        except ValueError:
+            return 400, {"ok": False, "error": "Invalid base64 file payload"}
+        dest = desk.save_incoming_file(str(r.b("filename") or ""), raw_bytes)
         result.update(saved_file=str(dest), filename=dest.name)
-        qc.notify("File from phone", f"{dest.name} → ~/Downloads/HyprLink")
+        qc.notify("File from phone", f"{dest.name} → {dest.parent}")
         if open_after:
             desk.xdg_open(str(dest))
     text = str(r.b("text") or "").strip()
@@ -216,10 +220,15 @@ def _term(r: Request):
 
 @route("POST", "/api/v1/term/open", access="module", module="terminal", capability="terminal.open")
 def term_open(r: Request):
+    try:
+        cols = int(r.b("cols") or 80)
+        rows = int(r.b("rows") or 24)
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "Invalid terminal dimensions"}
     existing = term.get(str(r.b("id") or ""), device_id=r.auth.device_id)
     sess = term.open_session(
-        int(r.b("cols") or 80),
-        int(r.b("rows") or 24),
+        cols,
+        rows,
         str(r.b("id") or ""),
         device_id=r.auth.device_id,
     )
@@ -276,7 +285,12 @@ def term_resize(r: Request):
     sess = _term(r)
     if not sess:
         return 404, {"ok": False, "error": "Terminal closed."}
-    sess.resize(int(r.b("cols") or 80), int(r.b("rows") or 24))
+    try:
+        cols = int(r.b("cols") or 80)
+        rows = int(r.b("rows") or 24)
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "Invalid terminal dimensions"}
+    sess.resize(cols, rows)
     return {"ok": True}
 
 
@@ -303,9 +317,15 @@ def file_download(r: Request):
 
 @route("POST", "/api/v1/files/upload", access="module", module="files", capability="files.upload", max_body=48 * 1024 * 1024)
 def file_upload(r: Request):
-    data = base64.b64decode(str(r.b("data_base64"))) if r.b("data_base64") else str(r.b("text") or "").encode()
+    if r.b("data_base64"):
+        try:
+            data = base64.b64decode(str(r.b("data_base64")), validate=True)
+        except ValueError:
+            return 400, {"ok": False, "error": "Invalid base64 file payload"}
+    else:
+        data = str(r.b("text") or "").encode()
     dest = desk.save_incoming_file(str(r.b("filename") or ""), data)
-    qc.notify("File from phone", f"{dest.name} ({len(data):,} B) → ~/Downloads/HyprLink")
+    qc.notify("File from phone", f"{dest.name} ({len(data):,} B) → {dest.parent}")
     if r.b("open_on_desktop") or r.b("open"):
         desk.xdg_open(str(dest))
     return {"ok": True, "filename": dest.name, "path": str(dest), "size": len(data)}

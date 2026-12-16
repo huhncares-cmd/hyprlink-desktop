@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import html
 import http.server
 import json
@@ -37,9 +38,42 @@ def oauth_path() -> Path:
 def _jwt_claims(token: str) -> dict:
     try:
         payload = token.split(".")[1]
-        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    except (IndexError, ValueError):
+        parsed = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return parsed if isinstance(parsed, dict) else {}
+    except (IndexError, ValueError, TypeError):
         return {}
+
+
+def _read_safe_cred_json(path: Path, *, tighten_if_owned: bool = False) -> dict | None:
+    """Opens a regular non-symlink credential file with O_NOFOLLOW + fstat and parses JSON."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            logger.warning("Ignoring credential file not owned by current user: %s", path)
+            return None
+        if (st.st_mode & 0o077) != 0:
+            if tighten_if_owned:
+                os.fchmod(fd, 0o600)
+            else:
+                logger.warning("Ignoring overly permissive external credential file (%o): %s", st.st_mode & 0o777, path)
+                return None
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = -1
+            data = json.loads(fh.read(2 * 1024 * 1024))
+            return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _is_safe_cred_file(path: Path, *, tighten_if_owned: bool = False) -> bool:
@@ -65,21 +99,26 @@ def _is_safe_cred_file(path: Path, *, tighten_if_owned: bool = False) -> bool:
 
 def get_oauth_status() -> dict:
     for path, own_file in ((oauth_path(), True), (CODEX_AUTH_PATH, False)):
-        if not path.exists() or not _is_safe_cred_file(path, tighten_if_owned=own_file):
+        if not path.exists():
             continue
-        data = qc.read_json(path, None)
+        data = _read_safe_cred_json(path, tighten_if_owned=own_file)
         if not isinstance(data, dict):
             continue
         tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else data
         access, api_key = tokens.get("access_token"), data.get("OPENAI_API_KEY") or tokens.get("api_key")
         if not (access or api_key):
             continue
-        claims = _jwt_claims(access) if access else {}
-        auth = claims.get("https://api.openai.com/auth", {})
+        claims = _jwt_claims(access) if isinstance(access, str) and access else {}
+        auth = claims.get("https://api.openai.com/auth")
+        if not isinstance(auth, dict):
+            auth = {}
+        prof = claims.get("https://api.openai.com/profile")
+        if not isinstance(prof, dict):
+            prof = {}
         return {
             "connected": True,
             "source": str(path),
-            "email": claims.get("email") or claims.get("https://api.openai.com/profile", {}).get("email") or "OpenAI",
+            "email": claims.get("email") or prof.get("email") or "OpenAI",
             "plan": auth.get("chatgpt_plan_type", ""),
             "account_id": tokens.get("account_id") or auth.get("chatgpt_account_id", ""),
             "access_token": access,
@@ -97,7 +136,8 @@ def _token_request(body: dict) -> dict:
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode())
+        data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
 
 
 def refresh_oauth_token(refresh_token: str) -> str | None:
@@ -140,20 +180,45 @@ def run_oauth_pkce_login() -> dict:
     handled_callback = {"done": False}
 
     class Callback(http.server.BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(5.0)
+            super().setup()
+
         def log_message(self, *_):
             pass
+
+        def _send_html(self, code: int, message: str) -> None:
+            safe_msg = html.escape(message)
+            body = (
+                "<!DOCTYPE html><meta charset=utf-8>"
+                f"<body style='font:16px sans-serif;background:#111318;color:#e8eaf0;display:grid;place-items:center;height:90vh'>{safe_msg}</body>"
+            ).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path != "/auth/callback":
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 return
-            handled_callback["done"] = True
             qs = urllib.parse.parse_qs(parsed.query)
-            if qs.get("state", [""])[0] != state or not qs.get("code"):
-                result["error"] = qs.get("error_description", ["Sign-in failed"])[0]
+            got_state = (qs.get("state") or [""])[0]
+            if not got_state or not hmac.compare_digest(got_state, state):
+                # Do NOT abort the pending login flow on stray/CSRF requests with bad state
+                self._send_html(400, "Invalid OAuth state — ignoring request.")
+                return
+            handled_callback["done"] = True
+            if not qs.get("code"):
+                result["error"] = (qs.get("error_description") or qs.get("error") or ["Sign-in failed"])[0]
             else:
                 try:
                     tokens = _token_request(
@@ -165,21 +230,14 @@ def run_oauth_pkce_login() -> dict:
                             "code_verifier": verifier,
                         }
                     )
+                    if not isinstance(tokens, dict) or not tokens.get("access_token"):
+                        raise ValueError("Token endpoint did not return an access_token")
                     qc.write_json(oauth_path(), {"tokens": tokens, "saved_at": time.time()}, indent=2)
                     result.update(ok=True, error="")
                 except Exception as exc:
                     result["error"] = str(exc)
             msg = "Signed in – you can close this tab." if result["ok"] else f"Error: {result['error']}"
-            safe_msg = html.escape(msg)
-            body = (
-                "<!DOCTYPE html><meta charset=utf-8>"
-                f"<body style='font:16px sans-serif;background:#111318;color:#e8eaf0;display:grid;place-items:center;height:90vh'>{safe_msg}</body>"
-            ).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._send_html(200 if result["ok"] else 400, msg)
 
     try:
         server = http.server.HTTPServer(("127.0.0.1", OPENAI_REDIRECT_PORT), Callback)

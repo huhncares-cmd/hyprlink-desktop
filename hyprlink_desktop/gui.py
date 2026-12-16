@@ -338,8 +338,14 @@ def _act_open_shared_dir(_body: dict) -> dict:
 
 
 def _act_device_revoke(body: dict) -> dict:
-    did = str(body.get("id") or "")
-    removed = sec.revoke_devices(did)
+    did = str(body.get("id") or "").strip()
+    if not did:
+        return {"ok": False, "message": "Device not found"}
+    res = server_mod.local_api_post("/api/v1/vault/revoke", {"device_id": did})
+    if isinstance(res, dict) and res.get("ok"):
+        removed = int(res.get("removed") or 0)
+    else:
+        removed = sec.revoke_devices(did)
     if removed:
         sec.audit("desktop-gui", "DEVICE_REVOKED", did)
         if not sec.list_devices():
@@ -372,7 +378,9 @@ def _act_set_module_vault(body: dict) -> dict:
 
 
 def _act_lock_vault(_body: dict) -> dict:
-    sec.lock_all_vaults()
+    res = server_mod.local_api_post("/api/v1/vault/lock", {})
+    if not (isinstance(res, dict) and res.get("ok")):
+        sec.lock_all_vaults()
     sec.audit("desktop-gui", "VAULT_LOCKED")
     return {"ok": True, "message": "All active Vault sessions locked"}
 

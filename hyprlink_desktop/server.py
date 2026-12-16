@@ -36,6 +36,7 @@ MAX_BODY = 48 * 1024 * 1024
 MAX_JSON_BODY = 512 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
 MAX_CONCURRENT_CONNS = 64
+MAX_CONNS_PER_IP = 16
 _SAFE_HOST_RE = re.compile(r"^(?:[A-Za-z0-9.-]{1,253}|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$")
 
 # Register all HTTP endpoints at module import time and verify every route has a RoutePolicy
@@ -94,14 +95,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_bytes(code, desk.json_dumps(payload), "application/json; charset=utf-8")
 
     def send_file(self, path: Path) -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(path.stat().st_size))
-        self.send_header("Content-Disposition", qc.content_disposition("attachment", path.name))
-        self.end_headers()
-        with path.open("rb") as fh:
-            while chunk := fh.read(256 * 1024):
-                self.wfile.write(chunk)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags)
+        except OSError:
+            self.send_json(404, {"ok": False, "error": "File not found"})
+            return
+        try:
+            st = os.fstat(fd)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(st.st_size))
+            self.send_header("Content-Disposition", qc.content_disposition("attachment", path.name))
+            self.end_headers()
+            with os.fdopen(fd, "rb") as fh:
+                fd = -1
+                while chunk := fh.read(256 * 1024):
+                    self.wfile.write(chunk)
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def do_GET(self) -> None:
         self._dispatch("GET")
@@ -110,6 +126,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._dispatch("POST")
 
     def _read_body(self, limit: int = MAX_BODY) -> dict | None:
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            self.close_connection = True
+            self.send_json(501, {"ok": False, "error": "Transfer-Encoding is not supported; provide Content-Length."})
+            return None
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -264,13 +284,27 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 64
 
     def __init__(self, address, ssl_ctx: ssl.SSLContext):
+        host = str(address[0]) if address else ""
+        if ":" in host:
+            self.address_family = socket.AF_INET6
         super().__init__(address, Handler)
         self.ssl_ctx = ssl_ctx
         self._conn_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CONNS)
+        self._ip_lock = threading.Lock()
+        self._ip_counts: dict[str, int] = {}
 
     def finish_request(self, request, client_address) -> None:
+        ip = str(client_address[0]) if client_address else ""
+        is_loopback = _is_loopback_host(ip)
         if not self._conn_sem.acquire(blocking=False):
             return
+        if ip and not is_loopback:
+            with self._ip_lock:
+                cur = self._ip_counts.get(ip, 0)
+                if cur >= MAX_CONNS_PER_IP:
+                    self._conn_sem.release()
+                    return
+                self._ip_counts[ip] = cur + 1
         try:
             request.settimeout(30)
             try:
@@ -296,6 +330,13 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
                 except OSError:
                     pass
         finally:
+            if ip and not is_loopback:
+                with self._ip_lock:
+                    rem = self._ip_counts.get(ip, 1) - 1
+                    if rem <= 0:
+                        self._ip_counts.pop(ip, None)
+                    else:
+                        self._ip_counts[ip] = rem
             self._conn_sem.release()
 
 
@@ -393,6 +434,9 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
         return
     disc_port = https_port + 1
     udp_host = "0.0.0.0" if bind_host in ("", "0.0.0.0", "::", "*") else bind_host
+    if ":" in udp_host:
+        # IPv4 UDP broadcast discovery does not apply to dedicated IPv6 bind addresses
+        return
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

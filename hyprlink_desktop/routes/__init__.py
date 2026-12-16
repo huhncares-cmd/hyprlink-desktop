@@ -105,12 +105,19 @@ def lan_ips() -> list[str]:
     ]
 
 
-def run_agent(args: list[str], timeout: int = 180) -> dict:
+def run_agent(args: list[str], timeout: int = 180, *, stdin_data: str | None = None) -> dict:
     cmd = config.ai_agent_cmd()
     if not cmd or not config.ai_enabled():
         return {"ok": False, "ai_disabled": True, "error": "AI assistant is disabled."}
     try:
-        out = subprocess.run([*cmd, *args], capture_output=True, text=True, timeout=timeout, env=qc.wayland_env()).stdout
+        out = subprocess.run(
+            [*cmd, *args],
+            input=stdin_data,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=qc.wayland_env(),
+        ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "error": f"AI agent error: {exc}"}
     try:

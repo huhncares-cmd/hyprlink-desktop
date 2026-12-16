@@ -295,7 +295,12 @@ class HyprLinkTray:
                 sec.create_pairing_session()
                 _launch_gui("--page=overview")
             elif item_id == 25:
-                sec.lock_all_vaults()
+                if self._standalone:
+                    res = srv.local_api_post("/api/v1/vault/lock", {})
+                    if not (isinstance(res, dict) and res.get("ok")):
+                        sec.lock_all_vaults()
+                else:
+                    sec.lock_all_vaults()
                 sec.audit("tray", "VAULT_LOCKED")
                 qc.notify("HyprLink", "All active Vault sessions locked.")
             elif item_id == 22:

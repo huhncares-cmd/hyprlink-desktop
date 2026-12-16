@@ -276,6 +276,7 @@ ColumnLayout {
                     Text {
                         Layout.fillWidth: true
                         text: root.previewTitle
+                        textFormat: Text.PlainText
                         font.family: Theme.fontSans
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
@@ -285,6 +286,7 @@ ColumnLayout {
                     Text {
                         visible: root.previewMeta.length > 0
                         text: root.previewMeta
+                        textFormat: Text.PlainText
                         font.family: Theme.fontSans
                         font.pixelSize: 11
                         color: Theme.textMuted

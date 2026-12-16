@@ -89,7 +89,7 @@ def create_device_session(device_id: str, ttl: int = SESSION_TTL) -> tuple[str, 
         "expires": now + clamped_ttl,
         "last_seen": now,
     }
-    with _LOCK:
+    with _LOCK, qc.file_lock(_sessions_path()):
         devices = set(_load_devices().keys())
         if device_id not in devices:
             raise ValueError("Cannot create session for unknown device")
@@ -113,7 +113,7 @@ def verify_device_session(token: str) -> dict | None:
         return None
     h = _token_hash(token)
     now = time.time()
-    with _LOCK:
+    with _LOCK, qc.file_lock(_sessions_path()):
         devices = set(_load_devices().keys())
         store = _load_store()
         rec = store["device_sessions"].get(h)
@@ -134,7 +134,7 @@ def revoke_device_session(token: str) -> bool:
     if not token or not token.startswith("hl_dev_"):
         return False
     h = _token_hash(token)
-    with _LOCK:
+    with _LOCK, qc.file_lock(_sessions_path()):
         store = _load_store()
         removed = store["device_sessions"].pop(h, None) is not None
         if removed:
@@ -159,7 +159,7 @@ def create_vault_session(device_id: str) -> tuple[str, dict]:
         "last_activity": now,
         "policy_epoch": epoch,
     }
-    with _LOCK:
+    with _LOCK, qc.file_lock(_sessions_path()):
         devices = set(_load_devices().keys())
         if device_id not in devices:
             raise ValueError("Cannot create Vault session for unknown device")
@@ -180,7 +180,7 @@ def verify_vault_session(token: str, *, device_id: str | None = None, touch: boo
     h = _token_hash(token)
     now = time.time()
     cur_epoch = config.policy_epoch()
-    with _LOCK:
+    with _LOCK, qc.file_lock(_sessions_path()):
         devices = set(_load_devices().keys())
         store = _load_store()
         rec = store["vault_sessions"].get(h)
@@ -205,7 +205,7 @@ def verify_vault_session(token: str, *, device_id: str | None = None, touch: boo
 
 def lock_vault(*, device_id: str | None = None, token: str = "") -> int:
     """Locks one Vault token, one device's Vault sessions, or all Vault sessions (when both omitted)."""
-    with _LOCK:
+    with _LOCK, qc.file_lock(_sessions_path()):
         store = _load_store()
         before = len(store["vault_sessions"])
         if token and token.startswith("hl_vlt_"):
@@ -224,7 +224,7 @@ def lock_vault(*, device_id: str | None = None, token: str = "") -> int:
 
 def purge_device(device_id: str = "") -> int:
     """Immediately purges all regular sessions AND Vault sessions for one device (or all if empty)."""
-    with _LOCK:
+    with _LOCK, qc.file_lock(_sessions_path()):
         store = _load_store()
         before = len(store["device_sessions"]) + len(store["vault_sessions"])
         if device_id:
@@ -247,7 +247,7 @@ def active_counts_by_device() -> dict[str, dict[str, int | bool]]:
     """Returns per-device active session counts & Vault unlock state for desktop UI visibility."""
     now = time.time()
     cur_epoch = config.policy_epoch()
-    with _LOCK:
+    with _LOCK, qc.file_lock(_sessions_path()):
         devices = set(_load_devices().keys())
         store = _load_store()
         if _prune(store, now, devices):
