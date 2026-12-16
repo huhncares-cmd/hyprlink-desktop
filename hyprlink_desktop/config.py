@@ -7,10 +7,17 @@ hooks (AI assistant, calendar, custom desktop shell actions).
 Custom setups (such as personal Quickshell dotfiles) can point `data_dir` at an
 existing data directory to preserve TLS certificates and paired devices, and wire
 optional hooks cleanly in `~/.config/hyprlink/config.json`.
+
+If `config.json` is a symlink (e.g. stowed from a dotfiles repo) it is treated as read-only:
+changes made from the GUI, tray, CLI or phone go to `config.local.json` next to it, which
+overrides the linked base file key by key. This keeps runtime security state (Vault policy,
+module toggles, policy epoch) out of version-controlled dotfiles.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import ipaddress
 import json
 import os
@@ -63,8 +70,13 @@ def _expand_path(raw: str | None) -> Path | None:
     return Path(expanded).expanduser()
 
 
-def load_user_config() -> dict:
+def config_overlay_path() -> Path:
+    """Local, never-symlinked overlay that receives writes when config.json is managed elsewhere."""
     path = config_file_path()
+    return path.with_name(f"{path.stem}.local{path.suffix or '.json'}")
+
+
+def _read_json_dict(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
@@ -72,39 +84,89 @@ def load_user_config() -> dict:
         return {}
 
 
+def load_user_config() -> dict:
+    cfg = _read_json_dict(config_file_path())
+    overlay = config_overlay_path()
+    if not overlay.is_symlink():
+        cfg.update(_read_json_dict(overlay))
+    return cfg
+
+
+def _write_target() -> Path:
+    """Symlinked base config (dotfiles) -> overlay; an existing overlay keeps receiving writes so
+    its values can never shadow a newer write to the base file."""
+    path = config_file_path()
+    overlay = config_overlay_path()
+    if path.is_symlink() or overlay.exists() or overlay.is_symlink():
+        return overlay
+    return path
+
+
 def _write_json_atomic(path: Path, data: dict) -> None:
-    target = path
-    if path.is_symlink():
-        try:
-            resolved = path.resolve()
-            if resolved.exists() and resolved.stat().st_uid == os.getuid():
-                target = resolved
-        except OSError:
-            pass
-    target.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
     fd = os.open(tmp, flags, 0o600)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp, target)
+        os.replace(tmp, path)  # replaces a planted symlink at `path` itself, never its target
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
 
 
-def save_user_config(patch: dict) -> dict:
-    """Merges `patch` into ~/.config/hyprlink/config.json atomically."""
+@contextlib.contextmanager
+def _config_file_lock():
+    """Cross-process lock: GUI, tray, CLI and daemon all read-modify-write the same config."""
+    path = config_file_path()
+    if str(path) == "/dev/null":  # explicit "no config" mode: nothing shared to protect
+        yield
+        return
+    lock_path = path.with_name(f".{path.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing releases the flock
+
+
+def update_user_config(mutate) -> dict:
+    """Atomically applies `mutate(current_cfg) -> patch` under thread + cross-process locks.
+
+    Every read that decides what to write (previous values, policy_epoch) must happen inside
+    `mutate`, so concurrent writers from other processes cannot be lost or interleaved.
+    """
     path = config_file_path()
     if str(path) == "/dev/null":
-        return {**load_user_config(), **patch}
-    with _LOCK:
         cfg = load_user_config()
+        return {**cfg, **(mutate(dict(cfg)) or {})}
+    with _LOCK, _config_file_lock():
+        cfg = load_user_config()
+        patch = mutate(dict(cfg)) or {}
+        if not patch:
+            return cfg
+        target = _write_target()
+        stored = _read_json_dict(target) if target.exists() and not target.is_symlink() else {}
+        stored.update(patch)
+        _write_json_atomic(target, stored)
         cfg.update(patch)
-        _write_json_atomic(path, cfg)
         return cfg
+
+
+def save_user_config(patch: dict) -> dict:
+    """Merges `patch` into the user config atomically (see module docstring for symlinks)."""
+    return update_user_config(lambda _cfg: dict(patch))
+
+
+def _epoch_of(cfg: dict) -> int:
+    try:
+        return max(1, int(cfg.get("policy_epoch") or 1))
+    except (TypeError, ValueError):
+        return 1
 
 
 def data_dir() -> Path:
@@ -177,7 +239,7 @@ def ai_enabled() -> bool:
 
 def set_ai_enabled(enabled: bool) -> dict:
     path = _runtime_overrides_path()
-    with _LOCK:
+    with _LOCK, _config_file_lock():
         st = _load_state_overrides()
         st["ai_enabled"] = bool(enabled)
         _write_json_atomic(path, st)
@@ -355,13 +417,16 @@ def set_module_enabled(name: str, enabled: bool) -> dict[str, bool]:
     if name == "ai":
         set_ai_enabled(val)
         return modules()
-    cfg = load_user_config()
-    mods = dict(cfg.get("modules")) if isinstance(cfg.get("modules"), dict) else {}
-    mods[name] = val
-    patch: dict = {"modules": mods}
-    if name == "notifications":
-        patch["phone_notifications"] = val
-    save_user_config(patch)
+
+    def mutate(cfg: dict) -> dict:
+        mods = dict(cfg.get("modules")) if isinstance(cfg.get("modules"), dict) else {}
+        mods[name] = val
+        patch: dict = {"modules": mods}
+        if name == "notifications":
+            patch["phone_notifications"] = val
+        return patch
+
+    update_user_config(mutate)
     return modules()
 
 
@@ -374,16 +439,11 @@ def reset_modules() -> dict[str, bool]:
 
 def policy_epoch() -> int:
     """Monotonic counter bumped whenever Vault security policy is tightened."""
-    try:
-        return max(1, int(load_user_config().get("policy_epoch") or 1))
-    except (TypeError, ValueError):
-        return 1
+    return _epoch_of(load_user_config())
 
 
 def bump_policy_epoch() -> int:
-    next_epoch = policy_epoch() + 1
-    save_user_config({"policy_epoch": next_epoch})
-    return next_epoch
+    return _epoch_of(update_user_config(lambda cfg: {"policy_epoch": _epoch_of(cfg) + 1}))
 
 
 def vault_modules() -> dict[str, bool]:
@@ -403,19 +463,22 @@ def set_module_vault(name: str, required: bool) -> dict[str, bool]:
     if name not in DEFAULT_VAULT_MODULES:
         return vault_modules()
     val = bool(required)
-    cfg = load_user_config()
-    vmods = dict(cfg.get("vault_modules")) if isinstance(cfg.get("vault_modules"), dict) else {}
-    prev = bool(vmods.get(name, DEFAULT_VAULT_MODULES[name]))
-    vmods[name] = val
-    patch: dict = {"vault_modules": vmods}
-    if val and not prev:
-        patch["policy_epoch"] = policy_epoch() + 1
-    save_user_config(patch)
+
+    def mutate(cfg: dict) -> dict:
+        vmods = dict(cfg.get("vault_modules")) if isinstance(cfg.get("vault_modules"), dict) else {}
+        prev = bool(vmods.get(name, DEFAULT_VAULT_MODULES[name]))
+        vmods[name] = val
+        patch: dict = {"vault_modules": vmods}
+        if val and not prev:
+            patch["policy_epoch"] = _epoch_of(cfg) + 1
+        return patch
+
+    update_user_config(mutate)
     return vault_modules()
 
 
 def reset_vault_modules() -> dict[str, bool]:
-    save_user_config({"vault_modules": dict(DEFAULT_VAULT_MODULES), "policy_epoch": policy_epoch() + 1})
+    update_user_config(lambda cfg: {"vault_modules": dict(DEFAULT_VAULT_MODULES), "policy_epoch": _epoch_of(cfg) + 1})
     return vault_modules()
 
 
@@ -429,17 +492,21 @@ def strict_vault_enabled() -> bool:
 
 def set_strict_vault(enabled: bool) -> bool:
     val = bool(enabled)
-    patch: dict = {"strict_vault": val}
-    if val and not strict_vault_enabled():
-        patch["policy_epoch"] = policy_epoch() + 1
-    save_user_config(patch)
+
+    def mutate(cfg: dict) -> dict:
+        patch: dict = {"strict_vault": val}
+        if val and not bool(cfg.get("strict_vault", False)):
+            patch["policy_epoch"] = _epoch_of(cfg) + 1
+        return patch
+
+    update_user_config(mutate)
     return val
 
 
-def vault_session_ttl() -> int:
+def vault_session_ttl(cfg: dict | None = None) -> int:
     """Maximum Vault session lifetime in seconds (default: 30 min, range: 5 min – 2 h)."""
     try:
-        raw = int(load_user_config().get("vault_ttl", DEFAULT_VAULT_TTL))
+        raw = int((load_user_config() if cfg is None else cfg).get("vault_ttl", DEFAULT_VAULT_TTL))
     except (TypeError, ValueError):
         raw = DEFAULT_VAULT_TTL
     return max(300, min(7200, raw))
@@ -447,18 +514,21 @@ def vault_session_ttl() -> int:
 
 def set_vault_session_ttl(seconds: int) -> int:
     clamped = max(300, min(7200, int(seconds)))
-    prev = vault_session_ttl()
-    patch: dict = {"vault_ttl": clamped}
-    if clamped < prev:
-        patch["policy_epoch"] = policy_epoch() + 1
-    save_user_config(patch)
+
+    def mutate(cfg: dict) -> dict:
+        patch: dict = {"vault_ttl": clamped}
+        if clamped < vault_session_ttl(cfg):
+            patch["policy_epoch"] = _epoch_of(cfg) + 1
+        return patch
+
+    update_user_config(mutate)
     return clamped
 
 
-def vault_idle_timeout() -> int:
+def vault_idle_timeout(cfg: dict | None = None) -> int:
     """Automatic Vault lock after inactivity in seconds (default: 15 min, range: 1 min – 1 h)."""
     try:
-        raw = int(load_user_config().get("vault_idle_timeout", DEFAULT_VAULT_IDLE_TIMEOUT))
+        raw = int((load_user_config() if cfg is None else cfg).get("vault_idle_timeout", DEFAULT_VAULT_IDLE_TIMEOUT))
     except (TypeError, ValueError):
         raw = DEFAULT_VAULT_IDLE_TIMEOUT
     return max(60, min(3600, raw))
@@ -466,11 +536,14 @@ def vault_idle_timeout() -> int:
 
 def set_vault_idle_timeout(seconds: int) -> int:
     clamped = max(60, min(3600, int(seconds)))
-    prev = vault_idle_timeout()
-    patch: dict = {"vault_idle_timeout": clamped}
-    if clamped < prev:
-        patch["policy_epoch"] = policy_epoch() + 1
-    save_user_config(patch)
+
+    def mutate(cfg: dict) -> dict:
+        patch: dict = {"vault_idle_timeout": clamped}
+        if clamped < vault_idle_timeout(cfg):
+            patch["policy_epoch"] = _epoch_of(cfg) + 1
+        return patch
+
+    update_user_config(mutate)
     return clamped
 
 

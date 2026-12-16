@@ -139,7 +139,9 @@ hyprlink clipboard list           # Desktop clipboard history
 
 ## Quickshell integration hooks (`~/.config/hyprlink/config.json`)
 
-Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant disabled until toggled on in Settings. The hooks below connect `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) (`./stow_all.sh quickshell hyprlink`) to integrate the Quickshell bar, live wallpaper palette sync, calendar, and docked AI sidebar:
+Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant disabled until toggled on in Settings. The hooks below connect `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) (`./stow_all.sh quickshell hyprlink`) to integrate the Quickshell bar, live wallpaper palette sync, calendar, and docked AI sidebar.
+
+When `config.json` is a symlink (as created by `stow`), HyprLink treats it as read-only: settings changed in the app, tray, CLI or from the phone (Vault policy, module toggles, bind address, …) are stored in `~/.config/hyprlink/config.local.json` (mode 0600), which overrides the linked file key by key. Runtime security state therefore never ends up in your dotfiles repository. All config writers share a cross-process lock.
 
 ```json
 {
