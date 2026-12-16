@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import base64
 import http.client
-import io
 import json
 import os
 import socket
 import ssl
+import tempfile
 import threading
 import time
 import unittest
@@ -19,7 +19,7 @@ from _base import IsolatedEnvTestCase
 
 from hyprlink_desktop import ai_storage, config, gui, security as sec, server as srv
 from hyprlink_desktop.ai import approval as ai_approval, oauth as ai_oauth, parsing as ai_parsing, providers as ai_providers, tools as ai_tools
-from hyprlink_desktop.system import files as sys_files, notifications as sys_notifs, phone as sys_phone, uinput as sys_uinput
+from hyprlink_desktop.system import files as sys_files, media as sys_media, notifications as sys_notifs, phone as sys_phone, uinput as sys_uinput
 
 
 class AuditRegressionTests(IsolatedEnvTestCase):
@@ -113,8 +113,6 @@ class AuditRegressionTests(IsolatedEnvTestCase):
         self.assertEqual(ai_oauth._jwt_claims(f"hdr.{list_payload}.sig"), {})
 
     def test_files_denylist_open_exts_collision_and_symlink_listing(self) -> None:
-        import tempfile
-
         with tempfile.TemporaryDirectory() as home_tmp:
             fake_home = Path(home_tmp)
             shared = fake_home / "Downloads" / "HyprLink"
@@ -256,6 +254,46 @@ class AuditRegressionTests(IsolatedEnvTestCase):
         finally:
             srv4.shutdown()
             srv4.server_close()
+
+    def test_media_art_allows_browser_tmp_and_blocks_sensitive_files(self) -> None:
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        with tempfile.TemporaryDirectory() as tmp_raw:
+            tmp_dir = Path(tmp_raw)
+            chrome_art = tmp_dir / ".com.google.Chrome.AbCdEf"
+            chrome_art.write_bytes(png_bytes)
+            secret_img = tmp_dir / "other.png"
+            secret_img.write_bytes(png_bytes)
+            evil_link = tmp_dir / ".com.google.Chrome.Symlink"
+            evil_link.symlink_to(secret_img)
+
+            fake_runtime = tmp_dir / "runtime"
+            (fake_runtime / "quickshell-ai").mkdir(parents=True)
+            ai_screen = fake_runtime / "quickshell-ai" / "ai-screen.png"
+            ai_screen.write_bytes(png_bytes)
+
+            with (
+                mock.patch.object(sys_media.tempfile, "gettempdir", return_value=str(tmp_dir)),
+                mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(fake_runtime)}),
+            ):
+                sys_media._ART_CACHE.update(url="", data=b"", mime="")
+                with mock.patch.object(sys_media, "media_state", return_value={"art_url": f"file://{chrome_art}"}):
+                    res = sys_media.media_art()
+                    self.assertIsNotNone(res)
+                    assert res is not None
+                    self.assertEqual(res[0], png_bytes)
+                    self.assertEqual(res[1], "image/png")
+
+                # Symlink inside /tmp must be rejected
+                with mock.patch.object(sys_media, "media_state", return_value={"art_url": f"file://{evil_link}"}):
+                    self.assertIsNone(sys_media.media_art())
+
+                # Arbitrary non-browser file in /tmp must be rejected
+                with mock.patch.object(sys_media, "media_state", return_value={"art_url": f"file://{secret_img}"}):
+                    self.assertIsNone(sys_media.media_art())
+
+                # Private runtime screenshot dir must be rejected
+                with mock.patch.object(sys_media, "media_state", return_value={"art_url": f"file://{ai_screen}"}):
+                    self.assertIsNone(sys_media.media_art())
 
 
 if __name__ == "__main__":

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
+import tempfile
 import time
 import urllib.parse
+from pathlib import Path
 from typing import Callable
 
 from .. import clipboard as clip
@@ -123,6 +127,105 @@ def media_control(action: str = "", volume: int | None = None, position: float |
 
 
 _ART_FILE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+_TMP_ART_PREFIXES = (
+    ".com.google.Chrome",
+    ".org.chromium.Chromium",
+    ".com.brave.Browser",
+    ".com.vivaldi.Vivaldi",
+    ".com.opera.",
+    ".com.microsoft.Edge",
+    "firefox-mpris",
+    "zen-mpris",
+    "chromium-mpris",
+    "plasma-browser-integration",
+    "mpris-",
+)
+_TMP_ART_SUBDIRS = frozenset({"firefox-mpris", "zen-mpris", "chromium-mpris", "media-art"})
+
+
+def _read_regular_art_file(path: Path, *, require_owner: bool = False) -> bytes:
+    """Reads a regular non-symlink local file up to _ART_MAX bytes via O_NOFOLLOW."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return b""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > _ART_MAX:
+            return b""
+        if require_owner and st.st_uid != os.getuid():
+            return b""
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            return fh.read(_ART_MAX + 1)
+    except OSError:
+        return b""
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _is_allowed_local_art_path(raw_path: str) -> tuple[Path, bool] | None:
+    """Validates a local MPRIS file:// artwork path.
+
+    Returns (resolved_path, require_owner) if permitted, else None.
+    Supports:
+      1. User-owned browser/player MPRIS temp files in /tmp (e.g. Chrome/Chromium extensionless temp files)
+      2. Firefox/Zen dedicated firefox-mpris artwork directories
+      3. ~/.cache and $XDG_RUNTIME_DIR (excluding private HyprLink/Quickshell AI directories)
+      4. Standard user media files under ~ (via safe_user_path, requiring an image file extension)
+    """
+    from .files import safe_user_path
+
+    if not raw_path or "\x00" in raw_path:
+        return None
+    raw = Path(raw_path)
+    try:
+        if raw.is_symlink():
+            return None
+        resolved = raw.expanduser().resolve(strict=True)
+    except (OSError, ValueError):
+        return None
+
+    home = qc.HOME.resolve()
+    tmp_root = Path(tempfile.gettempdir()).resolve()
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}").resolve()
+
+    if resolved.parent == tmp_root and resolved.name.startswith(_TMP_ART_PREFIXES):
+        return (resolved, True)
+    if resolved.is_relative_to(tmp_root):
+        rel_tmp = resolved.relative_to(tmp_root).parts
+        if len(rel_tmp) >= 2 and rel_tmp[0] in _TMP_ART_SUBDIRS:
+            return (resolved, True)
+
+    for browser_dir in (home / ".mozilla", home / ".zen"):
+        try:
+            broot = browser_dir.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(broot) and "firefox-mpris" in resolved.relative_to(broot).parts[:-1]:
+            return (resolved, True)
+
+    cache_root = (home / ".cache").resolve()
+    blocked_dirs = (
+        (runtime / "quickshell-ai").resolve(),
+        (runtime / "hyprlink").resolve(),
+        (cache_root / "quickshell-ai").resolve(),
+        (cache_root / "hyprlink").resolve(),
+    )
+    if any(resolved == blk or blk in resolved.parents for blk in blocked_dirs):
+        return None
+    if resolved.is_relative_to(cache_root) or resolved.is_relative_to(runtime):
+        return (resolved, True)
+
+    safe = safe_user_path(str(resolved))
+    if safe and safe.suffix.lower() in _ART_FILE_EXTS:
+        return (safe, False)
+    return None
 
 
 def _resolve_public_art_ip(url: str) -> tuple[urllib.parse.ParseResult, str, int] | None:
@@ -212,16 +315,15 @@ def media_art() -> tuple[bytes, str] | None:
     url = media_state().get("art_url", "")
     if not url:
         return None
-    if _ART_CACHE["url"] == url:
-        return (_ART_CACHE["data"], _ART_CACHE["mime"]) if _ART_CACHE["data"] else None
+    if _ART_CACHE["url"] == url and _ART_CACHE["data"]:
+        return (_ART_CACHE["data"], _ART_CACHE["mime"])
     data = b""
     try:
         if url.startswith("file://"):
-            from .files import safe_user_path
-
-            path = safe_user_path(urllib.parse.unquote(url[7:]))
-            if path and path.is_file() and path.suffix.lower() in _ART_FILE_EXTS and path.stat().st_size <= _ART_MAX:
-                data = path.read_bytes()
+            allowed = _is_allowed_local_art_path(urllib.parse.unquote(url[7:]))
+            if allowed:
+                path, require_owner = allowed
+                data = _read_regular_art_file(path, require_owner=require_owner)
         elif url.startswith(("https://", "http://")):
             data = _fetch_pinned_public_art(url)
     except (OSError, ValueError):
@@ -233,8 +335,10 @@ def media_art() -> tuple[bytes, str] | None:
         and (not data.startswith(b"RIFF") or data[8:12] == b"WEBP")
     )
     mime = {b"\x89P": "image/png", b"GI": "image/gif", b"RI": "image/webp"}.get(data[:2], "image/jpeg") if valid else ""
-    _ART_CACHE.update(url=url, data=data if valid else b"", mime=mime)
-    return (data, mime) if valid else None
+    if valid:
+        _ART_CACHE.update(url=url, data=data, mime=mime)
+        return (data, mime)
+    return None
 
 
 def start_desktop_audio_stream(rate: int = 48000, channels: int = 2) -> subprocess.Popen | None:
