@@ -204,7 +204,10 @@ def _handle_phone_cmd(a: argparse.Namespace) -> bool:
         _out(_phone_bundle({"ok": bool(res.get("ok")), "adb_paired": bool(res.get("adb_paired"))}, res.get("action_message") or res.get("error") or ""))
     elif a.phone_reply:
         key, text = a.phone_reply[0].strip(), a.phone_reply[1].strip()
-        res = srv.local_api_post("/api/v1/phone/reply", {"key": key, "text": text}) or desk.queue_phone_reply(key, text)
+        res = srv.local_api_post("/api/v1/phone/reply", {"key": key, "text": text})
+        if res is None:
+            dev, phone_key = desk.resolve_notification_target(key, caller_device="", is_local=True) or ("", key)
+            res = desk.queue_phone_reply(phone_key, text, device_id=dev)
         if res.get("ok"):
             qc.notify("Reply sent", text[:120])
         _out(res)

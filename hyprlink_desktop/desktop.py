@@ -46,6 +46,8 @@ from .system.notifications import (
     queue_phone_dismiss,
     queue_phone_open,
     queue_phone_reply,
+    resolve_notification_target,
+    split_notification_ref,
     wait_phone_commands,
 )
 from .system.phone import (
@@ -132,6 +134,8 @@ __all__ = [
     "queue_phone_dismiss",
     "queue_phone_open",
     "queue_phone_reply",
+    "resolve_notification_target",
+    "split_notification_ref",
     "read_clipboard",
     "read_clipboard_item",
     "resolve_monitor",

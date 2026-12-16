@@ -35,16 +35,57 @@ _OTP_DIGITS_RE = re.compile(r"\b(\d{4,8}|\d{3}[-\s]\d{3})\b")
 
 _ACTION_COND = threading.Condition()
 _PHONE_ACTION_QUEUE: list[dict] = []
-_ACTION_WAITERS = 0
+_ACTION_WAITERS: dict[str, int] = {}
+_DEVICE_ID_RE = re.compile(r"^[0-9a-f]{1,32}$")
 
 
 def _notifs_path() -> Path:
     return qc.runtime_path("phone-notifs.json")
 
 
-def phone_notifications() -> list[dict]:
+def phone_notifications(device_id: str | None = None) -> list[dict]:
+    """Stored phone notifications; with `device_id`, only those that device sent."""
     items = qc.read_json(_notifs_path(), [])
-    return items if isinstance(items, list) else []
+    if not isinstance(items, list):
+        return []
+    items = [x for x in items if isinstance(x, dict)]
+    if device_id is None:
+        return items
+    return [x for x in items if str(x.get("device_id") or "") == device_id]
+
+
+def notification_ref(device_id: str, key: str) -> str:
+    """Desktop-side handle for one phone notification: `<device_id>:<key>`.
+
+    Sanitized Android keys never contain ':', so the split is unambiguous even when two
+    phones post the same key.
+    """
+    return f"{device_id}:{key}" if device_id else key
+
+
+def split_notification_ref(ref: str) -> tuple[str, str]:
+    dev, sep, key = (ref or "").strip().partition(":")
+    if sep and _DEVICE_ID_RE.fullmatch(dev) and key:
+        return dev, key
+    return "", (ref or "").strip()
+
+
+def resolve_notification_target(ref: str, *, caller_device: str, is_local: bool) -> tuple[str, str] | None:
+    """Maps a reply/action/dismiss request to (target device, phone key), or None if not allowed.
+
+    Local callers (desktop popups, CLI, GUI) may address any paired phone. A phone may only
+    act on notifications it sent itself, never on another paired device's.
+    """
+    dev, key = split_notification_ref(ref)
+    if not key:
+        return None
+    if is_local:
+        if not dev:
+            dev = next((str(x.get("device_id") or "") for x in phone_notifications() if x.get("key") == key), "")
+        return dev, key
+    if dev and dev != caller_device:
+        return None
+    return caller_device, key
 
 
 def clear_phone_notifications() -> None:
@@ -60,25 +101,38 @@ def extract_otp(title: str, text: str) -> str:
     return re.sub(r"[-\s]", "", m.group(1)) if m else ""
 
 
-def _enqueue_phone_command(cmd: dict, fallback_key: str = "", fallback_val=None) -> None:
+def _has_waiter_locked(device_id: str) -> bool:
+    if device_id:
+        return _ACTION_WAITERS.get(device_id, 0) > 0
+    return any(n > 0 for n in _ACTION_WAITERS.values())
+
+
+def _enqueue_phone_command(cmd: dict, fallback_key: str = "", fallback_val=None, *, device_id: str = "") -> None:
+    """Queues a command for the phone that owns the notification ('' = any phone, legacy)."""
     with _ACTION_COND:
-        has_waiter = _ACTION_WAITERS > 0
+        has_waiter = _has_waiter_locked(device_id)
         if has_waiter:
-            _PHONE_ACTION_QUEUE.append(cmd)
+            _PHONE_ACTION_QUEUE.append({**cmd, "_device": device_id})
             if len(_PHONE_ACTION_QUEUE) > 32:
                 del _PHONE_ACTION_QUEUE[:-32]
             _ACTION_COND.notify_all()
     if fallback_key and not has_waiter:
-        _queue_push(fallback_key, fallback_val)
+        _queue_push(f"{fallback_key}@{device_id}" if device_id else fallback_key, fallback_val)
 
 
-def wait_phone_commands(timeout: float = 25.0, *, is_authorized=None) -> list[dict] | None:
-    global _ACTION_WAITERS
+def _take_commands_locked(device_id: str) -> list[dict]:
+    mine = [c for c in _PHONE_ACTION_QUEUE if c.get("_device", "") in ("", device_id)]
+    _PHONE_ACTION_QUEUE[:] = [c for c in _PHONE_ACTION_QUEUE if c not in mine]
+    return [{k: v for k, v in c.items() if k != "_device"} for c in mine]
+
+
+def wait_phone_commands(timeout: float = 25.0, *, is_authorized=None, device_id: str = "") -> list[dict] | None:
+    """Long-poll for commands addressed to `device_id` (other phones' commands stay queued)."""
     deadline = time.monotonic() + max(1.0, min(30.0, float(timeout)))
     with _ACTION_COND:
-        _ACTION_WAITERS += 1
+        _ACTION_WAITERS[device_id] = _ACTION_WAITERS.get(device_id, 0) + 1
         try:
-            while not _PHONE_ACTION_QUEUE:
+            while not any(c.get("_device", "") in ("", device_id) for c in _PHONE_ACTION_QUEUE):
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
@@ -87,42 +141,44 @@ def wait_phone_commands(timeout: float = 25.0, *, is_authorized=None) -> list[di
                 _ACTION_COND.wait(timeout=min(2.0, rem))
             if is_authorized is not None and not is_authorized():
                 return None
-            cmds = list(_PHONE_ACTION_QUEUE)
-            _PHONE_ACTION_QUEUE.clear()
-            return cmds
+            return _take_commands_locked(device_id)
         finally:
-            _ACTION_WAITERS = max(0, _ACTION_WAITERS - 1)
+            left = _ACTION_WAITERS.get(device_id, 1) - 1
+            if left > 0:
+                _ACTION_WAITERS[device_id] = left
+            else:
+                _ACTION_WAITERS.pop(device_id, None)
 
 
-def queue_phone_open(key: str, package: str = "") -> bool:
+def queue_phone_open(key: str, package: str = "", *, device_id: str = "") -> bool:
     with _ACTION_COND:
-        has_listener = _ACTION_WAITERS > 0
+        has_listener = _has_waiter_locked(device_id)
     if not key.strip() or not has_listener:
         return False
-    _enqueue_phone_command({"type": "open", "key": key.strip(), "package": package.strip()})
+    _enqueue_phone_command({"type": "open", "key": key.strip(), "package": package.strip()}, device_id=device_id)
     return True
 
 
-def queue_phone_reply(key: str, text: str) -> dict:
+def queue_phone_reply(key: str, text: str, *, device_id: str = "") -> dict:
     if not key.strip() or not text.strip():
         return {"ok": False, "error": "key and text are required"}
     payload = {"key": key.strip(), "text": text.strip()}
-    _enqueue_phone_command({"type": "reply", **payload}, "pending_reply", payload)
+    _enqueue_phone_command({"type": "reply", **payload}, "pending_reply", payload, device_id=device_id)
     return {"ok": True}
 
 
-def queue_phone_action(key: str, index: int) -> dict:
+def queue_phone_action(key: str, index: int, *, device_id: str = "") -> dict:
     if not key.strip() or index < 0:
         return {"ok": False, "error": "key and valid index are required"}
     payload = {"key": key.strip(), "index": int(index)}
-    _enqueue_phone_command({"type": "action", **payload}, "pending_notif_action", payload)
+    _enqueue_phone_command({"type": "action", **payload}, "pending_notif_action", payload, device_id=device_id)
     return {"ok": True}
 
 
-def queue_phone_dismiss(key: str) -> dict:
+def queue_phone_dismiss(key: str, *, device_id: str = "") -> dict:
     if not key.strip():
         return {"ok": False, "error": "key is required"}
-    _enqueue_phone_command({"type": "dismiss", "key": key.strip()}, "pending_dismiss", key.strip())
+    _enqueue_phone_command({"type": "dismiss", "key": key.strip()}, "pending_dismiss", key.strip(), device_id=device_id)
     return {"ok": True}
 
 
@@ -177,7 +233,8 @@ def _clean_otp(raw) -> str:
     return digits if _OTP_STRICT_RE.fullmatch(digits) else ""
 
 
-def handle_phone_notification(payload: dict) -> dict:
+def handle_phone_notification(payload: dict, *, device_id: str = "", device_name: str = "") -> dict:
+    """Stores and shows one notification posted by the paired phone `device_id`."""
     raw_key = str(payload.get("key") or "").strip().replace("\x00", "")
     key = _SAFE_KEY_RE.sub("_", raw_key)[:96] or secrets.token_hex(6)
     pkg = _clean_text(payload.get("package"), 120)
@@ -210,7 +267,9 @@ def handle_phone_notification(payload: dict) -> dict:
     if not title and not text:
         return {"ok": True, "ignored": True}
 
-    sig = f"{pkg}|{title}|{text}"
+    device_name = _clean_text(device_name, 60).replace("\n", " ")
+    ref = notification_ref(device_id, key)
+    sig = f"{device_id}|{pkg}|{title}|{text}"
     event_sig = f"{sig}|{when_ms}" if when_ms > 0 else ""
     now = time.monotonic()
     with _NOTIF_LOCK:
@@ -230,7 +289,8 @@ def handle_phone_notification(payload: dict) -> dict:
             if not isinstance(prev_item, dict):
                 continue
             same_content = (
-                str(prev_item.get("package") or "") == pkg
+                str(prev_item.get("device_id") or "") == device_id
+                and str(prev_item.get("package") or "") == pkg
                 and str(prev_item.get("title") or "") == title
                 and str(prev_item.get("text") or "") == text
             )
@@ -262,6 +322,9 @@ def handle_phone_notification(payload: dict) -> dict:
 
         entry = {
             "key": key,
+            "ref": ref,
+            "device_id": device_id,
+            "device_name": device_name,
             "package": pkg,
             "app_name": app_name,
             "title": title,
@@ -273,7 +336,7 @@ def handle_phone_notification(payload: dict) -> dict:
             "time": time.strftime("%H:%M"),
             "ts": time.time(),
         }
-        items = [x for x in existing if x.get("key") != key]
+        items = [x for x in existing if not (x.get("key") == key and str(x.get("device_id") or "") == device_id)]
         items.insert(0, entry)
         qc.write_json(_notifs_path(), items[:20])
 
@@ -285,15 +348,17 @@ def handle_phone_notification(payload: dict) -> dict:
         if otp:
             body = f"{body}\n2FA Code: {otp}"
 
+        # The app name is the small top line in most notification daemons (and in Quickshell).
+        source = f"HyprLink · {device_name}" if device_name else "HyprLink"
         cmd = [
-            "notify-send", "-a", "HyprLink", "-i", "phone", "--wait",
-            "-h", f"string:x-hyprlink-key:{key}",
+            "notify-send", "-a", source, "-i", "phone", "--wait",
+            "-h", f"string:x-hyprlink-key:{ref}",
             "--action=default=Open on PC",
         ]
         if can_reply:
             clean_reply = reply_title.lstrip("↩↪ ").strip() or "Reply"
             cmd += [
-                "-h", f"string:x-hyprlink-reply-key:{key}",
+                "-h", f"string:x-hyprlink-reply-key:{ref}",
                 "-h", f"string:x-hyprlink-reply-app:{app_name}",
                 f"--action=reply={clean_reply}",
             ]
@@ -306,7 +371,7 @@ def handle_phone_notification(payload: dict) -> dict:
         proc: subprocess.Popen | None = None
         try:
             with _NOTIF_LOCK:
-                old = _NOTIF_PROCS.pop(key, None)
+                old = _NOTIF_PROCS.pop(ref, None)
                 evicted: list[subprocess.Popen] = []
                 while len(_NOTIF_PROCS) >= 12:
                     oldest_key = next(iter(_NOTIF_PROCS))
@@ -322,7 +387,7 @@ def handle_phone_notification(payload: dict) -> dict:
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             with _NOTIF_LOCK:
-                _NOTIF_PROCS[key] = proc
+                _NOTIF_PROCS[ref] = proc
             stdout, _ = proc.communicate(timeout=90)
             chosen = (stdout or "").strip()
         except (OSError, subprocess.SubprocessError):
@@ -334,11 +399,11 @@ def handle_phone_notification(payload: dict) -> dict:
             return
         finally:
             with _NOTIF_LOCK:
-                if proc is not None and _NOTIF_PROCS.get(key) is proc:
-                    _NOTIF_PROCS.pop(key, None)
+                if proc is not None and _NOTIF_PROCS.get(ref) is proc:
+                    _NOTIF_PROCS.pop(ref, None)
 
         if chosen in ("default", "open"):
-            opened_exact = queue_phone_open(key, pkg)
+            opened_exact = queue_phone_open(key, pkg, device_id=device_id)
             launch_scrcpy(pkg, app_name, open_via_phone=opened_exact)
         elif chosen == "copy" and otp:
             clip.write_clipboard(otp, record_history=False)
@@ -346,7 +411,7 @@ def handle_phone_notification(payload: dict) -> dict:
         elif chosen == "reply" and can_reply:
             reply_text = _prompt_reply_text(app_name, header)
             if reply_text:
-                queue_phone_reply(key, reply_text)
+                queue_phone_reply(key, reply_text, device_id=device_id)
                 qc.notify("Reply sent", f"To {app_name}: {reply_text[:120]}")
         elif chosen.startswith("act_"):
             try:
@@ -354,10 +419,10 @@ def handle_phone_notification(payload: dict) -> dict:
             except ValueError:
                 return
             label = next((a["title"] for a in actions if a["index"] == idx), "Action")
-            queue_phone_action(key, idx)
+            queue_phone_action(key, idx, device_id=device_id)
             qc.notify(app_name, f"Triggered: {label}")
         elif chosen == "dismiss":
-            queue_phone_dismiss(key)
+            queue_phone_dismiss(key, device_id=device_id)
 
     if not config.phone_notifications_enabled():
         return {"ok": True, "muted": True, "otp": otp}
