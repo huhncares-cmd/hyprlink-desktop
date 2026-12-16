@@ -190,13 +190,18 @@ def handle_phone_notification(payload: dict) -> dict:
     raw_actions = payload.get("actions") if isinstance(payload.get("actions"), list) else []
     actions: list[dict] = []
     for item in raw_actions:
-        if isinstance(item, dict) and str(item.get("title") or "").strip():
-            try:
-                idx = int(item.get("index", -1))
-            except (TypeError, ValueError):
-                continue
-            if idx >= 0:
-                actions.append({"index": idx, "title": str(item["title"]).strip()[:48]})
+        if not isinstance(item, dict):
+            continue
+        # Same control-character scrub as every other field: a NUL would make Popen raise ValueError.
+        action_title = _clean_text(item.get("title"), 48).replace("\n", " ").strip()
+        if not action_title:
+            continue
+        try:
+            idx = int(item.get("index", -1))
+        except (TypeError, ValueError):
+            continue
+        if idx >= 0:
+            actions.append({"index": idx, "title": action_title})
     actions = actions[:5]
     try:
         when_ms = max(0, int(payload.get("when_ms") or 0))
