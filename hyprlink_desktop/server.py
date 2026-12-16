@@ -38,6 +38,9 @@ MAX_JSON_BODY = 512 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
 MAX_CONCURRENT_CONNS = 64
 MAX_CONNS_PER_IP = 16
+# Unauthenticated sockets (first byte + TLS handshake) get a short budget, so a few LAN hosts
+# holding half-open connections cannot exhaust MAX_CONCURRENT_CONNS for the paired phone.
+HANDSHAKE_TIMEOUT = 10.0
 _SAFE_HOST_RE = re.compile(r"^(?:[A-Za-z0-9.-]{1,253}|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$")
 
 # Register all HTTP endpoints at module import time and verify every route has a RoutePolicy
@@ -53,6 +56,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *_args) -> None:
         pass
+
+    def setup(self) -> None:
+        super().setup()
+        # The first request line must follow the handshake quickly; parse_request() then
+        # restores the regular timeout for bodies, streams and keep-alive reuse.
+        self.connection.settimeout(HANDSHAKE_TIMEOUT)
+
+    def parse_request(self) -> bool:
+        self.connection.settimeout(self.timeout)
+        return super().parse_request()
 
     def end_headers(self) -> None:
         self._headers_sent = True
@@ -315,7 +328,7 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
                     return
                 self._ip_counts[ip] = cur + 1
         try:
-            request.settimeout(30)
+            request.settimeout(HANDSHAKE_TIMEOUT)
             try:
                 first = request.recv(1, socket.MSG_PEEK)
             except OSError:
