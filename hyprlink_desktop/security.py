@@ -165,6 +165,9 @@ class RateLimiter:
         "device_auth": (6, 600.0),
         "vault_unlock": (6, 600.0),
         "challenge": (24, 60.0),
+        # Public, unauthenticated pairing poll (each request reads pair-requests.json): the app
+        # polls every 1.4 s (~43/min), so 90/min per IP leaves headroom without unbounded disk I/O.
+        "pair_status": (90, 60.0),
         "invalid_token": (30, 60.0),
     }
 
