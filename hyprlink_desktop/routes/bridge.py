@@ -307,7 +307,7 @@ def term_close(r: Request):
 
 @route("GET", "/api/v1/files", access="module", module="files", capability="files.list")
 def files(r: Request):
-    return desk.list_directory(r.q("dir"))
+    return desk.list_directory(r.q("dir"), show_hidden=r.q("hidden").lower() in ("1", "true", "yes"))
 
 
 @route("GET", "/api/v1/files/download", access="module", module="files", capability="files.download")

@@ -1,4 +1,4 @@
-"""Focused tests for file-browser denylist, xdg-open URL validation and file downloads."""
+"""Focused tests for the file-browser scope, xdg-open URL validation and file downloads."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from hyprlink_desktop.system import files as sys_files
 from _base import IsolatedEnvTestCase
 
 
-class DenylistTests(IsolatedEnvTestCase):
+class FileScopeTests(IsolatedEnvTestCase):
     def setUp(self) -> None:
         super().setUp()
         # Separate from self.tmp: the isolated config dir there is itself a blocked root.
@@ -35,24 +35,46 @@ class DenylistTests(IsolatedEnvTestCase):
         target.write_text("secret")
         return sys_files.safe_user_path(str(target)) is None
 
-    def test_password_manager_and_browser_profiles_are_blocked(self):
-        for rel in (
-            ".config/keepassxc/keepassxc.ini",
-            ".config/KeePassXC/keepassxc.ini",
-            ".config/1Password/settings/settings.json",
-            ".config/vivaldi/Default/Login Data",
-            ".config/microsoft-edge/Default/Cookies",
-            ".librewolf/profile/logins.json",
-            ".var/app/org.mozilla.firefox/.mozilla/firefox/x/key4.db",
-            ".var/app/com.bitwarden.desktop/config/data.json",
-        ):
+    def test_dotfiles_and_app_data_in_home_are_reachable(self):
+        # The files module sits behind the Vault and the terminal can read them anyway.
+        for rel in (".ssh/id_ed25519", ".config/KeePassXC/keepassxc.ini", ".zshrc", "proj/.env", ".config/discord/x"):
             with self.subTest(rel):
-                self.assertTrue(self._blocked(rel))
+                self.assertFalse(self._blocked(rel))
 
-    def test_matching_is_case_insensitive(self):
-        for rel in (".SSH/id_ed25519", ".Config/GH/hosts.yml", ".GnuPG/private-keys-v1.d/x.key", ".Mozilla/firefox/p/cookies.sqlite"):
-            with self.subTest(rel):
-                self.assertTrue(self._blocked(rel))
+    def test_hyprlink_bridge_state_stays_blocked(self):
+        data = self.home / ".local/share/hyprlink"
+        cfg = self.home / ".config/hyprlink/config.json"
+        run = self.home / ".run/hyprlink"
+        with mock.patch.object(sys_files.config, "data_dir", return_value=data), \
+                mock.patch.object(sys_files.config, "config_file_path", return_value=cfg), \
+                mock.patch.object(sys_files.config, "runtime_dir", return_value=run):
+            for rel in (".local/share/hyprlink/tls/key.pem", ".local/share/hyprlink/sessions.json",
+                        ".config/hyprlink/config.json", ".run/hyprlink/pair-requests.json"):
+                with self.subTest(rel):
+                    self.assertTrue(self._blocked(rel))
+            # A symlink in ~ pointing at the bridge state is resolved and refused too.
+            (self.home / "innocent").symlink_to(data / "sessions.json")
+            self.assertIsNone(sys_files.safe_user_path(str(self.home / "innocent")))
+
+    def test_paths_outside_home_are_blocked(self):
+        for raw in ("/etc/passwd", str(self.home / ".." / ".." / "etc" / "shadow")):
+            with self.subTest(raw):
+                self.assertIsNone(sys_files.safe_user_path(raw))
+
+    def test_hidden_entries_are_listed_only_on_request(self):
+        shared = self.home / "Downloads" / "HyprLink"
+        shared.mkdir(parents=True)
+        (self.home / ".config").mkdir()
+        (self.home / ".zshrc").write_text("x")
+        (self.home / "notes.txt").write_text("x")
+        with mock.patch.object(sys_files.config, "shared_dir", return_value=shared):
+            plain = sys_files.list_directory(str(self.home))
+            hidden = sys_files.list_directory(str(self.home), show_hidden=True)
+        names = lambda listing: {e["name"] for e in listing["directories"] + listing["files"]}  # noqa: E731
+        self.assertEqual(names(plain), {"Downloads", "notes.txt"})
+        self.assertEqual(names(hidden), {"Downloads", "notes.txt", ".config", ".zshrc"})
+        self.assertFalse(plain["show_hidden"])
+        self.assertTrue(hidden["show_hidden"])
 
     def test_regular_user_files_stay_accessible(self):
         for rel in (

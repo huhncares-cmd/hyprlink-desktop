@@ -17,47 +17,6 @@ from .. import clipboard as clip
 from .. import common as qc
 from .. import config
 
-_BLOCKED_PARTS = {
-    ".ssh", ".gnupg", ".password-store", ".codex", ".aws", ".kube", ".docker", ".pki", "keyrings",
-    "quickshell-ai", "hyprlink", ".git-credentials", ".netrc", "google-chrome", "chromium", "BraveSoftware", ".mozilla",
-    ".env", ".envrc", ".npmrc", ".pypirc", ".pgpass", ".my.cnf", ".claude", ".gemini", ".huggingface",
-    ".thunderbird", ".zen", ".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile",
-    ".bash_history", ".zsh_history", ".histfile", ".python_history", ".mysql_history", ".psql_history",
-    "fish_history", "kwalletd",
-}
-
-_BLOCKED_SUBPATHS = (
-    (".config", "gh"),
-    (".config", "git", "credentials"),
-    (".config", "gcloud"),
-    (".config", "rclone"),
-    (".config", "op"),
-    (".config", "Bitwarden"),
-    (".config", "KeePassXC"),
-    (".config", "1password"),
-    (".config", "vivaldi"),
-    (".config", "microsoft-edge"),
-    (".librewolf",),
-    (".var", "app"),  # Flatpak app data: browser profiles, password managers, tokens
-    (".config", "sops"),
-    (".config", "age"),
-    (".config", "tailscale"),
-    (".config", "syncthing"),
-    (".config", "hyprlink"),
-    (".cargo", "credentials.toml"),
-    (".local", "share", "hyprlink"),
-    (".local", "share", "keyrings"),
-    (".local", "share", "kwalletd"),
-    (".local", "share", "fish", "fish_history"),
-    ("ai-memory",),
-)
-
-# Sub-paths and hidden (dot) entries are matched case-insensitively (".config/keepassxc" vs
-# ".config/KeePassXC", case-folding filesystems). Bare names such as "hyprlink" stay exact so the
-# default share folder ~/Downloads/HyprLink is not swallowed by the ~/.config/hyprlink rule.
-_BLOCKED_DOT_PARTS_CF = frozenset(p.casefold() for p in _BLOCKED_PARTS if p.startswith("."))
-_BLOCKED_SUBPATHS_CF = tuple(tuple(p.casefold() for p in sub) for sub in _BLOCKED_SUBPATHS)
-
 _BLOCKED_OPEN_EXTS = frozenset({
     ".desktop", ".directory", ".url", ".webloc",
     ".sh", ".bash", ".zsh", ".fish", ".csh", ".ksh",
@@ -68,15 +27,15 @@ _BLOCKED_OPEN_EXTS = frozenset({
 })
 
 
-def _dynamic_blocked_roots() -> list[Path]:
-    from .. import ai_storage
+def _bridge_state_roots() -> list[Path]:
+    """HyprLink's own credentials, the only part of ~ the file browser never serves.
 
+    The data dir holds the TLS private key, the paired-device and session stores, and the
+    config dir the bridge configuration. Handing those to a phone would let it impersonate
+    the desktop or mint sessions, which is more than shell access gives a single device.
+    """
     roots: list[Path] = []
-    for candidate in (
-        config.data_dir(),
-        config.config_file_path().parent,
-        ai_storage.MEMORY_DIR,
-    ):
+    for candidate in (config.data_dir(), config.config_file_path().parent, config.runtime_dir()):
         try:
             roots.append(candidate.expanduser().resolve())
         except OSError:
@@ -85,6 +44,11 @@ def _dynamic_blocked_roots() -> list[Path]:
 
 
 def safe_user_path(raw: str) -> Path | None:
+    """Resolves `raw` to a path inside the user's home, excluding HyprLink's own state.
+
+    Everything else in ~ (dotfiles included) is reachable: the files module sits behind the
+    Vault by default, and a Vault-unlocked phone can read the same files through the terminal.
+    """
     try:
         path = Path(raw).expanduser().resolve()
     except (OSError, ValueError):
@@ -92,23 +56,13 @@ def safe_user_path(raw: str) -> Path | None:
     home = qc.HOME.resolve()
     if not path.is_relative_to(home):
         return None
-    raw_parts = path.relative_to(home).parts
-    rel_parts = tuple(part.casefold() for part in raw_parts)
-    if any(part in _BLOCKED_PARTS for part in raw_parts) or any(
-        part in _BLOCKED_DOT_PARTS_CF or part.startswith((".env.", ".env_", ".env-"))
-        for part in rel_parts
-    ):
-        return None
-    for sub in _BLOCKED_SUBPATHS_CF:
-        if len(rel_parts) >= len(sub) and rel_parts[: len(sub)] == sub:
-            return None
-    for root in _dynamic_blocked_roots():
+    for root in _bridge_state_roots():
         if path == root or path.is_relative_to(root):
             return None
     return path
 
 
-def list_directory(raw_dir: str = "") -> dict:
+def list_directory(raw_dir: str = "", *, show_hidden: bool = False) -> dict:
     shared = config.shared_dir()
     shared.mkdir(parents=True, exist_ok=True)
     target = safe_user_path(raw_dir) if raw_dir else shared
@@ -116,9 +70,10 @@ def list_directory(raw_dir: str = "") -> dict:
         target = shared
     entries = []
     home_resolved = qc.HOME.resolve()
+    # A configured share folder may live outside ~: there only symlinks need the home check.
     target_in_home = target.resolve().is_relative_to(home_resolved)
-    for p in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))[:300]:
-        if p.name.startswith("."):
+    for p in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+        if not show_hidden and p.name.startswith("."):
             continue
         if (target_in_home or p.is_symlink()) and safe_user_path(str(p)) is None:
             continue
@@ -133,12 +88,15 @@ def list_directory(raw_dir: str = "") -> dict:
             "size": st.st_size if p.is_file() else 0,
             "mtime": int(st.st_mtime),
         })
+        if len(entries) >= 300:
+            break
     parent = target.parent if target != home_resolved else home_resolved
     return {
         "ok": True,
         "dir": str(target),
         "parent": str(parent),
         "shared_dir": str(shared),
+        "show_hidden": show_hidden,
         "directories": [e for e in entries if e["is_dir"]],
         "files": [e for e in entries if not e["is_dir"]],
     }

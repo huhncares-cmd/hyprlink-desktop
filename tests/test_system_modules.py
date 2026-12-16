@@ -20,10 +20,8 @@ class SystemModuleTests(IsolatedEnvTestCase):
         self.assertEqual(desk.extract_otp("Bank", "TAN Bestätigung: 912044"), "912044")
         self.assertEqual(desk.extract_otp("Chat", "Meet at 1830 near the station?"), "")
 
-    def test_safe_user_path_blocks_traversal_and_sensitive_dirs(self) -> None:
+    def test_safe_user_path_blocks_traversal_and_paths_outside_home(self) -> None:
         self.assertIsNone(desk.safe_user_path("/etc/passwd"))
-        self.assertIsNone(desk.safe_user_path("~/.ssh/id_ed25519"))
-        self.assertIsNone(desk.safe_user_path("~/.gnupg/pubring.kbx"))
         self.assertIsNone(desk.safe_user_path("~/../../etc/shadow"))
         ok_path = desk.safe_user_path("~/Downloads")
         self.assertEqual(ok_path, (Path.home() / "Downloads").resolve())
