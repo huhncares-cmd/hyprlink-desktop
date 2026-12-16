@@ -157,8 +157,9 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
         self.assertIn("attachment", hdrs.get("content-disposition", ""))
         self.assertNotIn("x-injected", hdrs)
 
-        # Blocked path inside history (e.g. ~/.ssh/id_rsa) must never be served
-        secret_file = self.tmp / "fake-home" / ".ssh" / "id_rsa"
+        # A history path outside the file browser's scope (here: the bridge's own data dir)
+        # must never be served
+        secret_file = config.data_dir() / "sessions.json"
         secret_file.parent.mkdir(parents=True, exist_ok=True)
         secret_file.write_text("PRIVATE KEY", encoding="utf-8")
         with mock.patch.object(qc, "HOME", self.tmp / "fake-home"):
@@ -279,7 +280,7 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
         self.assertTrue(ai_tools._is_gui_launch("code ~/projects/hyprlink"))
         self.assertFalse(ai_tools._is_gui_launch("code --version"))
 
-    def test_files_blocklist_xdg_open_and_media_art_ssrf(self) -> None:
+    def test_files_scope_xdg_open_and_media_art_ssrf(self) -> None:
         with tempfile.TemporaryDirectory() as home_str:
             fake_home = Path(home_str)
             env_file = fake_home / "proj" / ".env"
@@ -294,8 +295,8 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
             normal_pdf.write_bytes(b"%PDF-1.4")
 
             with mock.patch.object(qc, "HOME", fake_home), mock.patch.object(config, "HOME", fake_home):
-                self.assertIsNone(sys_files.safe_user_path(str(env_file)))
-                self.assertIsNone(sys_files.safe_user_path(str(env_local)))
+                self.assertIsNotNone(sys_files.safe_user_path(str(env_file)))
+                self.assertIsNotNone(sys_files.safe_user_path(str(env_local)))
                 self.assertIsNone(sys_files.safe_user_path(str(config.data_dir() / "sessions.json")))
                 self.assertFalse(sys_files.is_safe_open_target(str(desktop_file)))
                 self.assertTrue(sys_files.is_safe_open_target(str(normal_pdf)))

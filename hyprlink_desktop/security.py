@@ -251,6 +251,12 @@ def _devices() -> dict[str, dict]:
     return data if isinstance(data, dict) else {}
 
 
+def device_name(device_id: str) -> str:
+    """Display name the user gave a paired device ('' if unknown)."""
+    dev = _devices().get(device_id or "")
+    return str(dev.get("name") or "") if isinstance(dev, dict) else ""
+
+
 def _clean_hw_level(raw: str) -> str:
     val = (raw or "").strip().lower()
     return val if val in ("strongbox", "trusted_environment", "tee", "software", "unknown") else "unknown"

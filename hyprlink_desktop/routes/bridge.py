@@ -172,12 +172,21 @@ def push_file(r: Request):
 
 @route("POST", "/api/v1/phone/notification", access="module", module="notifications", capability="notifications.ingest")
 def phone_notification(r: Request):
-    return desk.handle_phone_notification(r.body)
+    dev = "" if r.auth.is_local else r.auth.device_id
+    return desk.handle_phone_notification(r.body, device_id=dev, device_name=sec.device_name(dev))
 
 
 @route("GET", "/api/v1/phone/notifications", access="module", module="notifications", capability="notifications.read")
 def phone_notifications_list(r: Request):
-    return {"ok": True, "notifications": desk.phone_notifications()}
+    # A phone only ever sees what it sent itself: OTPs from another paired device stay private.
+    return {"ok": True, "notifications": desk.phone_notifications(None if r.auth.is_local else r.auth.device_id)}
+
+
+def _notification_target(r: Request) -> tuple[str, str] | None:
+    return desk.resolve_notification_target(str(r.b("key") or ""), caller_device=r.auth.device_id, is_local=r.auth.is_local)
+
+
+_FOREIGN_NOTIFICATION = (403, {"ok": False, "error": "This notification belongs to another paired device."})
 
 
 @route("POST", "/api/v1/phone/scrcpy", access="module", module="scrcpy", capability="scrcpy.launch")
@@ -187,7 +196,10 @@ def phone_scrcpy(r: Request):
 
 @route("POST", "/api/v1/phone/reply", access="module", module="notifications", capability="notifications.reply")
 def phone_reply(r: Request):
-    return desk.queue_phone_reply(str(r.b("key") or ""), str(r.b("text") or ""))
+    target = _notification_target(r)
+    if target is None:
+        return _FOREIGN_NOTIFICATION
+    return desk.queue_phone_reply(target[1], str(r.b("text") or ""), device_id=target[0])
 
 
 @route("POST", "/api/v1/phone/action", access="module", module="notifications", capability="notifications.action")
@@ -196,12 +208,18 @@ def phone_action(r: Request):
         idx = int(r.b("index", -1))
     except (TypeError, ValueError):
         idx = -1
-    return desk.queue_phone_action(str(r.b("key") or ""), idx)
+    target = _notification_target(r)
+    if target is None:
+        return _FOREIGN_NOTIFICATION
+    return desk.queue_phone_action(target[1], idx, device_id=target[0])
 
 
 @route("POST", "/api/v1/phone/dismiss", access="module", module="notifications", capability="notifications.dismiss")
 def phone_dismiss(r: Request):
-    return desk.queue_phone_dismiss(str(r.b("key") or ""))
+    target = _notification_target(r)
+    if target is None:
+        return _FOREIGN_NOTIFICATION
+    return desk.queue_phone_dismiss(target[1], device_id=target[0])
 
 
 @route("GET", "/api/v1/phone/actions/wait", access="module", module="notifications", capability="notifications.wait", touch_vault=False)
@@ -210,7 +228,11 @@ def phone_actions_wait(r: Request):
         timeout = float(r.q("timeout", "25"))
     except ValueError:
         timeout = 25.0
-    cmds = desk.wait_phone_commands(timeout, is_authorized=lambda: pol.is_stream_authorized(r.auth, r.policy))
+    cmds = desk.wait_phone_commands(
+        timeout,
+        is_authorized=lambda: pol.is_stream_authorized(r.auth, r.policy),
+        device_id="" if r.auth.is_local else r.auth.device_id,
+    )
     if cmds is None:
         return 401, {"ok": False, "error": "Session or Vault authorization revoked."}
     return {"ok": True, "commands": cmds}
@@ -307,7 +329,7 @@ def term_close(r: Request):
 
 @route("GET", "/api/v1/files", access="module", module="files", capability="files.list")
 def files(r: Request):
-    return desk.list_directory(r.q("dir"))
+    return desk.list_directory(r.q("dir"), show_hidden=r.q("hidden").lower() in ("1", "true", "yes"))
 
 
 @route("GET", "/api/v1/files/download", access="module", module="files", capability="files.download")

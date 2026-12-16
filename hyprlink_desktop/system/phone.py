@@ -110,13 +110,23 @@ _PUSH_KEYS = (
 )
 
 
-def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None) -> dict:
+def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None, *, device_id: str = "") -> dict:
+    """Pops queued desktop pushes for one phone.
+
+    Notification replies/actions/dismissals are queued as `<key>@<device_id>` so they only
+    reach the phone that owns the notification; un-suffixed keys go to whichever phone polls.
+    """
     keys = _PUSH_KEYS if allowed_keys is None else tuple(k for k in _PUSH_KEYS if k in allowed_keys)
     if not keys:
         return {}
     with _PHONE_LOCK:
         st = _phone_state()
         pushes = {k: st.pop(k) for k in keys if st.get(k)}
+        if device_id:
+            for k in keys:
+                scoped = st.pop(f"{k}@{device_id}", None)
+                if scoped:
+                    pushes[k] = scoped
         if pushes:
             qc.write_json(_phone_path(), st)
         return pushes

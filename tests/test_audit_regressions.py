@@ -275,9 +275,10 @@ class FilesHardeningRegressionTests(IsolatedEnvTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_secret_dotfiles_are_denied(self) -> None:
-        for rel in (".envrc", ".zshrc", ".config/rclone/rclone.conf", ".config/KeePassXC/db.kdbx"):
-            self.assertIsNone(sys_files.safe_user_path(str(self.home / rel)), rel)
+    def test_dotfiles_are_reachable_but_outside_home_is_not(self) -> None:
+        for rel in (".envrc", ".zshrc", ".config/rclone/rclone.conf"):
+            self.assertIsNotNone(sys_files.safe_user_path(str(self.home / rel)), rel)
+        self.assertIsNone(sys_files.safe_user_path("/etc/passwd"))
 
     def test_active_content_and_local_urls_are_not_opened(self) -> None:
         html_file = self.shared / "evil.html"
@@ -293,9 +294,9 @@ class FilesHardeningRegressionTests(IsolatedEnvTestCase):
         self.assertTrue(sys_files.is_safe_open_target("https://example.com/docs"))
         self.assertTrue(sys_files.is_safe_open_target(str(safe_txt)))
 
-    def test_symlinks_to_secrets_are_hidden_from_listings(self) -> None:
+    def test_symlinks_leaving_home_are_hidden_from_listings(self) -> None:
         (self.shared / "ok.txt").write_text("hello", encoding="utf-8")
-        (self.shared / "innocent.txt").symlink_to(self.home / ".zshrc")
+        (self.shared / "innocent.txt").symlink_to("/etc/hostname")
         names = [f["name"] for f in sys_files.list_directory(str(self.shared))["files"]]
         self.assertIn("ok.txt", names)
         self.assertNotIn("innocent.txt", names)

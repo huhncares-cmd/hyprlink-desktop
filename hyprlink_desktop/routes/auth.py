@@ -375,5 +375,5 @@ def live(r: Request):
         "media": desk.media_state() if allow_media else {},
         "active_window": desk.active_window_brief() if allow_macro else {},
         "clipboard": desk.clipboard_live_state() if allow_clip else {"seq": 0, "kind": "text", "text": ""},
-        "desktop_push": desk.take_pending_pushes(allowed_push_keys),
+        "desktop_push": desk.take_pending_pushes(allowed_push_keys, device_id="" if r.auth.is_local else r.auth.device_id),
     }

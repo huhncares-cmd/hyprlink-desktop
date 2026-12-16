@@ -794,6 +794,17 @@ Flickable {
                                         elide: Text.ElideRight
                                     }
                                     Text {
+                                        // Source phone, so notifications from several paired devices stay apart.
+                                        visible: text !== ""
+                                        text: nCard.modelData.device_name || ""
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.fontSans
+                                        font.pixelSize: 10
+                                        color: Theme.textMuted
+                                        elide: Text.ElideRight
+                                        Layout.maximumWidth: 110
+                                    }
+                                    Text {
                                         text: nCard.modelData.time || ""
                                         font.family: Theme.fontMono
                                         font.pixelSize: 10
