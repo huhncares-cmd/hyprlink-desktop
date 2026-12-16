@@ -312,40 +312,37 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
         self.assertFalse(sys_media._is_public_art_url("http://192.168.1.1/admin"))
         self.assertFalse(sys_media._is_public_art_url("http://100.64.0.1/status"))
 
-    def test_hardening_invariants_and_core_fixes(self) -> None:
-        # Tray background launcher must be importable and callable
+    def test_tray_background_launcher_is_callable(self) -> None:
         self.assertTrue(callable(tray.start_tray_background))
 
-        # Unknown modules fail closed
+    def test_unknown_modules_fail_closed(self) -> None:
         self.assertFalse(config.module_enabled("nonexistent_module"))
         self.assertTrue(config.module_requires_vault("nonexistent_module"))
 
-        # allow_local_only_notifications defaults to False and toggles cleanly
+    def test_local_only_notifications_default_off_and_toggle(self) -> None:
         self.assertFalse(config.allow_local_only_notifications())
         self.assertFalse(config.capabilities()["allow_local_only_notifications"])
         config.set_allow_local_only_notifications(True)
         self.assertTrue(config.allow_local_only_notifications())
         self.assertTrue(config.capabilities()["allow_local_only_notifications"])
 
-        # uinput rejects NaN / Inf without corrupting remainder accumulator
+    def test_uinput_rejects_nan_and_inf_without_corrupting_state(self) -> None:
         ui = sys_uinput.UInput()
         self.assertFalse(ui.move(math.nan, 1.0))
         self.assertFalse(ui.scroll(math.inf, 0.0))
         self.assertEqual(ui._rem, [0.0, 0.0, 0.0, 0.0])
 
-        # Approval display sanitization strips ANSI escapes and Bidi overrides
-        sanitized = ai_approval.sanitize_display_text("\x1b[31mhello\u202eworld\x1b[0m")
-        self.assertEqual(sanitized, "helloworld")
+    def test_approval_display_strips_ansi_and_bidi(self) -> None:
+        self.assertEqual(ai_approval.sanitize_display_text("\x1b[31mhello\u202eworld\x1b[0m"), "helloworld")
 
-        # save_macro keeps newest 30 macros
+    def test_save_macro_keeps_newest_30(self) -> None:
         for i in range(35):
             macros = sys_hypr.save_macro({"id": f"m{i}", "label": f"Macro {i}", "key": "a"})
         self.assertEqual(len(macros), 30)
         self.assertIn("m34", [m["id"] for m in macros])
         self.assertNotIn("m0", [m["id"] for m in macros])
 
-        # Quick Actions include monitors_off and toggle_floating in both Lua and Classic modes,
-        # and build_hypr_command rejects non-hex window addresses
+    def test_quick_actions_in_both_hyprland_modes_and_address_validation(self) -> None:
         config.save_user_config({"hyprland_mode": "classic"})
         qc._HYPR_LUA_DETECTED = None
         self.assertEqual(qc.build_hypr_command("monitors_off"), [["hyprctl", "dispatch", "dpms", "off"]])
@@ -357,7 +354,7 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
         self.assertIn('float({ action = "toggle" })', qc.build_hypr_command("toggle_floating")[0][2])
         self.assertEqual(qc.build_hypr_command("close_address", address='0x1234"; os.execute("id")'), [])
 
-        # Plain HTTP redirect rejects leading // and external Host headers (preventing open redirect)
+    def test_plain_http_redirect_is_never_an_open_redirect(self) -> None:
         for req_bytes in (
             b"GET //external.example/x HTTP/1.1\r\nHost: bad host\r\n\r\n",
             b"GET /api/v1/health HTTP/1.1\r\nHost: external.example\r\n\r\n",
@@ -373,12 +370,11 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
                 s1.close()
                 s2.close()
 
-        # OAuth refresh preserves refresh_token when server omits it
+    def test_oauth_refresh_keeps_refresh_token_when_omitted(self) -> None:
         with mock.patch.object(ai_oauth, "_token_request", return_value={"access_token": "new_acc"}):
-            tok = ai_oauth.refresh_oauth_token("keep_my_rt")
-            self.assertEqual(tok, "new_acc")
-            saved = qc.read_json(ai_oauth.oauth_path(), {})
-            self.assertEqual(saved["tokens"]["refresh_token"], "keep_my_rt")
+            self.assertEqual(ai_oauth.refresh_oauth_token("keep_my_rt"), "new_acc")
+        saved = qc.read_json(ai_oauth.oauth_path(), {})
+        self.assertEqual(saved["tokens"]["refresh_token"], "keep_my_rt")
 
     def test_approval_reject_cannot_be_overwritten_by_approve(self) -> None:
         outcome_box: list = []
