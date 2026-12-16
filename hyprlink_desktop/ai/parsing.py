@@ -281,7 +281,8 @@ class Turn:
 
         fname = store._memory_filename(title or "Note")
         target = store.MEMORY_DIR / fname
-        bounded_content = (content or "")[:32768]
+        # CRLF from Windows-edited notes would otherwise trip the CR guard of the approval overlay.
+        bounded_content = ai_approval.normalize_newlines(content)[:32768]
         if target.exists() or target.is_symlink():
             cmd_desc = f"Overwrite memory ~/ai-memory/{fname}"
             cmd_preview = f"save_memory --overwrite {fname}\n{bounded_content}"
