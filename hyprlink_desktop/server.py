@@ -483,6 +483,22 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
         sock.close()
 
 
+def _clipboard_watch_tick() -> bool:
+    """One clipboard watcher poll; returns True when the desktop clipboard was read.
+
+    The clipboard is only read (and recorded into clipboard.json / clip-media/) while the
+    clipboard module is enabled, so disabling it stops all local clipboard persistence.
+    """
+    try:
+        if not config.module_enabled("clipboard"):
+            return False
+        desk.read_clipboard_item()
+        return True
+    except Exception as exc:
+        logger.debug("Clipboard watcher poll failed: %s", exc)
+        return False
+
+
 def serve(*, port_override: int | None = None, host_override: str | None = None) -> None:
     cfg = sec.load_config()
     port = int(port_override if port_override is not None else cfg.get("port", sec.DEFAULT_PORT))
@@ -493,10 +509,7 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
 
     def watch_clipboard() -> None:
         while True:
-            try:
-                desk.read_clipboard_item()
-            except Exception as exc:
-                logger.debug("Clipboard watcher poll failed: %s", exc)
+            _clipboard_watch_tick()
             time.sleep(1.0)
 
     threading.Thread(target=watch_clipboard, daemon=True).start()
