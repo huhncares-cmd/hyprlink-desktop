@@ -182,6 +182,10 @@ Pair `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd
   </tr>
 </table>
 
+## AI disclosure
+
+This project was developed with the help of AI assistants: **Claude** (Anthropic) and **Gemini** (Google) were used for writing and refactoring code, tests, security reviews and documentation. All work was directed by the maintainer and tested on real devices. If you find a bug or a security issue, please report it like any other.
+
 ## License
 
 [GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)
