@@ -2,10 +2,14 @@
 
 Output is kept in a ring buffer with absolute byte offsets so the app can stream
 live output and replay after reconnects, while keystrokes go directly to the PTY.
-Each session is bound to the owning `device_id`, spawns safely via `os.openpty()`
-+ `subprocess.Popen` (avoiding `pty.fork()` in a multithreaded server), and is
-terminated aggressively (SIGHUP -> SIGTERM -> SIGKILL) on Vault lock, logout,
-device revocation, or daemon shutdown.
+Each session is bound to the owning `device_id` and is terminated aggressively
+(SIGHUP -> SIGTERM -> SIGKILL) on Vault lock, logout, device revocation, or daemon
+shutdown.
+
+The shell is spawned via `os.openpty()` + `subprocess.Popen` without `pty.fork()` or
+`preexec_fn`: both run Python code between fork and exec, which can deadlock the child
+of a multithreaded server. util-linux `setsid --ctty` starts the new session and makes
+the PTY (its stdin) the controlling terminal instead, so job control keeps working.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import os
 import pwd
 import secrets
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -35,6 +40,33 @@ _LOCK = threading.Lock()
 def _set_size(fd: int, cols: int, rows: int) -> None:
     cols, rows = max(20, min(500, int(cols))), max(5, min(300, int(rows)))
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+def spawn_argv(shell: str) -> tuple[list[str], bool]:
+    """Returns (argv, start_new_session) for a PTY shell without any Python code in the child.
+
+    `setsid --ctty` (util-linux) calls setsid() and TIOCSCTTY on its stdin, the PTY slave, then
+    execs the shell in place, so the shell keeps the PID Popen reports and leads its own process
+    group. Without setsid the shell still gets its own session, just no controlling terminal.
+    """
+    setsid_bin = shutil.which("setsid")
+    if setsid_bin:
+        return [setsid_bin, "--ctty", shell], False
+    return [shell], True
+
+
+def _wait_for_own_session(pid: int, timeout: float = 2.0) -> bool:
+    """Waits until `pid` leads its own session (setsid runs just after Popen returns)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if os.getsid(pid) == pid:
+                return True
+        except OSError:
+            return False  # already gone
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.005)
 
 
 class TerminalSession:
@@ -61,27 +93,19 @@ class TerminalSession:
         for key in ("COLUMNS", "LINES", "INVOCATION_ID", "JOURNAL_STREAM"):
             env.pop(key, None)
 
+        argv, new_session = spawn_argv(shell)
         master_fd, slave_fd = os.openpty()
         try:
             _set_size(slave_fd, cols, rows)
-
-            def _attach_ctty() -> None:
-                os.setsid()
-                try:
-                    fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
-                except OSError:
-                    pass
-
             self._proc = subprocess.Popen(
-                [shell],
-                executable=shell,
+                argv,
                 stdin=slave_fd,
                 stdout=slave_fd,
                 stderr=slave_fd,
                 cwd=str(qc.HOME),
                 env=env,
                 close_fds=True,
-                preexec_fn=_attach_ctty,
+                start_new_session=new_session,
             )
         except Exception:
             try:
@@ -97,6 +121,7 @@ class TerminalSession:
 
         self.pid = self._proc.pid
         self.fd: int | None = master_fd
+        _wait_for_own_session(self.pid)
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self) -> None:
@@ -155,6 +180,9 @@ class TerminalSession:
     def _terminate_pg(self, sig: int) -> None:
         try:
             pgid = os.getpgid(self.pid)
+            if pgid == os.getpgrp():
+                # The shell has not left our process group (yet): never signal the daemon's own group.
+                raise PermissionError("shell still shares the daemon's process group")
             os.killpg(pgid, sig)
         except (ProcessLookupError, PermissionError, OSError):
             try:
