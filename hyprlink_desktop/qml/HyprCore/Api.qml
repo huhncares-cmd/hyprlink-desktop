@@ -31,10 +31,13 @@ QtObject {
     property var settings: ({
         tray_icon: true, theme_sync: true, phone_notifications: true, allow_local_only_notifications: false, ai_enabled: false,
         strict_vault: false, vault_modules: ({}), vault_ttl: 1800, vault_idle_timeout: 900,
-        discovery: true, bind_host: "0.0.0.0", bind_exposure: "all", bind_candidates: [],
+        discovery: true, update_check: true, bind_host: "0.0.0.0", bind_exposure: "all", bind_candidates: [],
         modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "",
         uinput_ready: true, uinput_command: ""
     })
+    // Update check (cache only; gui.py never blocks on the network) and app compatibility
+    property var update: ({ enabled: true, current: appVersion, latest: "", available: false, important: false, ignorable: false, show_banner: false, url: "" })
+    property var appCompat: []
     property var adbPairingServices: []
     property bool adbDiscovering: false
 
@@ -154,6 +157,8 @@ QtObject {
             devices = data.devices || [];
             clipboard = data.clipboard || [];
             settings = data.settings || settings;
+            update = data.update || update;
+            appCompat = data.app_compat || [];
             if (settings.ai_enabled !== undefined) {
                 aiEnabled = Boolean(settings.ai_enabled);
             }
@@ -208,6 +213,12 @@ QtObject {
                 }
             }
         });
+    }
+
+    // Only ever opens the GitHub pages the update check builds from a validated version.
+    function openUpdatePage() {
+        const url = String(update.url || "");
+        if (url.indexOf("https://github.com/huhncares-cmd/") === 0) Qt.openUrlExternally(url);
     }
 
     function runAction(actionName, extra, cb) {

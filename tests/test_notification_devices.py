@@ -144,3 +144,15 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
         cmd = _FakePopen.calls[0]
         self.assertEqual(cmd[cmd.index("-a") + 1], "HyprLink · Phone A")
         self.assertIn(f"string:x-hyprlink-reply-key:{self.dev_a['device_id']}:k1", cmd)
+
+    def test_live_records_the_reporting_devices_app_version(self):
+        from hyprlink_desktop.system import phone as phone_mod
+        from hyprlink_desktop.version import MIN_APP_VERSION, VERSION
+
+        _, live = self._call("GET", "/api/v1/live?app_version=2.4.0&model=Pixel", token=self.dev_a["token"])
+        self.assertEqual(live["desktop_version"], VERSION)
+        self.assertEqual(live["min_app_version"], MIN_APP_VERSION)
+        self._call("GET", "/api/v1/live?app_version=..%2F1", token=self.dev_b["token"])
+        versions = phone_mod.phone_app_versions()
+        self.assertEqual(versions[self.dev_a["device_id"]]["version"], "2.4.0")
+        self.assertNotIn(self.dev_b["device_id"], versions)

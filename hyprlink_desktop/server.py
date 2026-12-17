@@ -30,7 +30,7 @@ from . import routes as _routes
 from . import security as sec
 from . import terminal as term
 from .routes import LIMITER, PKG_DIR, ROUTES, Request, lan_ips, run_agent
-from .version import APP_NAME, SERVICE_ID, VERSION
+from .version import APP_NAME, AUTH_PROTOCOL, SERVICE_ID, VERSION
 
 logger = logging.getLogger(__name__)
 MAX_BODY = 48 * 1024 * 1024
@@ -425,7 +425,7 @@ def bridge_info() -> dict:
     return {
         "ok": True,
         "version": VERSION,
-        "auth_protocol": 2,
+        "auth_protocol": AUTH_PROTOCOL,
         "enabled": bool(cfg.get("enabled", True)),
         "running": is_running(port, _local_connect_host(cfg)),
         "host": host,
@@ -491,7 +491,7 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
                 "service": SERVICE_ID,
                 "app": APP_NAME,
                 "version": VERSION,
-                "auth_protocol": 2,
+                "auth_protocol": AUTH_PROTOCOL,
                 "hostname": socket.gethostname(),
                 "port": https_port,
                 "cert_sha256": sec.ensure_tls()[2],

@@ -73,6 +73,106 @@ Flickable {
             }
         }
 
+        // ---- Update available Banner ---------------------------------------
+        StudioCard {
+            visible: Api.update.show_banner === true
+            Layout.fillWidth: true
+            implicitHeight: updRow.implicitHeight + 22
+            color: Theme.alpha(Api.update.important ? Theme.warning : Theme.accent, 0.11)
+            border.color: Theme.alpha(Api.update.important ? Theme.warning : Theme.accent, 0.5)
+
+            RowLayout {
+                id: updRow
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
+                spacing: 12
+
+                Text {
+                    text: "󰚰"
+                    font.family: Theme.fontMono
+                    font.pixelSize: 18
+                    color: Api.update.important ? Theme.warning : Theme.accent
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Update available: v" + (Api.update.latest || "")
+                        font.family: Theme.fontSans
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        color: Theme.textPrimary
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: Api.update.important
+                              ? "Important: this release changes pairing compatibility. Update HyprLink Desktop and the phone app together (app ≥ v" + (Api.update.min_app_version || Api.update.latest) + ")."
+                              : "You are running v" + (Api.update.current || Api.appVersion) + ". Update via your package manager (e.g. AUR)."
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                    }
+                }
+                StudioButton {
+                    text: "View"
+                    icon: "󰏌"
+                    primary: true
+                    compact: true
+                    onClicked: Api.openUpdatePage()
+                }
+                StudioButton {
+                    text: "Later"
+                    compact: true
+                    subtle: true
+                    onClicked: Api.runAction("update_later")
+                }
+                StudioButton {
+                    visible: Api.update.ignorable === true
+                    text: "Ignore this version"
+                    compact: true
+                    subtle: true
+                    onClicked: Api.runAction("update_ignore")
+                }
+            }
+        }
+
+        // ---- Phone app too old Banner --------------------------------------
+        StudioCard {
+            visible: Api.appCompat.length > 0
+            Layout.fillWidth: true
+            implicitHeight: compatCol.implicitHeight + 22
+            color: Theme.alpha(Theme.warning, 0.11)
+            border.color: Theme.alpha(Theme.warning, 0.5)
+
+            ColumnLayout {
+                id: compatCol
+                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 14 }
+                spacing: 2
+                Text {
+                    Layout.fillWidth: true
+                    text: "󰀦  Phone app needs an update"
+                    font.family: Theme.fontSans
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    color: Theme.textPrimary
+                }
+                Repeater {
+                    model: Api.appCompat
+                    delegate: Text {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        text: modelData.name + " runs HyprLink v" + modelData.app_version
+                              + " — this desktop needs v" + modelData.min_app_version + " or newer."
+                        font.family: Theme.fontSans
+                        font.pixelSize: 11
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+        }
+
         // ---- Missing /dev/uinput Permission Banner ------------------------
         StudioCard {
             visible: Api.settings.uinput_ready === false

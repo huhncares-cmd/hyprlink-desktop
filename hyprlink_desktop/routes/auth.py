@@ -12,7 +12,7 @@ from .. import policy as pol
 from .. import security as sec
 from .. import sessions
 from .. import terminal as term
-from ..version import APP_NAME, SERVICE_ID, VERSION
+from ..version import APP_NAME, AUTH_PROTOCOL, MIN_APP_VERSION, SERVICE_ID, VERSION
 from . import LIMITER, WEB_INDEX, Request, chat_busy, lan_ips, public_ai_state, route, run_agent
 
 _AI_PRIVATE_KEYS = ("history", "sessions", "memories", "session", "oauth")
@@ -37,7 +37,7 @@ def health(r: Request):
         "service": SERVICE_ID,
         "app": APP_NAME,
         "version": VERSION,
-        "auth_protocol": 2,
+        "auth_protocol": AUTH_PROTOCOL,
     }
 
 
@@ -345,6 +345,8 @@ def live(r: Request):
         name=r.q("model"),
         battery=int(battery) if battery.isdigit() else None,
         charging={"1": True, "true": True, "0": False, "false": False}.get(charging),
+        device_id=r.auth.device_id,
+        app_version=r.q("app_version")[:16],
     )
     if sec.list_devices() and pol.feature_allowed(r.auth, "scrcpy"):
         desk.maybe_autoconnect_adb(r.ip, trusted=True)
@@ -368,6 +370,10 @@ def live(r: Request):
     live_state = qc.read_json(config.runtime_dir() / "ai-live.json", None) if (caps["ai"] and allow_ai) else None
     return {
         "ok": True,
+        # Lets the app warn when it and the desktop do not fit together (same data as /health).
+        "desktop_version": VERSION,
+        "auth_protocol": AUTH_PROTOCOL,
+        "min_app_version": MIN_APP_VERSION,
         "vault_unlocked": r.auth.vault_unlocked,
         "busy": chat_busy() if (caps["ai"] and allow_ai) else False,
         "live": live_state,

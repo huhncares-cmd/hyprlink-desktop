@@ -34,7 +34,8 @@ from . import server as server_mod
 from . import theme as theme_mod
 from .system import network
 from .ai import approval as ai_approval
-from .version import VERSION
+from . import updates
+from .version import AUTH_PROTOCOL, VERSION
 
 PKG_DIR = Path(__file__).resolve().parent
 QML_DIR = PKG_DIR / "qml"
@@ -113,8 +114,13 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
     raw_notifs = desk.phone_notifications() if has_paired else []
     notifs = raw_notifs.get("notifications") if isinstance(raw_notifs, dict) else (raw_notifs if isinstance(raw_notifs, list) else [])
     cfg = config.load_user_config()
+    updates.maybe_check_async()  # no-op unless enabled and the 24 h cache is stale
     return {
         "ok": True,
+        "update": updates.status(),
+        "app_compat": updates.app_compat_warnings(
+            desk.phone_app_versions(), {d["device_id"]: d.get("name", "") for d in devices}
+        ),
         "daemon": {
             "running": bool(st.get("running")),
             "pid": pid if st.get("running") else None,
@@ -123,13 +129,13 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "ips": st.get("lan_ips") or st.get("ips") or [],
             "fingerprint": st.get("cert_sha256") or st.get("tls_fingerprint") or st.get("fingerprint") or "",
             "version": VERSION,
-            "auth_protocol": 2,
+            "auth_protocol": AUTH_PROTOCOL,
         },
         "about": {
             "app_name": "HyprLink Desktop",
             "version": VERSION,
             "build_tag": _build_tag(),
-            "auth_protocol": 2,
+            "auth_protocol": AUTH_PROTOCOL,
             "license": "GPL-3.0-or-later",
             "author": "Raphael Matjeschk",
             "repo_url": "https://github.com/huhncares-cmd/hyprlink-desktop",
@@ -158,6 +164,7 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "vault_ttl": config.vault_session_ttl(),
             "vault_idle_timeout": config.vault_idle_timeout(),
             "discovery": config.discovery_enabled(),
+            "update_check": updates.enabled(),
             "bind_host": config.bind_host(),
             "bind_exposure": network.bind_exposure(config.bind_host()),
             "bind_candidates": network.bind_candidates(),
@@ -453,6 +460,17 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
         lambda v: {"ok": True, "discovery": v, "message": "LAN auto-discovery enabled" if v else "LAN auto-discovery disabled"}
     )(config.set_discovery_enabled(bool(b.get("enabled")))),
     "set_bind_host": _act_set_bind_host,
+    "set_update_check": lambda b: (
+        lambda v: (
+            updates.maybe_check_async(force=True) if v else None,
+            {"ok": True, "update_check": v, "message": "Update check enabled" if v else "Update check disabled (no requests to GitHub)"},
+        )[1]
+    )(updates.set_enabled(bool(b.get("enabled")))),
+    "update_check_now": lambda _: {"ok": updates.maybe_check_async(force=True) or True, "message": "Checking for updates…"},
+    "update_later": lambda _: {"ok": True, "update": updates.snooze(), "message": "Reminder postponed for 24 h"},
+    "update_ignore": lambda _: (
+        lambda r: {"ok": bool(r.get("ok")), "update": r, "message": "Version ignored" if r.get("ok") else r.get("error", "")}
+    )(updates.ignore()),
     "lock_vault": _act_lock_vault,
     "clear_notifications": lambda _: (desk.clear_phone_notifications(), {"ok": True, "message": "Notifications cleared"})[1],
     "set_shared_dir": _act_set_shared_dir,

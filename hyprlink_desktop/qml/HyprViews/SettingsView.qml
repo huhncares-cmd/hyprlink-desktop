@@ -530,6 +530,32 @@ Flickable {
 
                 RowDivider {}
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Check for Updates"
+                            font.family: Theme.fontSans; font.pixelSize: 13; font.weight: Font.Medium; color: Theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Once a day, asks GitHub for the newest release tag (no identifiers sent, nothing installed)"
+                            font.family: Theme.fontSans; font.pixelSize: 11; color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                    StudioSwitch {
+                        checked: Api.settings.update_check !== false
+                        onToggled: (v) => Api.runAction("set_update_check", { enabled: v })
+                    }
+                }
+
+                RowDivider {}
+
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 8
