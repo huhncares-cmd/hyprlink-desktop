@@ -4,7 +4,7 @@ The update check reads AUTH_PROTOCOL and MIN_APP_VERSION from this file of the n
 tag (parsed with `ast`, never executed), so keep them plain literal assignments.
 """
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 SERVICE_ID = "quickshell-ai-mobile-bridge"  # Kept for protocol backwards compatibility with HyprLink Android discovery
 APP_NAME = "hyprlink-desktop"
 
