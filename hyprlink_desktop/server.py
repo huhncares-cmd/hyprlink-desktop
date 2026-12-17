@@ -595,6 +595,49 @@ def start_daemon(force: bool = False) -> dict:
     return bridge_info()
 
 
+def is_bridge_process(pid: int) -> bool:
+    """True only for a live HyprLink bridge daemon (`--serve` / `serve`) owned by this user.
+
+    The PID file can outlive its daemon (crash, SIGKILL), and PIDs are recycled: without this
+    check `stop` could SIGTERM whatever unrelated process inherited the number.
+    """
+    if pid <= 1 or pid == os.getpid():
+        return False
+    proc = Path(f"/proc/{pid}")
+    try:
+        if proc.stat().st_uid != os.getuid():
+            return False
+        argv = [a.decode("utf-8", "replace") for a in (proc / "cmdline").read_bytes().split(b"\0") if a]
+    except OSError:
+        return False
+    serves = "--serve" in argv or "serve" in argv
+    is_hyprlink = any(
+        a == "hyprlink_desktop" or os.path.basename(a) in ("hyprlink", "hyprlink_desktop") for a in argv
+    )
+    return serves and is_hyprlink
+
+
+def _signal_bridge(pid: int, sig: int) -> bool:
+    """Signals `pid` only if it is the bridge; a pidfd pins the checked process against PID reuse."""
+    try:
+        pidfd = os.pidfd_open(pid) if hasattr(os, "pidfd_open") else -1
+    except OSError:
+        return False
+    try:
+        if not is_bridge_process(pid):
+            return False
+        if pidfd >= 0:
+            signal.pidfd_send_signal(pidfd, sig)
+        else:
+            os.kill(pid, sig)
+        return True
+    except OSError:
+        return False
+    finally:
+        if pidfd >= 0:
+            os.close(pidfd)
+
+
 def stop_daemon(disable: bool = True) -> dict:
     cfg = sec.load_config()
     if disable:
@@ -602,13 +645,14 @@ def stop_daemon(disable: bool = True) -> dict:
         sec.save_config(cfg)
     pid_file = qc.runtime_path("bridge.pid")
     try:
-        os.kill(int(pid_file.read_text().strip()), signal.SIGTERM)
+        pid = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        pid = 0
+    if pid and _signal_bridge(pid, signal.SIGTERM):
         for _ in range(20):
             if not is_running(int(cfg.get("port", sec.DEFAULT_PORT)), _local_connect_host(cfg)):
                 break
             time.sleep(0.1)
-    except (OSError, ValueError):
-        pass
     pid_file.unlink(missing_ok=True)
     return bridge_info()
 
