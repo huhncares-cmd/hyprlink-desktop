@@ -32,10 +32,6 @@ class SystemdUnitTests(unittest.TestCase):
         self.assertEqual(service.get("ExecStart"), "/usr/bin/hyprlink serve")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class VersionDriftTests(unittest.TestCase):
     """Every hard-coded version must follow hyprlink_desktop/version.py."""
 
@@ -71,3 +67,38 @@ class VersionDriftTests(unittest.TestCase):
         self.assertIsNotNone(sha_pkgbuild)
         self.assertIsNotNone(sha_srcinfo)
         self.assertEqual(sha_pkgbuild.group(1), sha_srcinfo.group(1))
+
+
+class AurHelperPackagingTests(unittest.TestCase):
+    """Clipboard helpers are compiled at package build time, never on a user's machine."""
+
+    def setUp(self):
+        self.pkgbuild = (ROOT / "packaging" / "aur" / "PKGBUILD").read_text(encoding="utf-8")
+        self.srcinfo = (ROOT / "packaging" / "aur" / ".SRCINFO").read_text(encoding="utf-8")
+
+    def test_package_builds_and_installs_the_helpers(self):
+        self.assertIn('python -m hyprlink_desktop.clipboard --build-helpers "$srcdir/helpers"', self.pkgbuild)
+        self.assertIn('install -Dm755 -t "$pkgdir/usr/lib/hyprlink-desktop" "$srcdir"/helpers/wl-clip-*', self.pkgbuild)
+
+    def test_install_dir_matches_runtime_lookup(self):
+        from hyprlink_desktop import clipboard
+
+        self.assertEqual(clipboard.SYSTEM_HELPER_DIR, Path("/usr/lib/hyprlink-desktop"))
+
+    def test_native_binaries_mean_no_arch_any(self):
+        self.assertNotIn("arch=('any')", self.pkgbuild)
+        self.assertIn("arch = x86_64", self.srcinfo)
+        self.assertIn("arch = aarch64", self.srcinfo)
+
+    def test_srcinfo_lists_every_pkgbuild_dependency(self):
+        import re
+
+        for kind in ("depends", "makedepends", "optdepends"):
+            block = re.search(rf"(?ms)^{kind}=\((.*?)^\)", self.pkgbuild)
+            self.assertIsNotNone(block, kind)
+            for entry in re.findall(r"'([^']+)'", block.group(1)):
+                self.assertIn(f"\t{kind} = {entry}\n", self.srcinfo, f"{kind} {entry!r} missing in .SRCINFO")
+
+
+if __name__ == "__main__":
+    unittest.main()
