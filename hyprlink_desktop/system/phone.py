@@ -515,6 +515,63 @@ def _ensure_adb_serial() -> str:
     return _connect_wireless_adb_sync(str(st.get("ip") or ""))
 
 
+# While the mirror is open the phone must not fall asleep: on battery `--stay-awake` does nothing,
+# so after the normal timeout (often 30 s) the phone locked itself and the scrcpy window froze.
+# `--screen-off-timeout` only raises the timeout while scrcpy runs; the scrcpy server on the phone
+# restores the old value when it exits, even if the client is killed. It stays bounded on purpose:
+# scrcpy input counts as user activity, so the phone stays awake while it is used from the PC and
+# still locks itself once nobody has touched it for this long.
+SCRCPY_SCREEN_OFF_TIMEOUT = 600
+
+# The mirror keeps the phone unlocked, so it must never outlive the desktop session's lock:
+# the watcher ends scrcpy as soon as the desktop locks, and `--power-off-on-close` then turns the
+# phone screen off, which locks it again. Arguments: serial, window title, package, mode, timeout.
+_SCRCPY_SCRIPT = r"""
+serial=$1 title=$2 pkg=$3 mode=$4 timeout=$5
+desktop_locked() {
+    pidof hyprlock >/dev/null 2>&1 && return 0
+    [ "$(loginctl show-session auto -p LockedHint --value 2>/dev/null)" = yes ]
+}
+mirror() {
+    scrcpy -s "$serial" --window-title="$title" --stay-awake --power-off-on-close \
+        --screen-off-timeout="$timeout" "$@" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if desktop_locked; then
+            kill "$pid" 2>/dev/null
+            wait "$pid"
+            exit 0
+        fi
+        sleep 2
+    done
+    wait "$pid"
+}
+case "$mode" in
+    app)
+        adb -s "$serial" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
+        mirror --start-app="$pkg" && exit 0
+        adb -s "$serial" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+        mirror
+        ;;
+    wake)
+        adb -s "$serial" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
+        mirror
+        ;;
+    *)
+        mirror
+        ;;
+esac
+"""
+
+
+def _desktop_locked() -> bool:
+    res = qc.run(["pidof", "hyprlock"])
+    if res and res.returncode == 0:
+        return True
+    res = qc.run(["loginctl", "show-session", "auto", "-p", "LockedHint", "--value"])
+    return bool(res and res.returncode == 0 and res.stdout.strip() == "yes")
+
+
 def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool = False) -> dict:
     pkg = (package or "").strip()
     if pkg and not _ANDROID_PKG_RE.fullmatch(pkg):
@@ -522,6 +579,9 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
     if not shutil.which("scrcpy"):
         qc.notify("scrcpy not installed", "Install scrcpy to mirror your phone screen.")
         return {"ok": False, "error": "scrcpy is not installed"}
+
+    if _desktop_locked():
+        return {"ok": False, "error": "Desktop is locked", "action_message": "Unlock the desktop to mirror the phone"}
 
     serial = _ensure_adb_serial()
     if not serial:
@@ -535,35 +595,12 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
 
     label = (app_name or pkg or "Phone").strip()
     title = f"HyprLink · {label}"
-    env = qc.wayland_env()
-
-    if pkg and not open_via_phone:
-        open_app_script = (
-            'adb -s "$1" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1; '
-            'scrcpy -s "$1" --window-title="$2" --start-app="$3" --stay-awake && exit 0; '
-            'adb -s "$1" shell monkey -p "$3" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; '
-            'exec scrcpy -s "$1" --window-title="$2" --stay-awake'
-        )
-        subprocess.Popen(
-            ["sh", "-c", open_app_script, "_", serial, title, pkg],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    elif open_via_phone:
-        wake_mirror = (
-            'adb -s "$1" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1; '
-            'exec scrcpy -s "$1" --window-title="$2" --stay-awake'
-        )
-        subprocess.Popen(
-            ["sh", "-c", wake_mirror, "_", serial, title],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    else:
-        subprocess.Popen(
-            ["scrcpy", "-s", serial, f"--window-title={title}", "--stay-awake"],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+    # Modes: "app" = scrcpy starts the app itself; "wake" = the phone already opened it; "" = plain mirror.
+    mode = "app" if pkg and not open_via_phone else ("wake" if open_via_phone else "")
+    subprocess.Popen(
+        ["sh", "-c", _SCRCPY_SCRIPT, "_", serial, title, pkg if mode == "app" else "", mode, str(SCRCPY_SCREEN_OFF_TIMEOUT)],
+        env=qc.wayland_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
     return phone_status(f"Opening {label} via scrcpy")
