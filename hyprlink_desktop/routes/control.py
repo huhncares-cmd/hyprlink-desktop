@@ -32,12 +32,14 @@ def media(r: Request):
 @route("GET", "/api/v1/media/wait", access="device", capability="media.wait", touch_vault=False)
 def media_wait(r: Request):
     battery, charging = r.q("battery"), r.q("charging").lower()
-    if battery.isdigit() or charging in ("1", "true", "0", "false") or r.q("model"):
+    if battery.isdigit() or charging in ("1", "true", "0", "false") or r.q("model") or r.q("app_version"):
         desk.update_phone(
             ip=r.ip,
             name=r.q("model"),
             battery=int(battery) if battery.isdigit() else None,
             charging={"1": True, "true": True, "0": False, "false": False}.get(charging),
+            device_id=r.auth.device_id,
+            app_version=r.q("app_version")[:16],
         )
     if sec.list_devices() and pol.feature_allowed(r.auth, "scrcpy"):
         desk.maybe_autoconnect_adb(r.ip, trusted=True)

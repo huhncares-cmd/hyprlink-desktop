@@ -19,6 +19,7 @@ from . import common as qc
 from . import config
 from . import desktop as desk
 from . import security as sec
+from . import updates
 from .system import network
 from .version import VERSION
 
@@ -230,6 +231,14 @@ class HyprLinkTray:
             rows.append(item(3, "Enable Virtual Input (/dev/uinput)…", icon="input-keyboard"))
         if network.bind_exposure(config.bind_host()) == "all":
             rows.append(item(4, "Reachable on all networks – restrict…", icon="dialog-warning"))
+        upd = updates.status()
+        if upd["show_banner"]:
+            label = f"Update available: v{upd['latest']}"
+            if upd["important"]:
+                label += " – update app too"
+            rows.append(item(5, label, icon="software-update-available"))
+        if has_paired and self._app_compat():
+            rows.append(item(6, "Phone app too old for this desktop – update it", icon="dialog-warning"))
         rows.extend([
             sep(10),
             item(11, "Open HyprLink", icon="preferences-system"),
@@ -285,6 +294,12 @@ class HyprLinkTray:
                 self._bump_layout()
             elif item_id == 4:
                 _launch_gui("--page=settings")
+            elif item_id == 5:
+                url = updates.status().get("url") or ""
+                if url.startswith("https://github.com/"):
+                    qc.run(["xdg-open", url], timeout=5)
+            elif item_id == 6:
+                _launch_gui("--page=overview")
             elif item_id == 12:
                 _launch_gui("--send-file")
             elif item_id == 13:
@@ -466,9 +481,15 @@ class HyprLinkTray:
         except Exception as exc:
             logger.debug("StatusNotifierWatcher registration failed: %s", exc)
 
+    def _app_compat(self) -> list[dict]:
+        names = {d["device_id"]: d.get("name", "") for d in sec.list_devices()}
+        return updates.app_compat_warnings(desk.phone_app_versions(), names)
+
     def _periodic_refresh(self) -> bool:
         try:
-            summary = self._phone_summary()
+            updates.maybe_check_async()  # no-op unless enabled and the 24 h cache is stale
+            upd = updates.status()
+            summary = (self._phone_summary(), upd["show_banner"], upd["latest"], bool(self._app_compat()))
             if summary != self._last_summary:
                 self._last_summary = summary
                 self._bump_layout()

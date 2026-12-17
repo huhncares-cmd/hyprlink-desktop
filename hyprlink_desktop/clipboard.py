@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -225,46 +226,82 @@ int main(int argc, char **argv) {
 """
 
 
+# Packaged builds ship the helpers precompiled here (see packaging/aur/PKGBUILD), so a normal
+# install never needs gcc at runtime; the runtime build below is only the fallback for checkouts.
+SYSTEM_HELPER_DIR = Path("/usr/lib/hyprlink-desktop")
+_WLR_PROTOCOL_XML = (
+    Path("/usr/share/wlr-protocols/unstable/wlr-data-control-unstable-v1.xml"),
+    Path("/usr/share/qt6/wayland/protocols/wlr-data-control/wlr-data-control-unstable-v1.xml"),
+)
+
+
+def helper_filename(name: str, src: str) -> str:
+    """Helper file name; the source hash in it ties every binary to the exact C code it runs."""
+    return f"{name}-{hashlib.sha256(src.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _trusted_system_helper(path: Path) -> bool:
+    """A packaged helper must be a regular root-owned file nobody else can rewrite."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not (st.st_mode & 0o022) and os.access(path, os.X_OK)
+
+
+def compile_wlr_helper(name: str, src: str, out_dir: Path) -> Path | None:
+    """Compiles one wlr-data-control helper into `out_dir` (atomically); None if tools are missing."""
+    xml = next((p for p in _WLR_PROTOCOL_XML if p.exists()), None)
+    if not xml or not shutil.which("wayland-scanner") or not shutil.which("gcc"):
+        return None
+    binary = out_dir / helper_filename(name, src)
+    build = Path(qc.private_dir(out_dir / f".build-{name}-{os.getpid()}-{secrets.token_hex(3)}"))
+    try:
+        subprocess.run(["wayland-scanner", "client-header", str(xml), str(build / "wlr-dc.h")], check=True, timeout=5)
+        subprocess.run(["wayland-scanner", "private-code", str(xml), str(build / "wlr-dc.c")], check=True, timeout=5)
+        (build / "main.c").write_text(src, encoding="utf-8")
+        tmp_bin = build / f"{name}.bin"
+        subprocess.run(
+            ["gcc", "-O2", str(build / "main.c"), str(build / "wlr-dc.c"), "-lwayland-client", "-o", str(tmp_bin)],
+            check=True,
+            timeout=20,
+        )
+        # Packaged helpers are world-executable system files; runtime-built ones stay private.
+        os.chmod(tmp_bin, 0o700 if out_dir == config.runtime_dir() else 0o755)
+        os.replace(tmp_bin, binary)
+        return binary
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        shutil.rmtree(build, ignore_errors=True)
+
+
 def _build_wlr_tool(name: str, src: str) -> str | None:
+    packaged = SYSTEM_HELPER_DIR / helper_filename(name, src)
+    if _trusted_system_helper(packaged):
+        return str(packaged)
     # The source hash is part of the cached name, so an updated helper (e.g. a security fix in
     # the C code) is rebuilt instead of reusing a stale binary from the tmpfs runtime dir.
-    binary = qc.runtime_path(f"{name}-{hashlib.sha256(src.encode('utf-8')).hexdigest()[:12]}")
+    binary = qc.runtime_path(helper_filename(name, src))
     if binary.exists():
         return str(binary)
     with _WLR_BUILD_LOCK:
         if binary.exists():
             return str(binary)
-        xml = next(
-            (
-                p
-                for p in (
-                    Path("/usr/share/wlr-protocols/unstable/wlr-data-control-unstable-v1.xml"),
-                    Path("/usr/share/qt6/wayland/protocols/wlr-data-control/wlr-data-control-unstable-v1.xml"),
-                )
-                if p.exists()
-            ),
-            None,
-        )
-        if not xml or not shutil.which("wayland-scanner") or not shutil.which("gcc"):
-            return None
-        build = Path(qc.private_dir(config.runtime_dir() / f"wl-build-{name}-{os.getpid()}"))
-        try:
-            subprocess.run(["wayland-scanner", "client-header", str(xml), str(build / "wlr-dc.h")], check=True, timeout=5)
-            subprocess.run(["wayland-scanner", "private-code", str(xml), str(build / "wlr-dc.c")], check=True, timeout=5)
-            (build / "main.c").write_text(src, encoding="utf-8")
-            tmp_bin = build / f"{name}.bin"
-            subprocess.run(
-                ["gcc", "-O2", str(build / "main.c"), str(build / "wlr-dc.c"), "-lwayland-client", "-o", str(tmp_bin)],
-                check=True,
-                timeout=20,
-            )
-            os.chmod(tmp_bin, 0o700)
-            os.replace(tmp_bin, binary)
-            return str(binary)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        finally:
-            shutil.rmtree(build, ignore_errors=True)
+        built = compile_wlr_helper(name, src, config.runtime_dir())
+        return str(built) if built else None
+
+
+def build_packaged_helpers(out_dir: Path) -> list[Path]:
+    """Build-time entry point for distro packages: compiles every helper into `out_dir`."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    built = []
+    for name, src in (("wl-clip-read2", _WLR_PASTE_SRC), ("wl-clip-write2", _WLR_COPY_SRC)):
+        path = compile_wlr_helper(name, src, out_dir)
+        if path is None:
+            raise RuntimeError(f"could not build {name}: needs gcc, wayland-scanner and the wlr-data-control XML")
+        built.append(path)
+    return built
 
 
 def _clip_reader() -> str | None:
@@ -678,3 +715,13 @@ def clipboard_live_state() -> dict:
     else:
         item.pop("path", None)
     return {"seq": _CLIP_SEQ, "source": _CLIP_SOURCE, **item}
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) == 3 and sys.argv[1] == "--build-helpers":
+        for helper in build_packaged_helpers(Path(sys.argv[2])):
+            print(helper.name)
+    else:
+        sys.exit("usage: python -m hyprlink_desktop.clipboard --build-helpers OUT_DIR")

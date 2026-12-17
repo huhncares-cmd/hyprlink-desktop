@@ -31,7 +31,7 @@ Linux password authentication has been completely removed from network login and
 
 ## 3. Separate Device Authentication & Vault Authentication
 
-- **Device Authentication (`POST /api/v1/auth/challenge` + `POST /api/v1/auth/device`):** Uses `purpose="device"` challenges verified exclusively against `device_public_key`. Issues opaque high-entropy `hl_dev_...` tokens (7-day lifetime, seamless silent Device Key re-authentication on expiry) stored as SHA-256 hashes in server-side `sessions.json` (`0600`).
+- **Device Authentication (`POST /api/v1/auth/challenge` + `POST /api/v1/auth/device`):** Uses `purpose="device"` challenges verified exclusively against `device_public_key`. Issues opaque high-entropy `hl_dev_...` tokens (7-day lifetime, seamless silent Device Key re-authentication on expiry by the app and its background services, see §5) stored as SHA-256 hashes in server-side `sessions.json` (`0600`).
 - **Global session sign-out vs. device revocation:** `POST /api/v1/auth/logout` with `{"everywhere": true}` acts as an intentional fast panic-logout: any paired device can immediately invalidate **all** active regular sessions, Vault sessions, and remote terminals across every paired device without deleting paired identities; permanent device unpairing always requires `POST /api/v1/vault/revoke` (`vault_always`) or Desktop Settings. *Design decision:* this deliberately needs no Vault. The action can only take access away (no data is returned and no privilege is gained), paired devices keep their identity and silently re-authenticate with their device key, every use is written to the audit log, and all paired devices belong to the one desktop user who approved them. Requiring the Vault would block the panic button exactly when it matters (Vault locked, biometrics unavailable). The cost, interrupting other devices' terminal and Vault sessions, is accepted.
 - **Vault Authentication (`POST /api/v1/vault/challenge` + `POST /api/v1/vault/unlock`):** Uses `purpose="vault"` challenges verified exclusively against `vault_public_key` after Android biometric confirmation. Issues opaque `hl_vlt_...` tokens strictly bound to the calling `device_id`, with:
   - Configurable maximum session lifetime (default **30 min**, configurable in Desktop Settings: `15m` / `30m` / `1h`)
@@ -57,6 +57,7 @@ Every HTTP endpoint, SSE/MJPEG stream, long-poll (`/api/v1/live`, `/api/v1/media
 
 - **Instant per-device revocation:** Revoking one device (`Overview → Revoke` or `hyprlink devices revoke <id>`) deletes its record and immediately purges all regular sessions, all Vault sessions, and any pending challenges for that device — without affecting other paired devices.
 - **Encrypted Android storage & in-memory Vault forwarding:** Background services (`DesktopMediaService`, `PhoneNotificationListener`, `BootReceiver`) never store Bearer tokens in plaintext `SharedPreferences`; Device Tokens are encrypted via `SecureStore` (AES-256-GCM backed by `AndroidKeyStore`). Active Vault tokens are kept **strictly in memory** (never persisted to disk) and forwarded via `X-Vault-Token` while unlocked; notifications received while the Vault is locked are coalesced briefly in memory (max 10 items, 10 min, removed immediately if dismissed on phone) and flushed once the user unlocks the Vault.
+- **Background session renewal (`DeviceReauth`):** When the desktop answers `401` (session expired, "sign out everywhere"), the media and notification services run the same Device Key challenge-response as the app instead of silently stopping. They use only the non-biometric Device Key (never the Vault Key), only the pinned desktop (`BridgeHttp` refuses unpinned or non-HTTPS URLs), at most once per 20 s, and never after an intentional sign-out: an empty stored token means "signed out", and a token minted while the user signed out is revoked on the desktop instead of stored (compare-and-set under the same lock as sign-out). Only a `401`/`device_unknown` from the auth endpoints, meaning the device was revoked, wipes the stored credentials. Network errors and rate limits just back off.
 
 ---
 
@@ -75,3 +76,21 @@ Every HTTP endpoint, SSE/MJPEG stream, long-poll (`/api/v1/live`, `/api/v1/media
 ## 7. Scoped Rate Limiting (Anti-DoS)
 
 Rate limiting in `security.RateLimiter` is strictly isolated per `(operation, ip)` and `(operation, device_id)` with bounded memory eviction and **no global lockout counter** — preventing an attacker from exhausting a shared budget to lock out legitimate paired devices.
+
+## 8. Outbound Connections & Update Check
+
+The bridge itself never initiates connections to the internet. The only outbound requests come from the **opt-out update check** in the desktop app and tray (`hyprlink_desktop/updates.py`):
+
+- At most once per 24 h (shared cache with a cross-process lock; offline it stays silent and retries after 3 h): `GET https://api.github.com/repos/huhncares-cmd/hyprlink-desktop/tags` and `GET https://raw.githubusercontent.com/.../<tag>/hyprlink_desktop/version.py`.
+- Certificate verification on, **no redirects**, 256 KiB response cap, a generic `hyprlink-desktop/<version>` User-Agent; no device IDs, hostnames or usage data are sent.
+- Only strict `vX.Y.Z` tags count. The fetched `version.py` is parsed with `ast` for three literal constants (`VERSION`, `AUTH_PROTOCOL`, `MIN_APP_VERSION`) and **never executed**. Nothing is downloaded or installed; *View* opens only a GitHub compare URL built from validated version strings.
+- **Settings → Check for Updates** turns it off completely (`"update_check": false`).
+
+Paired phones report their app version (`app_version`, strict `x.y.z`, stored per paired device and capped at 8) on `/api/v1/live` and `/api/v1/media/wait`. `/api/v1/live` returns `desktop_version`, `auth_protocol` and `min_app_version` to authenticated devices only, so both sides can warn about mismatches. Unknown versions (older apps or desktops) are never treated as a mismatch.
+
+## 9. Local Process & Helper Hardening
+
+- **Remote terminal isolation:** Each PTY shell runs in its own session with the PTY as controlling terminal (`setsid --ctty`, falling back to `start_new_session`). The daemon waits until the child really leads its own session before it ever signals the process group, and refuses to `killpg` its own group, so ending a terminal can never signal the bridge.
+- **`hyprlink stop`:** Before signalling, the PID from the state file is checked to be a bridge process of the same user (`/proc` uid and argv). The signal is sent through a `pidfd`, so a recycled PID is never hit.
+- **Wayland clipboard helpers:** Packaged installs use root-owned, non-writable `wl-clip-*` helpers from `/usr/lib/hyprlink-desktop/` (built during `makepkg`). Only when they are missing (git checkout) are helpers compiled into the private per-user cache, keyed by the SHA-256 of their source.
+- **Reproducible Android builds:** The app pins Flutter (`pubspec.yaml`) and the NDK, and CI, release workflow and the F-Droid recipe all read the same pins, so F-Droid can verify the GitHub release APK byte for byte (`AllowedAPKSigningKeys`).

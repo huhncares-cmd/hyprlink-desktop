@@ -26,6 +26,8 @@ import sys
 import threading
 from pathlib import Path
 
+from .version import AUTH_PROTOCOL
+
 HOME = Path.home()
 XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or (HOME / ".config"))
 XDG_DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or (HOME / ".local" / "share"))
@@ -609,7 +611,7 @@ def capabilities() -> dict:
         "vault_ttl": vault_session_ttl(),
         "vault_idle_timeout": vault_idle_timeout(),
         "policy_epoch": policy_epoch(),
-        "auth_protocol": 2,
+        "auth_protocol": AUTH_PROTOCOL,
         "discovery": discovery_enabled(),
         "modules": mods,
     }

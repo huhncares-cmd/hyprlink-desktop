@@ -78,7 +78,18 @@ def _phone_state() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def update_phone(ip: str = "", name: str = "", battery: int | None = None, charging: bool | None = None) -> None:
+_APP_VERSION_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}$")
+
+
+def update_phone(
+    ip: str = "",
+    name: str = "",
+    battery: int | None = None,
+    charging: bool | None = None,
+    *,
+    device_id: str = "",
+    app_version: str = "",
+) -> None:
     with _PHONE_LOCK:
         st = _phone_state()
         if ip and not ip.startswith("127."):
@@ -89,8 +100,21 @@ def update_phone(ip: str = "", name: str = "", battery: int | None = None, charg
             st["battery"] = battery
         if charging is not None:
             st["charging"] = charging
+        # HyprLink app version per paired device (strict x.y.z only), for the compatibility check.
+        if device_id and device_id != "__local__" and _APP_VERSION_RE.match(app_version or ""):
+            versions = st.get("app_versions") if isinstance(st.get("app_versions"), dict) else {}
+            versions[device_id] = {"version": app_version, "seen": int(time.time())}
+            # Bounded: keep the 8 most recently seen devices.
+            st["app_versions"] = dict(sorted(versions.items(), key=lambda kv: -int(kv[1].get("seen", 0)))[:8])
         st["last_seen"] = int(time.time())
         qc.write_json(_phone_path(), st)
+
+
+def phone_app_versions() -> dict:
+    """{device_id: {"version", "seen"}} as reported by the paired phones."""
+    with _PHONE_LOCK:
+        versions = _phone_state().get("app_versions")
+    return versions if isinstance(versions, dict) else {}
 
 
 def _queue_push(key: str, value) -> None:

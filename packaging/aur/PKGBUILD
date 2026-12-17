@@ -1,9 +1,10 @@
 # Maintainer: Raphael Matjeschk <https://github.com/huhncares-cmd>
 pkgname=hyprlink-desktop
-pkgver=2.3.0
+pkgver=2.4.0
 pkgrel=1
-pkgdesc="Authenticated HTTPS/TLS desktop bridge, CLI, and Qt6/QML app for Hyprland and HyprLink Android"
-arch=('any')
+pkgdesc="TLS-pinned bridge, CLI and Qt6 app linking Hyprland to the HyprLink Android app"
+# Not 'any': the wlr-data-control clipboard helpers are compiled C binaries.
+arch=('x86_64' 'aarch64')
 url="https://github.com/huhncares-cmd/hyprlink-desktop"
 license=('GPL-3.0-or-later')
 install=hyprlink-desktop.install
@@ -11,6 +12,8 @@ depends=(
   'python'
   'python-cryptography'
   'python-gobject'
+  'hyprland'
+  'wayland'
   'qt6-declarative'
   'qt6-wayland'
   'qt6-svg'
@@ -23,11 +26,18 @@ depends=(
   'wl-clipboard'
 )
 optdepends=(
+  'xdg-utils: open files and links sent from the phone'
+  'zenity: reply dialog for phone notifications and the send-file picker'
+  'kdialog: alternative reply dialog and file picker'
+  'rofi: alternative reply prompt for phone notifications'
+  'kdeconnect: push text and links to KDE Connect devices'
+  'polkit: one-click /dev/uinput setup (hyprlink --setup-uinput)'
   'python-pillow: resize desktop screen captures for the built-in AI assistant'
   'brightnessctl: fallback display brightness control'
   'avahi: mDNS discovery for one-click Wireless ADB pairing'
 )
 makedepends=(
+  'qt6-base'
   'python-build'
   'python-installer'
   'python-setuptools'
@@ -39,11 +49,15 @@ sha256sums=('d598e387d20c59545bb5d88f5867857de22a99a188e9fc3786ad484d620acdba')
 build() {
   cd "$srcdir/${pkgname}-${pkgver}"
   python -m build --wheel --no-isolation
+  # Native clipboard helpers, built here so no install ever compiles code at runtime.
+  # (wayland-scanner from 'wayland', protocol XML from 'qt6-base', gcc from base-devel)
+  python -m hyprlink_desktop.clipboard --build-helpers "$srcdir/helpers"
 }
 
 package() {
   cd "$srcdir/${pkgname}-${pkgver}"
   python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm755 -t "$pkgdir/usr/lib/hyprlink-desktop" "$srcdir"/helpers/wl-clip-*
   install -Dm644 packaging/systemd/hyprlink.service "$pkgdir/usr/lib/systemd/user/hyprlink.service"
   install -Dm644 packaging/desktop/hyprlink.desktop "$pkgdir/usr/share/applications/hyprlink.desktop"
   install -Dm644 packaging/udev/70-hyprlink-uinput.rules "$pkgdir/usr/lib/udev/rules.d/70-hyprlink-uinput.rules"
