@@ -734,7 +734,7 @@ def _generate_tls_pair(cert: Path, key: Path) -> None:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import NameOID
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
     safe_host = "".join(c for c in socket.gethostname() if c.isalnum() or c in "-._")[:48] or "desktop"
     private_key = ec.generate_private_key(ec.SECP256R1())
@@ -748,7 +748,10 @@ def _generate_tls_pair(cert: Path, key: Path) -> None:
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - dt.timedelta(minutes=5))
         .not_valid_after(now + dt.timedelta(days=3650))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        # A plain server certificate: even if someone adds it to a trust store, its key must
+        # not be able to issue certificates for other hosts.
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(private_key.public_key()), critical=False)
         .sign(private_key, hashes.SHA256())
     )

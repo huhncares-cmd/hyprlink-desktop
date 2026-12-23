@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest import mock
 
+from cryptography import x509
 
 from hyprlink_desktop import policy as pol
 from hyprlink_desktop import security as sec
@@ -86,6 +87,12 @@ class AuditAndCertificateTests(IsolatedEnvTestCase):
         self.assertIn("'n59'", lines[-1])
         numbers = [int(line.rsplit("'n", 1)[1].rstrip("'")) for line in lines]
         self.assertEqual(numbers, list(range(numbers[0], 60)), "no event may get lost while rotating")
+
+    def test_new_certificate_cannot_sign_others_and_an_existing_one_is_kept(self):
+        cert_path, _, fingerprint = sec.ensure_tls()
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+        self.assertFalse(cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca)
+        self.assertEqual(sec.ensure_tls()[2], fingerprint)
 
 
 class AdbDeviceChoiceTests(IsolatedEnvTestCase):
