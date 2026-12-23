@@ -9,4 +9,10 @@ while read -r _local sha remote _remote_sha; do
         refs/heads/dev|refs/heads/main|refs/tags/v*) needed=1 ;;
     esac
 done
-[[ -z "${needed:-}" ]] || exec "$(git rev-parse --show-toplevel)/scripts/ci.sh"
+[[ -n "${needed:-}" ]] || exit 0
+root="$(git rev-parse --show-toplevel)"
+# Git exports GIT_DIR to hooks. Tools that call git for their own checkout (Flutter does) would
+# otherwise read and write this repository.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+exec "$root/scripts/ci.sh"
