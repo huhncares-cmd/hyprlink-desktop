@@ -126,7 +126,7 @@ Once a day the desktop app asks GitHub for the newest `vX.Y.Z` tag and shows **U
 
 ### Android App
 
-Build and install [**HyprLink**](https://github.com/huhncares-cmd/hyprlink) on your phone from source (see the build instructions in its README). Open the app on the same Wi-Fi network — it discovers your desktop automatically over LAN UDP (`:8766`).
+Install the signed APK of [**HyprLink**](https://github.com/huhncares-cmd/hyprlink) from its latest [release](https://github.com/huhncares-cmd/hyprlink/releases), or build it from source (see its README). Open the app on the same Wi-Fi network — it discovers your desktop automatically over LAN UDP (`:8766`).
 
 ## CLI reference
 
@@ -144,29 +144,33 @@ hyprlink devices list             # List paired devices & hardware security leve
 hyprlink devices revoke <id>      # Immediately revoke one device & all its sessions
 hyprlink --vault-lock             # Lock all active Vault sessions immediately
 
-hyprlink ai on | off | toggle     # Show or hide the AI Assistant tab on the phone (off by default)
+hyprlink ai on | off | toggle     # Assistant in the desktop app, on the phone and in the bar (off by default)
 hyprlink phone status | scrcpy    # Connected phone info or launch scrcpy
 hyprlink clipboard list           # Desktop clipboard history
 ```
 
 ## Quickshell integration hooks (`~/.config/hyprlink/config.json`)
 
-Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant disabled until toggled on in Settings. The hooks below connect `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) (`./stow_all.sh quickshell hyprlink`) to integrate the Quickshell bar, live wallpaper palette sync, calendar, and docked AI sidebar.
+Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant disabled until toggled on in Settings; while it is off, neither the desktop app nor the phone nor the bar shows it. The hooks below connect `hyprlink-desktop` with [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) (`./stow_all.sh quickshell hyprlink`) to integrate the Quickshell bar, live wallpaper palette sync, calendar, and docked AI sidebar.
 
 When `config.json` is a symlink (as created by `stow`), HyprLink treats it as read-only: settings changed in the app, tray, CLI or from the phone (Vault policy, module toggles, bind address, …) are stored in `~/.config/hyprlink/config.local.json` (mode 0600), which overrides the linked file key by key. Runtime security state therefore never ends up in your dotfiles repository. All config writers share a cross-process lock.
 
 ```json
 {
-  "port": 8765,
+  "data_dir": "$HOME/.local/share/quickshell-ai",
+  "runtime_dir": "$XDG_RUNTIME_DIR/quickshell-ai",
   "hyprland_mode": "auto",
   "tray_icon": false,
-  "ai_enabled": false,
-  "ai_agent": "$HOME/.config/quickshell/ai-agent.py",
   "calendar_agent": "$HOME/.config/quickshell/calendar-agent.py",
   "palette_path": "$HOME/.config/quickshell/palette.json",
+  "theme_toggle": ["python3", "$HOME/.config/quickshell/theme-sync.py", "toggle"],
   "pair_ui_cmd": ["qs", "ipc", "call", "shell", "openPopup", "power"],
+  "clipboard_get_cmd": ["qs", "ipc", "call", "shell", "getClipboard"],
   "desktop_actions": {
-    "toggle_theme": ["python3", "$HOME/.config/quickshell/theme-sync.py", "toggle"]
+    "toggle_ai": ["qs", "ipc", "call", "shell", "toggleAiSidebar"],
+    "toggle_calendar": ["qs", "ipc", "call", "shell", "toggleCalendar"],
+    "toggle_wallpaper": ["qs", "ipc", "call", "shell", "toggleWallpaper"],
+    "reload_bar": ["sh", "-c", "pkill -x quickshell; setsid -f quickshell >/dev/null 2>&1"]
   }
 }
 ```
