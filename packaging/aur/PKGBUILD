@@ -1,6 +1,6 @@
 # Maintainer: Raphael Matjeschk <https://github.com/huhncares-cmd>
 pkgname=hyprlink-desktop
-pkgver=2.4.0
+pkgver=2.4.1
 pkgrel=1
 pkgdesc="TLS-pinned bridge, CLI and Qt6 app linking Hyprland to the HyprLink Android app"
 # Not 'any': the wlr-data-control clipboard helpers are compiled C binaries.

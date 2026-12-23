@@ -11,7 +11,7 @@ QtObject {
     property string initialPage: "overview"
     // Package version passed by gui.py (--version=); the literal is only a fallback and is
     // kept equal to hyprlink_desktop/version.py by tests/test_packaging.py.
-    property string appVersion: "2.4.0"
+    property string appVersion: "2.4.1"
 
     // Shared reactive application state
     property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "", version: appVersion, auth_protocol: 2 })
