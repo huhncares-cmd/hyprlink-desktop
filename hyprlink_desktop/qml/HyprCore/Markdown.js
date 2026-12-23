@@ -1,14 +1,14 @@
 .pragma library
 
-// Markdown -> structured blocks for QML rendering (ported from Quickshell AI sidebar).
+// Markdown -> blocks for the assistant. `t` is the Theme singleton (colours and fonts).
 // Block types: rich (html), quote (html), code (lang, code, html), table (header, rows, raw), divider.
 
 function escapeHtml(s) {
-    return String(s || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+    return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function plain(s) {
+    return String(s || "").replace(/`([^`]+)`/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/(\*\*|__|~~|\*|_)/g, "").trim();
 }
 
 function inline(raw, t) {
@@ -17,9 +17,9 @@ function inline(raw, t) {
     const keep = html => "\u0000" + (stash.push(html) - 1) + "\u0000";
 
     text = text.replace(/``([^`]+)``|`([^`\n]+)`/g, (_, a, b) =>
-        keep(`<span style="font-family:'${t.fontMono}'; color:${t.accentCyan};">${escapeHtml(a !== undefined ? a : b)}</span>`));
+        keep(`<span style="font-family:'${t.fontMono}'; color:${t.tertiary};">${escapeHtml(a !== undefined ? a : b)}</span>`));
     text = text.replace(/\[([^\]]+)\]\(((?:https?|mailto):[^\s)]+)\)/g, (_, label, url) =>
-        keep(`<a href="${escapeHtml(url)}" style="color:${t.accent}; text-decoration:none;">${escapeHtml(label)}</a>`));
+        keep(`<a href="${escapeHtml(url)}" style="color:${t.primary}; text-decoration:none;">${escapeHtml(label)}</a>`));
     text = escapeHtml(text)
         .replace(/\*\*\*([^\n*]+)\*\*\*/g, "<b><i>$1</i></b>")
         .replace(/\*\*([^\n*]+)\*\*|__([^\n_]+)__/g, (_, a, b) => `<b>${a || b}</b>`)
@@ -31,7 +31,7 @@ function inline(raw, t) {
 
 function highlight(code, t) {
     const re = /(#[^\n]*|\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\b(true|false|null|None|True|False|\d+(?:\.\d+)?)\b|\b(sudo|pacman|yay|systemctl|hyprctl|git|cd|ls|cat|grep|rg|find|echo|export|return|def|class|import|from|if|elif|else|for|while|try|except|with|as|async|await|function|const|let|var|fi|done|then|do)\b/g;
-    const colors = [t.textMuted, t.success, t.warning, t.accent];
+    const colors = [t.outline, t.secondary, t.tertiary, t.primary];
     let out = "", last = 0, m;
     while ((m = re.exec(code)) !== null) {
         out += escapeHtml(code.slice(last, m.index));
@@ -47,11 +47,10 @@ function richLines(lines, t) {
     const parts = [];
     let para = [];
     const flush = () => {
-        if (para.length) parts.push(`<p style="margin:0 0 6px 0; line-height:1.45;">${para.join("<br/>")}</p>`);
+        if (para.length) parts.push(`<p style="margin:0 0 6px 0; line-height:1.25;">${para.join("<br/>")}</p>`);
         para = [];
     };
-    for (let idx = 0; idx < lines.length; idx++) {
-        const line = lines[idx];
+    for (const line of lines) {
         if (!line.trim()) { flush(); continue; }
         let m = line.match(/^\s*(#{1,6})\s+(.+)$/);
         if (m) {
@@ -65,15 +64,18 @@ function richLines(lines, t) {
             flush();
             const indent = 4 + Math.min(4, Math.floor(m[1].length / 2)) * 14;
             const marker = m[4] ? m[4] + "." : m[3] !== undefined ? (m[3].trim() ? "☑" : "☐") : "•";
-            parts.push(`<p style="margin:2px 0 2px ${indent}px;"><span style="color:${t.textMuted};">${marker}</span>&nbsp; ${inline(m[5], t)}</p>`);
+            parts.push(`<p style="margin:1px 0 1px ${indent}px;"><span style="color:${t.textDim};">${marker}</span>&nbsp; ${inline(m[5], t)}</p>`);
             continue;
         }
         para.push(inline(line, t));
     }
     flush();
+    // No gap below the last paragraph
+    if (parts.length) parts.push(parts.pop().replace("margin:0 0 6px 0", "margin:0"));
     return parts.join("");
 }
 
+// Qt's JS engine has no regex lookbehind: escaped pipes are swapped out before splitting.
 function cells(line) {
     const s = line.trim().replace(/\\\|/g, "\u0001").replace(/^\|/, "").replace(/\|$/, "");
     return s.split("|").map(c => c.replace(/\u0001/g, "|").trim());
@@ -107,14 +109,14 @@ function parse(raw, t) {
         }
         if (line.includes("|") && isSeparator(lines[i + 1]) && cells(line).length >= 2) {
             flush();
-            const header = cells(line), rows = [], rawLines = [line, lines[i + 1]];
+            const header = cells(line), rows = [], raw = [line, lines[i + 1]];
             i += 1;
             while (i + 1 < lines.length && lines[i + 1].includes("|") && lines[i + 1].trim()) {
                 i++;
-                rawLines.push(lines[i]);
+                raw.push(lines[i]);
                 if (!isSeparator(lines[i])) rows.push(header.map((_, c) => inline(cells(lines[i])[c] || "", t)));
             }
-            blocks.push({ type: "table", header: header.map(h => inline(h, t)), rows: rows, raw: rawLines.join("\n") });
+            blocks.push({ type: "table", header: header.map(h => inline(h, t)), rows: rows, raw: raw.join("\n") });
             continue;
         }
         if (/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed)) {

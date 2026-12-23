@@ -6,170 +6,78 @@ import HyprUi
 Item {
     id: root
 
-    property bool showSidebar: true
-    property string subPanel: "" // "", "settings", "memory", "models"
+    property string panel: ""            // "", "chats" (narrow windows), "memory", "setup"
+    readonly property bool wide: width > 700
+    readonly property string modelLabel: {
+        const id = Api.aiConfig.model || "";
+        const known = (Api.aiModels[Api.aiConfig.provider] || []).find(m => m.id === id);
+        return known ? known.label || id : id || "Model";
+    }
 
-    // ---- Onboarding state when AI Assistant is disabled -------------------
-    Item {
-        anchors.fill: parent
+    // ---- switched off ---------------------------------------------------------------
+    ColumnLayout {
         visible: !Api.aiEnabled
-
-        StudioCard {
-            anchors.centerIn: parent
-            width: Math.min(parent.width - 48, 440)
-            implicitHeight: offCol.implicitHeight + 48
-
-            ColumnLayout {
-                id: offCol
-                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 26 }
-                spacing: 12
-
-                Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    width: 52; height: 52; radius: 16
-                    color: Theme.alpha(Theme.accent, 0.16)
-                    border.width: 1
-                    border.color: Theme.alpha(Theme.accent, 0.45)
-                    Text {
-                        anchors.centerIn: parent
-                        text: "󰚩"
-                        font.family: Theme.fontMono
-                        font.pixelSize: 26
-                        color: Theme.accent
-                    }
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: "AI Assistant is Disabled"
-                    font.family: Theme.fontSans
-                    font.pixelSize: 18
-                    font.weight: Font.DemiBold
-                    color: Theme.textPrimary
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: "Built-in standalone AI chat supporting OpenAI OAuth (ChatGPT/Codex), OpenAI API, Google Gemini, Ollama, OpenRouter, persistent Markdown memory, and shared sessions with your Android phone."
-                    font.family: Theme.fontSans
-                    font.pixelSize: 12
-                    color: Theme.textSecondary
-                    wrapMode: Text.WordWrap
-                    lineHeight: 1.35
-                }
-
-                StudioButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 6
-                    text: "Enable AI Assistant"
-                    icon: "󰐊"
-                    primary: true
-                    onClicked: Api.runAction("set_ai_enabled", { enabled: true })
-                }
-            }
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 60)
+        spacing: 14
+        UiText { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: "Assistant"; title: true; size: 30 }
+        UiText {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            muted: true
+            text: "Chat with ChatGPT, Gemini or a model on your own computer, here and on your phone. It is off until you switch it on, and it asks before it runs a command."
+        }
+        Button {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: 8
+            implicitHeight: 52
+            text: "Switch on"
+            primary: true
+            onClicked: Api.runAction("set_ai_enabled", { enabled: true })
         }
     }
 
-    // ---- Main enabled split layout ----------------------------------------
     RowLayout {
+        visible: Api.aiEnabled && (root.panel === "" || root.panel === "chats")
         anchors.fill: parent
         spacing: 0
-        visible: Api.aiEnabled
 
-        AssistantSessionsSidebar {
-            visible: root.showSidebar
-            Layout.preferredWidth: 214
+        AssistantChats {
+            visible: root.wide || root.panel === "chats"
+            Layout.preferredWidth: 236
+            Layout.fillWidth: !root.wide
             Layout.fillHeight: true
-            onSessionSelected: root.subPanel = ""
+            Layout.margins: 20
+            Layout.topMargin: 24
+            Layout.rightMargin: root.wide ? 0 : 20
+            onOpened: root.panel = ""
         }
 
         ColumnLayout {
+            visible: root.wide || root.panel !== "chats"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
+            spacing: 10
 
-            // Top toolbar
-            Rectangle {
+            RowLayout {
                 Layout.fillWidth: true
-                implicitHeight: 48
-                color: Theme.bgBase
-
-                Rectangle {
-                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                    height: 1
-                    color: Theme.alpha(Theme.borderSubtle, 0.75)
-                }
-
-                RowLayout {
-                    anchors { fill: parent; leftMargin: 12; rightMargin: 12 }
-                    spacing: 8
-
-                    StudioIconBtn {
-                        icon: root.showSidebar ? "󰨂" : "󰨃"
-                        active: root.showSidebar
-                        tooltip: "Toggle chat list"
-                        onClicked: root.showSidebar = !root.showSidebar
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: root.subPanel === "settings" ? "AI Provider & Credentials"
-                            : root.subPanel === "memory" ? "Persistent Memory (~/ai-memory)"
-                            : root.subPanel === "models" ? "Select Model"
-                            : (Api.aiSession.title || "New Chat")
-                        textFormat: Text.PlainText
-                        font.family: Theme.fontSans
-                        font.pixelSize: 14
-                        font.weight: Font.DemiBold
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
-                    }
-
-                    StudioChip {
-                        icon: "󰚩"
-                        text: Api.aiConfig.model || "Model"
-                        active: root.subPanel === "models"
-                        onClicked: root.subPanel = (root.subPanel === "models" ? "" : "models")
-                    }
-
-                    StudioIconBtn {
-                        icon: "󰍛"
-                        active: root.subPanel === "memory"
-                        tooltip: "Memories"
-                        onClicked: root.subPanel = (root.subPanel === "memory" ? "" : "memory")
-                    }
-
-                    StudioIconBtn {
-                        icon: "󰒓"
-                        active: root.subPanel === "settings"
-                        tooltip: "AI Credentials & Provider Settings"
-                        onClicked: root.subPanel = (root.subPanel === "settings" ? "" : "settings")
-                    }
-                }
+                Layout.leftMargin: 26
+                Layout.rightMargin: 20
+                Layout.topMargin: 24
+                Layout.minimumHeight: 48
+                spacing: 6
+                IconButton { visible: !root.wide; icon: "arrow_back"; hint: "All chats"; onClicked: root.panel = "chats" }
+                UiText { Layout.fillWidth: true; text: Api.aiSession.title && Api.aiSession.title !== "New Chat" ? Api.aiSession.title : "New chat"; title: true; size: 24 }
+                Button { text: root.modelLabel; onClicked: root.panel = "setup" }
+                IconButton { icon: "psychology"; iconSize: 24; hint: "Memory"; onClicked: root.panel = "memory" }
+                IconButton { icon: "tune"; hint: "Provider, model and keys"; onClicked: root.panel = "setup" }
+                IconButton { visible: Api.aiHistory.length > 0; icon: "delete_sweep"; danger: true; hint: "Empty this chat"; onClicked: Api.aiSessionAction("clear", "", "") }
             }
-
-            AssistantSettingsPanel {
-                visible: root.subPanel === "settings" || root.subPanel === "models"
-                mode: root.subPanel === "models" ? "models" : "settings"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                onCloseRequested: root.subPanel = ""
-            }
-
-            AssistantMemoryPanel {
-                visible: root.subPanel === "memory"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                onCloseRequested: root.subPanel = ""
-            }
-
-            AssistantChatPanel {
-                visible: root.subPanel === ""
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-            }
+            AssistantChat { Layout.fillWidth: true; Layout.fillHeight: true }
         }
     }
+
+    AssistantMemory { visible: Api.aiEnabled && root.panel === "memory"; anchors.fill: parent; onClosed: root.panel = "" }
+    AssistantSetup { visible: Api.aiEnabled && root.panel === "setup"; anchors.fill: parent; onClosed: root.panel = "" }
 }

@@ -94,6 +94,15 @@ def clear_phone_notifications() -> None:
         qc.write_json(_notifs_path(), [])
 
 
+def forget_phone_notification(key: str, *, device_id: str = "") -> None:
+    """Removes one notification from the stored list."""
+    with _NOTIF_LOCK:
+        items = phone_notifications()
+        left = [x for x in items if not (x.get("key") == key and (not device_id or str(x.get("device_id") or "") == device_id))]
+        if len(left) != len(items):
+            qc.write_json(_notifs_path(), left)
+
+
 def extract_otp(title: str, text: str) -> str:
     combined = f"{title} {text}".strip()
     if not _OTP_CONTEXT_RE.search(combined):
@@ -179,6 +188,7 @@ def queue_phone_action(key: str, index: int, *, device_id: str = "") -> dict:
 def queue_phone_dismiss(key: str, *, device_id: str = "") -> dict:
     if not key.strip():
         return {"ok": False, "error": "key is required"}
+    forget_phone_notification(key.strip(), device_id=device_id)
     _enqueue_phone_command({"type": "dismiss", "key": key.strip()}, "pending_dismiss", key.strip(), device_id=device_id)
     return {"ok": True}
 

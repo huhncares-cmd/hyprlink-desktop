@@ -98,7 +98,7 @@ class ConfigAndCommonTests(IsolatedEnvTestCase):
         self.assertFalse(config.theme_sync_enabled())
         off_pal = theme_mod.resolve_theme()
         self.assertEqual(off_pal["bgBase"], config.DEFAULT_PALETTE["bgBase"])
-        self.assertIn("off", off_pal["source"].lower())
+        self.assertEqual(off_pal["mode"], "default")
 
     def test_unicode_filename_sanitization_and_content_disposition(self) -> None:
         self.assertEqual(qc.sanitize_filename("Café Notes (Final) — Résumé.pdf"), "Café Notes (Final) — Résumé.pdf")

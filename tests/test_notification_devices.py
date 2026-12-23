@@ -75,6 +75,7 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
             ("/api/v1/phone/reply", {"key": self.ref_a, "text": "hi"}),
             ("/api/v1/phone/action", {"key": self.ref_a, "index": 0}),
             ("/api/v1/phone/dismiss", {"key": self.ref_a}),
+            ("/api/v1/phone/copy-code", {"key": self.ref_a}),
         ):
             with self.subTest(path):
                 code, res = self._call("POST", path, body, token=self.dev_b["token"])
@@ -89,6 +90,24 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
         self.assertNotIn("pending_notif_action", live_b["desktop_push"])
         _, live_a = self._call("GET", "/api/v1/live", token=self.dev_a["token"])
         self.assertEqual(live_a["desktop_push"]["pending_notif_action"], {"key": "0|com.bank|7|null|10100", "index": 0})
+
+    def test_dismissing_on_the_desktop_removes_the_entry(self):
+        code, res = self._call("POST", "/api/v1/phone/dismiss", {"key": self.ref_a}, token=self.local)
+        self.assertEqual((code, res.get("ok")), (200, True))
+        self.assertEqual(nmod.phone_notifications(), [])
+        _, live_a = self._call("GET", "/api/v1/live", token=self.dev_a["token"])
+        self.assertEqual(live_a["desktop_push"]["pending_dismiss"], "0|com.bank|7|null|10100")
+
+    def test_only_the_desktop_copies_a_code_and_it_stays_out_of_the_history(self):
+        from hyprlink_desktop import desktop as desk
+
+        with mock.patch.object(desk, "write_clipboard") as write:
+            code, res = self._call("POST", "/api/v1/phone/copy-code", {"key": self.ref_a}, token=self.dev_a["token"])
+            self.assertEqual(code, 403, res)
+            write.assert_not_called()
+            code, res = self._call("POST", "/api/v1/phone/copy-code", {"key": self.ref_a}, token=self.local)
+            self.assertEqual((code, res.get("ok")), (200, True))
+            write.assert_called_once_with("482913", record_history=False)
 
     def test_long_poll_commands_are_delivered_per_device(self):
         got: dict[str, list] = {}

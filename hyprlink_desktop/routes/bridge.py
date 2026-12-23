@@ -222,6 +222,19 @@ def phone_dismiss(r: Request):
     return desk.queue_phone_dismiss(target[1], device_id=target[0])
 
 
+@route("POST", "/api/v1/phone/copy-code", access="module", module="notifications", capability="notifications.action")
+def phone_copy_code(r: Request):
+    """Desktop window only: runs in the daemon so its clipboard watcher does not record the code."""
+    if not r.auth.is_local:
+        return _FOREIGN_NOTIFICATION
+    ref = str(r.b("key") or "")
+    code = next((str(n.get("otp") or "") for n in desk.phone_notifications() if n.get("ref") == ref), "")
+    if not code:
+        return {"ok": False, "error": "This code is no longer available"}
+    desk.write_clipboard(code, record_history=False)
+    return {"ok": True}
+
+
 @route("GET", "/api/v1/phone/actions/wait", access="module", module="notifications", capability="notifications.wait", touch_vault=False)
 def phone_actions_wait(r: Request):
     try:

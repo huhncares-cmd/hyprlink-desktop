@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from _base import IsolatedEnvTestCase
@@ -97,6 +98,18 @@ class CliFallbackTests(IsolatedEnvTestCase):
     def test_pair_qr_prints_json_when_not_a_tty(self):
         res = _run(["pair", "qr"])
         self.assertTrue(res["uri"].startswith("hyprlink://"))
+
+    def test_module_path_points_to_the_package(self):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            cli.main(["--module-path"])
+        self.assertTrue((Path(buf.getvalue().strip()) / "hyprlink_desktop" / "ai_agent.py").is_file())
+
+    def test_phone_status_names_the_file_with_the_assistant_switch(self):
+        with mock.patch.object(cli.desk, "phone_status", return_value={"ok": True}):
+            path = Path(_run(["--phone-status"])["ai_switch_file"])
+        for enabled in (True, False):
+            cli.config.set_ai_enabled(enabled)
+            self.assertIs(json.loads(path.read_text())["ai_enabled"], enabled)
 
     def test_version(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()) as buf:

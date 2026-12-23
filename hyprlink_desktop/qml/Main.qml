@@ -1,23 +1,34 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
-import QtQuick.Window
 import HyprCore
 import HyprUi
 import HyprViews
 
-ApplicationWindow {
+Window {
     id: win
     visible: true
-    width: 900
-    height: 620
+    width: 980
+    height: 680
     minimumWidth: 720
     minimumHeight: 500
     title: "HyprLink"
-    color: Theme.bgBase
+    color: Theme.surface
 
     property string currentPage: "overview"
+    readonly property bool narrow: width < 860
+    readonly property var pages: [
+        { id: "overview", icon: "smartphone", label: "Overview" },
+        { id: "clipboard", icon: "content_paste", label: "Clipboard" },
+        { id: "assistant", icon: "chat_bubble", label: "Assistant" },
+        { id: "settings", icon: "settings", label: "Settings" }
+    ].filter(p => p.id === "clipboard" ? !Api.settings.modules || Api.settings.modules.clipboard !== false
+        : p.id === "assistant" ? Api.aiEnabled : true)
+
+    function show(page) {
+        win.currentPage = page;
+        if (page === "assistant") Api.refreshAi(false);
+    }
 
     Component.onCompleted: {
         Api.initFromArgs();
@@ -31,15 +42,14 @@ ApplicationWindow {
         }
     }
 
-    // Deferred full ADB check so startup is instant (<50ms)
+    // The ADB check is slow, so it runs once the window is up
     Timer {
         id: fullCheckTimer
         interval: 250
-        repeat: false
         onTriggered: Api.refreshState(true)
     }
 
-    // Periodic state + theme sync (keeps wallpaper palette & phone status live)
+    // Keeps wallpaper colours and phone status current
     Timer {
         interval: 4000
         running: true
@@ -50,7 +60,7 @@ ApplicationWindow {
         }
     }
 
-    // Fast 300ms poll while AI is streaming, OAuth login is in progress, or a confirmation is pending
+    // Fast poll while the assistant answers, a sign-in is running or a command waits for approval
     Timer {
         interval: 300
         running: Api.aiBusy || Api.oauthBusy || Api.pendingConfirmation !== null
@@ -58,27 +68,76 @@ ApplicationWindow {
         onTriggered: Api.pollAiLive()
     }
 
-    // Native Wayland / XDG Portal file & folder pickers
     FileDialog {
         id: sendFileDialog
-        title: "Send File to Phone"
+        title: "Send a file to the phone"
         onAccepted: Api.runAction("send_file", { path: String(selectedFile) })
     }
 
     FolderDialog {
         id: sharedDirDialog
-        title: "Choose Received Files Folder"
+        title: "Folder for received files"
         currentFolder: Api.settings.shared_dir ? ("file://" + Api.settings.shared_dir) : ""
         onAccepted: Api.runAction("set_shared_dir", { path: String(selectedFolder) })
     }
 
     Connections {
         target: Api
-        function onOpenFilePickerRequested() {
-            sendFileDialog.open();
+        function onOpenFilePickerRequested() { sendFileDialog.open(); }
+        function onOpenFolderPickerRequested() { sharedDirDialog.open(); }
+        // Switched off elsewhere (tray, command line) while its page is open
+        function onAiEnabledChanged() { if (!Api.aiEnabled && win.currentPage === "assistant") win.show("overview"); }
+    }
+
+    // ---- menu -----------------------------------------------------------------
+    component NavItem: Rectangle {
+        id: nav
+        required property var modelData
+        readonly property bool active: win.currentPage === modelData.id
+        readonly property int badge: modelData.id === "overview" ? Api.pendingPairs.length : 0
+        readonly property color ink: active ? Theme.textOnPrimary : Theme.text
+
+        Layout.fillWidth: true
+        implicitHeight: win.narrow ? 64 : 50
+        radius: height / 2.5
+        color: active ? Theme.primary : ma.containsMouse ? Theme.alpha(Theme.text, 0.07) : "transparent"
+        Behavior on color { ColorAnimation { duration: 140 } }
+
+        GridLayout {
+            anchors { fill: parent; leftMargin: win.narrow ? 4 : 18; rightMargin: win.narrow ? 4 : 14; topMargin: win.narrow ? 9 : 0; bottomMargin: win.narrow ? 7 : 0 }
+            columns: win.narrow ? 1 : 3
+            columnSpacing: 14
+            rowSpacing: 2
+            Icon {
+                Layout.alignment: win.narrow ? Qt.AlignHCenter : Qt.AlignVCenter
+                icon: nav.modelData.icon
+                size: 22
+                color: nav.active ? Theme.textOnPrimary : Theme.textDim
+            }
+            UiText {
+                Layout.fillWidth: true
+                horizontalAlignment: win.narrow ? Text.AlignHCenter : Text.AlignLeft
+                text: nav.modelData.label
+                strong: nav.active
+                size: win.narrow ? 12 : 15
+                color: nav.ink
+            }
+            Rectangle {
+                visible: nav.badge > 0 && !win.narrow
+                implicitWidth: 22
+                implicitHeight: 22
+                radius: 11
+                color: Theme.error
+                UiText { anchors.centerIn: parent; text: nav.badge; small: true; strong: true; color: Theme.surface }
+            }
         }
-        function onOpenFolderPickerRequested() {
-            sharedDirDialog.open();
+
+        MouseArea {
+            id: ma
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: win.show(nav.modelData.id)
         }
     }
 
@@ -86,203 +145,29 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
 
-        // ==== LEFT NAVIGATION RAIL =========================================
         Rectangle {
-            Layout.preferredWidth: 184
+            Layout.preferredWidth: win.narrow ? 96 : 212
             Layout.fillHeight: true
-            color: Theme.bgSurface
-
-            Rectangle {
-                anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
-                width: 1
-                color: Theme.alpha(Theme.borderSubtle, 0.85)
-            }
+            color: Theme.containerLow
 
             ColumnLayout {
-                anchors { fill: parent; margins: 12 }
-                spacing: 6
+                anchors { fill: parent; leftMargin: win.narrow ? 10 : 14; rightMargin: win.narrow ? 10 : 14; topMargin: 24; bottomMargin: 14 }
+                spacing: 4
 
-                // App Brand Header
-                RowLayout {
+                UiText {
                     Layout.fillWidth: true
-                    Layout.bottomMargin: 10
-                    spacing: 10
-
-                    Rectangle {
-                        width: 34; height: 34; radius: 10
-                        color: Theme.alpha(Theme.accent, 0.14)
-                        border.width: 1
-                        border.color: Theme.alpha(Theme.accent, 0.35)
-
-                        Image {
-                            anchors { fill: parent; margins: 5 }
-                            source: Api.iconPath ? ("file://" + Api.iconPath) : ""
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
-                            visible: status === Image.Ready
-                        }
-                        Text {
-                            anchors.centerIn: parent
-                            visible: !Api.iconPath
-                            text: "󰄜"
-                            font.family: Theme.fontMono
-                            font.pixelSize: 16
-                            color: Theme.accent
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-                        Text {
-                            text: "HyprLink"
-                            font.family: Theme.fontSans
-                            font.pixelSize: 15
-                            font.weight: Font.Bold
-                            color: Theme.textPrimary
-                        }
-                        RowLayout {
-                            spacing: 5
-                            Rectangle {
-                                width: 7; height: 7; radius: 4
-                                color: Api.daemon.running ? Theme.success : Theme.danger
-                            }
-                            Text {
-                                text: Api.daemon.running ? "Running" : "Stopped"
-                                font.family: Theme.fontSans
-                                font.pixelSize: 11
-                                color: Api.daemon.running ? Theme.success : Theme.danger
-                            }
-                        }
-                    }
+                    Layout.leftMargin: win.narrow ? 0 : 12
+                    Layout.bottomMargin: 18
+                    horizontalAlignment: win.narrow ? Text.AlignHCenter : Text.AlignLeft
+                    text: "HyprLink"
+                    title: true
+                    size: win.narrow ? 16 : 23
                 }
-
-                // Navigation items
-                component NavItem: Rectangle {
-                    id: nav
-                    property string pageId: ""
-                    property string icon: ""
-                    property string label: ""
-                    property int badge: 0
-                    readonly property bool active: win.currentPage === pageId
-
-                    Layout.fillWidth: true
-                    implicitHeight: 36
-                    radius: Theme.radiusSm
-                    color: active ? Theme.alpha(Theme.accent, 0.18) : (navMa.containsMouse ? Theme.bgHover : "transparent")
-                    border.width: active ? 1 : 0
-                    border.color: Theme.alpha(Theme.accent, 0.4)
-                    Behavior on color { ColorAnimation { duration: 110 } }
-
-                    RowLayout {
-                        anchors { fill: parent; leftMargin: 11; rightMargin: 10 }
-                        spacing: 10
-                        Text {
-                            text: nav.icon
-                            font.family: Theme.fontMono
-                            font.pixelSize: 15
-                            color: nav.active ? Theme.accent : Theme.textSecondary
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: nav.label
-                            font.family: Theme.fontSans
-                            font.pixelSize: 13
-                            font.weight: nav.active ? Font.DemiBold : Font.Normal
-                            color: nav.active ? Theme.textPrimary : Theme.textSecondary
-                        }
-                        Rectangle {
-                            visible: nav.badge > 0
-                            implicitHeight: 18
-                            implicitWidth: Math.max(18, bTxt.implicitWidth + 8)
-                            radius: 9
-                            color: Theme.accent
-                            Text {
-                                id: bTxt
-                                anchors.centerIn: parent
-                                text: String(nav.badge)
-                                font.family: Theme.fontMono
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                color: Theme.bgBase
-                            }
-                        }
-                    }
-
-                    MouseArea {
-                        id: navMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            win.currentPage = nav.pageId;
-                            if (nav.pageId === "assistant") Api.refreshAi(false);
-                        }
-                    }
-                }
-
-                NavItem { pageId: "overview"; icon: "󰄜"; label: "Overview"; badge: Api.pendingPairs.length }
-                NavItem {
-                    visible: !Api.settings.modules || Api.settings.modules.clipboard !== false
-                    pageId: "clipboard"; icon: "󰅍"; label: "Clipboard"
-                }
-                NavItem { pageId: "assistant"; icon: "󰚩"; label: "Assistant" }
-                NavItem { pageId: "settings"; icon: "󰒓"; label: "Settings" }
-
+                Repeater { model: win.pages; delegate: NavItem {} }
                 Item { Layout.fillHeight: true }
-
-                // Compact phone status footer inside rail
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: footCol.implicitHeight + 16
-                    radius: Theme.radiusSm
-                    color: Theme.bgElevated
-                    border.width: 1
-                    border.color: Theme.alpha(Theme.borderSubtle, 0.75)
-
-                    ColumnLayout {
-                        id: footCol
-                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 8 }
-                        spacing: 3
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Rectangle {
-                                width: 7; height: 7; radius: 4
-                                color: Api.phone.connected ? Theme.success : Theme.textMuted
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: Api.phone.name || "Phone"
-                                textFormat: Text.PlainText
-                                font.family: Theme.fontSans
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
-                                color: Theme.textPrimary
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                visible: Api.phone.battery >= 0
-                                text: Api.phone.battery + "%"
-                                font.family: Theme.fontMono
-                                font.pixelSize: 11
-                                color: Theme.accent
-                            }
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: Theme.source
-                            font.family: Theme.fontSans
-                            font.pixelSize: 10
-                            color: Theme.textMuted
-                            elide: Text.ElideRight
-                        }
-                    }
-                }
             }
         }
 
-        // ==== RIGHT CONTENT AREA ===========================================
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -295,47 +180,38 @@ ApplicationWindow {
         }
     }
 
-    // ==== FLOATING TOAST BANNER ============================================
+    // ---- short messages ---------------------------------------------------------
     Rectangle {
         id: toast
         property bool shown: false
-        anchors { right: parent.right; bottom: parent.bottom; margins: 18 }
-        implicitHeight: 36
-        implicitWidth: toastRow.implicitWidth + 24
-        radius: 18
-        color: Api.toastError ? Theme.danger : Theme.bgElevated
-        border.width: 1
-        border.color: Api.toastError ? Theme.danger : Theme.accent
-        opacity: shown ? 1.0 : 0.0
-        visible: opacity > 0.01
-        Behavior on opacity { NumberAnimation { duration: 180 } }
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: shown ? 24 : 8 }
+        implicitHeight: Math.max(48, toastText.implicitHeight + 24)
+        implicitWidth: Math.min(toastRow.implicitWidth + 44, win.width - 60)
+        radius: 24
+        color: Api.toastError ? Theme.errorContainer : Theme.text
+        opacity: shown ? 1 : 0
+        visible: opacity > 0
+        z: 60
+        Behavior on opacity { NumberAnimation { duration: 160 } }
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
 
         RowLayout {
             id: toastRow
             anchors.centerIn: parent
-            spacing: 8
-            Text {
-                text: Api.toastError ? "󰀨" : "󰄬"
-                font.family: Theme.fontMono
-                font.pixelSize: 13
-                color: Api.toastError ? Theme.bgBase : Theme.accent
-            }
-            Text {
+            width: Math.min(implicitWidth, parent.width - 44)
+            spacing: 10
+            Icon { visible: Api.toastError; icon: "error"; size: 20; color: Theme.textOnErrorContainer }
+            UiText {
+                id: toastText
+                Layout.fillWidth: true
                 text: Api.toastText
-                textFormat: Text.PlainText
-                font.family: Theme.fontSans
-                font.pixelSize: 12
-                font.weight: Font.Medium
-                color: Api.toastError ? Theme.bgBase : Theme.textPrimary
+                wrapMode: Text.WordWrap
+                size: 14
+                color: Api.toastError ? Theme.textOnErrorContainer : Theme.surface
             }
         }
 
-        Timer {
-            id: toastTimer
-            interval: 2800
-            onTriggered: toast.shown = false
-        }
-
+        Timer { id: toastTimer; interval: 2800; onTriggered: toast.shown = false }
         Connections {
             target: Api
             function onToastSeqChanged() {
@@ -344,4 +220,6 @@ ApplicationWindow {
             }
         }
     }
+
+    HintBubble { z: 70 }
 }

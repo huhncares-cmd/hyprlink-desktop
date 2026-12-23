@@ -26,6 +26,7 @@ import sys
 import threading
 from pathlib import Path
 
+from . import material
 from .version import AUTH_PROTOCOL
 
 HOME = Path.home()
@@ -35,25 +36,7 @@ XDG_RUNTIME_BASE = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.get
 
 DEFAULT_CONFIG_PATH = XDG_CONFIG_HOME / "hyprlink" / "config.json"
 
-DEFAULT_PALETTE = {
-    "mode": "default",
-    "bgBase": "#101216",
-    "bgSurface": "#191d24",
-    "bgElevated": "#222731",
-    "bgHover": "#2b3240",
-    "bgActive": "#343c4d",
-    "borderSubtle": "#2b3240",
-    "borderFocus": "#414b5f",
-    "textPrimary": "#f2f4f8",
-    "textSecondary": "#c4cad6",
-    "textMuted": "#858e9e",
-    "accent": "#7aa2f7",
-    "accentSoft": "#233252",
-    "accentCyan": "#7dcfff",
-    "success": "#73daca",
-    "warning": "#e0af68",
-    "danger": "#f7768e",
-}
+DEFAULT_PALETTE = {"mode": "default", **material.palette()}
 
 _LOCK = threading.Lock()
 
@@ -211,13 +194,13 @@ def ai_available() -> bool:
     return ai_agent_cmd() is not None
 
 
-def _runtime_overrides_path() -> Path:
+def state_overrides_path() -> Path:
     return data_dir() / "hyprlink-state.json"
 
 
 def _load_state_overrides() -> dict:
     try:
-        data = json.loads(_runtime_overrides_path().read_text(encoding="utf-8"))
+        data = json.loads(state_overrides_path().read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -240,7 +223,7 @@ def ai_enabled() -> bool:
 
 
 def set_ai_enabled(enabled: bool) -> dict:
-    path = _runtime_overrides_path()
+    path = state_overrides_path()
     with _LOCK, _config_file_lock():
         st = _load_state_overrides()
         st["ai_enabled"] = bool(enabled)
