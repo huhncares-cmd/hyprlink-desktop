@@ -38,6 +38,11 @@ MAX_JSON_BODY = 512 * 1024
 MAX_PUBLIC_BODY = 64 * 1024
 MAX_CONCURRENT_CONNS = 64
 MAX_CONNS_PER_IP = 16
+# Hosts that have not signed in lately share fewer slots than there are, so a handful of LAN
+# hosts can never lock out a paired phone (or the local desktop, which is not counted here).
+MAX_UNKNOWN_CONNS = 32
+KNOWN_HOST_TTL = 24 * 3600.0
+MAX_KNOWN_HOSTS = 64
 # Unauthenticated sockets (first byte + TLS handshake) get a short budget, so a few LAN hosts
 # holding half-open connections cannot exhaust MAX_CONCURRENT_CONNS for the paired phone.
 HANDSHAKE_TIMEOUT = 10.0
@@ -190,6 +195,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 code, payload = err if err else (401, {"ok": False, "error": "Unauthorized."})
                 self._reject_before_body(code, payload)
                 return
+            if not auth.is_local:
+                self.server.note_authenticated(self.client_address)
 
         # Pre-check module disabled before reading large bodies
         if route_policy.module and not config.module_enabled(route_policy.module):
@@ -314,6 +321,28 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self._conn_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CONNS)
         self._ip_lock = threading.Lock()
         self._ip_counts: dict[str, int] = {}
+        self._known_hosts: dict[str, float] = {}
+        self._unknown_conns: set[tuple] = set()
+
+    def _admit_locked(self, address: tuple) -> bool:
+        ip = str(address[0])
+        if self._ip_counts.get(ip, 0) >= MAX_CONNS_PER_IP:
+            return False
+        if time.monotonic() - self._known_hosts.get(ip, float("-inf")) > KNOWN_HOST_TTL:
+            if len(self._unknown_conns) >= MAX_UNKNOWN_CONNS:
+                return False
+            self._unknown_conns.add(address)
+        self._ip_counts[ip] = self._ip_counts.get(ip, 0) + 1
+        return True
+
+    def note_authenticated(self, address: tuple) -> None:
+        """A paired phone signed in from this address: it no longer competes with unknown hosts."""
+        with self._ip_lock:
+            self._unknown_conns.discard(address)
+            self._known_hosts.pop(str(address[0]), None)
+            self._known_hosts[str(address[0])] = time.monotonic()
+            while len(self._known_hosts) > MAX_KNOWN_HOSTS:
+                self._known_hosts.pop(next(iter(self._known_hosts)))
 
     def finish_request(self, request, client_address) -> None:
         ip = str(client_address[0]) if client_address else ""
@@ -322,11 +351,10 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             return
         if ip and not is_loopback:
             with self._ip_lock:
-                cur = self._ip_counts.get(ip, 0)
-                if cur >= MAX_CONNS_PER_IP:
-                    self._conn_sem.release()
-                    return
-                self._ip_counts[ip] = cur + 1
+                admitted = self._admit_locked(client_address)
+            if not admitted:
+                self._conn_sem.release()
+                return
         try:
             request.settimeout(HANDSHAKE_TIMEOUT)
             try:
@@ -354,6 +382,7 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         finally:
             if ip and not is_loopback:
                 with self._ip_lock:
+                    self._unknown_conns.discard(client_address)
                     rem = self._ip_counts.get(ip, 1) - 1
                     if rem <= 0:
                         self._ip_counts.pop(ip, None)

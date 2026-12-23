@@ -16,6 +16,41 @@ from _base import IsolatedEnvTestCase
 from test_security import pair_test_device
 
 
+class ConnectionSlotTests(IsolatedEnvTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.server = srv.BridgeServer(("127.0.0.1", 0), sec.tls_context())
+        self.addCleanup(self.server.server_close)
+
+    def _fill(self) -> int:
+        """Many LAN hosts open as many connections as they can; returns how many got a slot."""
+        return sum(self.server._admit_locked((f"10.0.1.{host}", port)) for host in range(1, 21) for port in range(srv.MAX_CONNS_PER_IP))
+
+    def test_unknown_hosts_cannot_take_all_slots(self):
+        self.server.note_authenticated(("10.0.0.5", 1))
+        self.assertEqual(self._fill(), srv.MAX_UNKNOWN_CONNS)
+        self.assertLess(srv.MAX_UNKNOWN_CONNS, srv.MAX_CONCURRENT_CONNS - srv.MAX_CONNS_PER_IP)
+        self.assertTrue(self.server._admit_locked(("10.0.0.5", 2)))
+        self.assertFalse(self.server._admit_locked(("10.0.0.6", 1)))
+
+    def test_known_hosts_still_have_a_limit_and_expire(self):
+        self.server.note_authenticated(("10.0.0.5", 1))
+        self.assertEqual(sum(self.server._admit_locked(("10.0.0.5", p)) for p in range(40)), srv.MAX_CONNS_PER_IP)
+        self.server._ip_counts.clear()
+        self._fill()
+        self.server._known_hosts["10.0.0.5"] -= srv.KNOWN_HOST_TTL + 1
+        self.assertFalse(self.server._admit_locked(("10.0.0.5", 99)))
+
+    def test_signing_in_frees_the_unknown_slot(self):
+        self.assertTrue(self.server._admit_locked(("10.0.0.7", 1)))
+        self.assertEqual(len(self.server._unknown_conns), 1)
+        self.server.note_authenticated(("10.0.0.7", 1))
+        self.assertEqual(self.server._unknown_conns, set())
+        for i in range(srv.MAX_KNOWN_HOSTS + 10):
+            self.server.note_authenticated((f"10.1.0.{i}", 1))
+        self.assertEqual(len(self.server._known_hosts), srv.MAX_KNOWN_HOSTS)
+
+
 class HeaderOnlyTokenTests(IsolatedEnvTestCase):
     def test_tokens_in_the_url_are_ignored(self):
         self.server = srv.BridgeServer(("127.0.0.1", 0), sec.tls_context())
