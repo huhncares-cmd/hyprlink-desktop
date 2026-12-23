@@ -121,7 +121,10 @@ class PhoneReplyArgvTests(IsolatedEnvTestCase):
             seen["context"] = json.loads(open(path, encoding="utf-8").read())
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="qml: HYPRLINK_REPLY:ok%20then")
 
-        with mock.patch.object(nmod.shutil, "which", return_value="/usr/bin/qml6"), mock.patch.object(nmod.subprocess, "run", fake_run):
+        # The palette is resolved on the host (Quickshell, Qt, portal), so it must not reach fake_run.
+        with mock.patch.object(nmod.shutil, "which", return_value="/usr/bin/qml6"), \
+                mock.patch("hyprlink_desktop.theme.resolve_theme", return_value={}), \
+                mock.patch.object(nmod.subprocess, "run", fake_run):
             self.assertEqual(nmod._prompt_reply_text("Signal", "Signal: Mira"), "ok then")
         self.assertNotIn("Mira", seen["argv"])
         self.assertEqual(seen["env"]["QT_FORCE_STDERR_LOGGING"], "1")  # otherwise the reply ends up in the journal
