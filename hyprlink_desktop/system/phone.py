@@ -53,7 +53,10 @@ def kde_push(device_id: str = "", text: str = "", url: str = "", ping: str = "")
             return {"ok": False, "error": "Unknown or invalid KDE Connect device ID"}
         dev = clean_dev
     else:
-        dev = next((d["id"] for d in known if d["reachable"]), "")
+        reachable = [d["id"] for d in known if d["reachable"] and d["paired"]]
+        if len(reachable) > 1:
+            return {"ok": False, "error": "Several KDE Connect devices are reachable — choose one"}
+        dev = reachable[0] if reachable else ""
     if not dev:
         return {"ok": False, "error": "No reachable KDE Connect device"}
     clean_url = (url or "").strip()
@@ -109,6 +112,8 @@ def update_phone(
             st["battery"] = battery
         if charging is not None:
             st["charging"] = charging
+        if device_id and device_id != "__local__":
+            st["last_device"] = device_id
         # HyprLink app version per paired device (strict x.y.z only), for the compatibility check.
         if device_id and device_id != "__local__" and _APP_VERSION_RE.match(app_version or ""):
             versions = st.get("app_versions") if isinstance(st.get("app_versions"), dict) else {}
@@ -124,6 +129,21 @@ def phone_app_versions() -> dict:
     with _PHONE_LOCK:
         versions = _phone_state().get("app_versions")
     return versions if isinstance(versions, dict) else {}
+
+
+def _target_device() -> str:
+    """The paired phone that desktop pushes are meant for ("" if none is paired).
+
+    With several phones this is the one that was in contact last, which is also the one shown
+    in the UI. Pushes are addressed to it, so no other phone can pick them up first.
+    """
+    paired = [d["device_id"] for d in sec.list_devices()]
+    if len(paired) < 2:
+        return paired[0] if paired else ""
+    last = str(_phone_state().get("last_device") or "")
+    if last in paired:
+        return last
+    return max(sec.list_devices(), key=lambda d: int(d.get("last_used") or 0))["device_id"]
 
 
 def _queue_push(key: str, value) -> None:
@@ -146,8 +166,8 @@ _PUSH_KEYS = (
 def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None, *, device_id: str = "") -> dict:
     """Pops queued desktop pushes for one phone.
 
-    Notification replies/actions/dismissals are queued as `<key>@<device_id>` so they only
-    reach the phone that owns the notification; un-suffixed keys go to whichever phone polls.
+    Pushes are queued as `<key>@<device_id>` so they only reach the phone they are meant for;
+    un-suffixed keys go to whichever phone polls.
     """
     keys = _PUSH_KEYS if allowed_keys is None else tuple(k for k in _PUSH_KEYS if k in allowed_keys)
     if not keys:
@@ -193,36 +213,53 @@ def _remember_adb_endpoint(ip: str, port: str) -> None:
         qc.write_json(_adb_ports_path(), ports)
 
 
-def _adb_device(include_battery: bool = True) -> dict:
-    res = qc.run(["adb", "devices", "-l"], timeout=1.2)
-    for line in (res.stdout.splitlines()[1:] if res else []):
+def _pick_adb_device(lines: list[str]) -> dict:
+    """The attached ADB device that is the paired phone; `ambiguous` if several are attached and none matches."""
+    found: list[dict] = []
+    for line in lines:
         parts = line.split()
         if len(parts) >= 2 and parts[1] == "device":
             model = next((p.split(":", 1)[1].replace("_", " ") for p in parts[2:] if p.startswith("model:")), "")
-            info = {"serial": parts[0], "name": model or "Android"}
-            if re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", parts[0]):
-                ip, port = parts[0].split(":", 1)
-                info["ip"] = ip
-                _remember_adb_endpoint(ip, port)
-            if include_battery:
-                cached = qc.read_json(_adb_cache_path(), {})
-                if isinstance(cached, dict) and cached.get("serial") == parts[0] and time.time() - float(cached.get("ts") or 0) < 20:
-                    info["battery"] = cached.get("battery")
-                    info["charging"] = cached.get("charging")
-                else:
-                    bat = qc.run(["adb", "-s", parts[0], "shell", "dumpsys", "battery"], timeout=2.0)
-                    if bat and bat.returncode == 0:
-                        level = re.search(r"level:\s*(\d+)", bat.stdout)
-                        info["battery"] = int(level.group(1)) if level else None
-                        info["charging"] = bool(re.search(r"(AC|USB|Wireless) powered: true", bat.stdout))
-                        qc.write_json(_adb_cache_path(), {
-                            "serial": parts[0],
-                            "battery": info["battery"],
-                            "charging": info["charging"],
-                            "ts": time.time(),
-                        })
+            found.append({"serial": parts[0], "name": model or "Android"})
+    if len(found) < 2:
+        return found[0] if found else {}
+    st = _phone_state()
+    ip, name = str(st.get("ip") or ""), str(st.get("name") or "").casefold()
+    for info in found:
+        if ip and info["serial"].startswith(f"{ip}:"):
             return info
-    return {}
+    same_model = [info for info in found if name and info["name"].casefold() == name]
+    return same_model[0] if len(same_model) == 1 else {**found[0], "ambiguous": True}
+
+
+def _adb_device(include_battery: bool = True) -> dict:
+    res = qc.run(["adb", "devices", "-l"], timeout=1.2)
+    info = _pick_adb_device(res.stdout.splitlines()[1:] if res else [])
+    if not info:
+        return {}
+    serial = info["serial"]
+    if re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", serial):
+        ip, port = serial.split(":", 1)
+        info["ip"] = ip
+        _remember_adb_endpoint(ip, port)
+    if include_battery:
+        cached = qc.read_json(_adb_cache_path(), {})
+        if isinstance(cached, dict) and cached.get("serial") == serial and time.time() - float(cached.get("ts") or 0) < 20:
+            info["battery"] = cached.get("battery")
+            info["charging"] = cached.get("charging")
+        else:
+            bat = qc.run(["adb", "-s", serial, "shell", "dumpsys", "battery"], timeout=2.0)
+            if bat and bat.returncode == 0:
+                level = re.search(r"level:\s*(\d+)", bat.stdout)
+                info["battery"] = int(level.group(1)) if level else None
+                info["charging"] = bool(re.search(r"(AC|USB|Wireless) powered: true", bat.stdout))
+                qc.write_json(_adb_cache_path(), {
+                    "serial": serial,
+                    "battery": info["battery"],
+                    "charging": info["charging"],
+                    "ts": time.time(),
+                })
+    return info
 
 
 def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
@@ -234,7 +271,7 @@ def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
         if len(parts) >= 2 and parts[1] == "offline" and ":" in parts[0]:
             qc.run(["adb", "disconnect", parts[0]], timeout=1.5)
     existing = _adb_device(include_battery=False)
-    if existing.get("serial"):
+    if existing.get("serial") and not existing.get("ambiguous"):
         return existing["serial"]
 
     qc.run(["adb", "start-server"], timeout=3.0)
@@ -268,9 +305,9 @@ def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
         seen.add(addr)
         qc.run(["adb", "connect", addr], timeout=2.5)
         adb = _adb_device(include_battery=False)
-        if adb.get("serial"):
+        if adb.get("serial") and not adb.get("ambiguous"):
             return adb["serial"]
-    return ""
+    return existing.get("serial", "")
 
 
 def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
@@ -448,7 +485,9 @@ def phone_send_clipboard() -> dict:
     clip_text = clip.read_clipboard()
     if not clip_text.strip():
         return phone_status("Clipboard is empty")
-    _queue_push("pending_clipboard", clip_text)
+    device_id = _target_device()
+    if device_id:
+        _queue_push(f"pending_clipboard@{device_id}", clip_text)
     kde_push(text=clip_text)
     return phone_status("Clipboard sent")
 
@@ -465,24 +504,28 @@ def phone_share_file(path: str = "") -> dict:
     if not src or not src.is_file():
         return phone_status("No file selected")
     file_id = secrets.token_urlsafe(12)
+    device_id = _target_device()
     with _PHONE_LOCK:
         st = _phone_state()
         shares = {k: v for k, v in st.get("shared_files", {}).items() if v.get("expires", 0) > time.time()}
         shares[file_id] = {"path": str(src), "expires": time.time() + 900}
         st["shared_files"] = shares
-        st["pending_file"] = {"id": file_id, "name": src.name, "size": src.stat().st_size}
+        if device_id:
+            st[f"pending_file@{device_id}"] = {"id": file_id, "name": src.name, "size": src.stat().st_size}
         qc.write_json(_phone_path(), st)
     adb = _adb_device()
-    if adb.get("serial"):
+    if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "push", str(src), f"/sdcard/Download/HyprLink/{src.name}"], timeout=60)
     return phone_status(f'Sending "{src.name}"')
 
 
 def phone_ping() -> dict:
-    _queue_push("pending_ping", int(time.time()))
+    device_id = _target_device()
+    if device_id:
+        _queue_push(f"pending_ping@{device_id}", int(time.time()))
     kde_push(ping="Find My Phone — ping from desktop")
     adb = _adb_device()
-    if adb.get("serial"):
+    if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
         qc.run([
             "adb", "-s", adb["serial"], "shell", "cmd", "notification", "post",

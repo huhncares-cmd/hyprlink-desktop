@@ -130,6 +130,33 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
         self.assertEqual(toast.call_args.kwargs["app_name"], "HyprLink · Phone A")
         self.assertEqual(toast.call_args.kwargs["hints"]["x-hyprlink-reply-key"], f"{self.dev_a['device_id']}:k1")
 
+    def test_desktop_pushes_reach_only_the_phone_in_contact(self):
+        from hyprlink_desktop.system import phone as phone_mod
+
+        shared = self.tmp / "report.pdf"
+        shared.write_bytes(b"x")
+        for mine, other in ((self.dev_a, self.dev_b), (self.dev_b, self.dev_a)):
+            self._call("GET", "/api/v1/live", token=mine["token"])
+            with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="private text"), \
+                    mock.patch.object(phone_mod, "kde_push"), mock.patch.object(qc, "run", return_value=None):
+                phone_mod.phone_send_clipboard()
+                phone_mod.phone_share_file(str(shared))
+                phone_mod.phone_ping()
+            allowed = {"pending_clipboard", "pending_file", "pending_ping"}
+            self.assertEqual(phone_mod.take_pending_pushes(allowed, device_id=other["device_id"]), {})
+            got = phone_mod.take_pending_pushes(allowed, device_id=mine["device_id"])
+            self.assertEqual(set(got), allowed)
+            self.assertEqual(got["pending_clipboard"], "private text")
+
+    def test_nothing_is_parked_for_a_phone_that_is_paired_later(self):
+        from hyprlink_desktop.system import phone as phone_mod
+
+        sec.revoke_devices()
+        with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="old secret"), mock.patch.object(phone_mod, "kde_push"):
+            phone_mod.phone_send_clipboard()
+        later = pair_test_device("Phone C", "10.0.0.33")
+        self.assertEqual(phone_mod.take_pending_pushes(device_id=later["device_id"]), {})
+
     def test_live_records_the_reporting_devices_app_version(self):
         from hyprlink_desktop.system import phone as phone_mod
         from hyprlink_desktop.version import MIN_APP_VERSION, VERSION

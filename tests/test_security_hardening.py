@@ -139,6 +139,14 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
                              [("shareUrls", "(as)", (["https://example.com/docs"],)), ("shareText", "(s)", ("secret",))])
             mock_run.assert_not_called()  # no kdeconnect-cli process with the text in its arguments
 
+            # Without an explicit device nothing is sent if it is unclear which one is meant.
+            bus_call.reset_mock()
+            fake_devs.append({"id": "dev456", "name": "Tablet", "paired": True, "reachable": True, "status": ""})
+            self.assertFalse(sys_phone.kde_push(text="hi")["ok"])
+            fake_devs[:] = [{"id": "dev789", "name": "Stranger", "paired": False, "reachable": True, "status": ""}]
+            self.assertFalse(sys_phone.kde_push(text="hi")["ok"])
+            bus_call.assert_not_called()
+
     def test_clipboard_media_blocks_xss_crlf_and_blocked_paths(self) -> None:
         config.set_module_vault("clipboard", False)
         config.set_module_vault("files", False)
