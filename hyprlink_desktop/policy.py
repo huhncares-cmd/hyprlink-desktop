@@ -77,20 +77,17 @@ class AuthContext:
     is_local: bool = False
 
 
-def extract_bearer_token(headers, query: dict) -> str:
+def extract_bearer_token(headers) -> str:
+    """Tokens are only accepted in headers: URLs end up in histories, logs and Referer headers."""
     auth_hdr = (headers.get("Authorization") or "").strip()
     if auth_hdr.lower().startswith("bearer "):
         return auth_hdr[7:].strip()
-    return (query.get("token") or [""])[0].strip()
+    return ""
 
 
-def extract_vault_token(headers, query: dict, body: dict | None = None) -> str:
+def extract_vault_token(headers, body: dict | None = None) -> str:
     for hdr in ("X-Vault-Token", "X-Shell-Token"):
         val = (headers.get(hdr) or "").strip()
-        if val:
-            return val
-    for qk in ("vault_token", "shell_token"):
-        val = (query.get(qk) or [""])[0].strip()
         if val:
             return val
     if isinstance(body, dict):
@@ -137,9 +134,9 @@ def _is_local_ipc_ip(ip: str) -> bool:
     return False
 
 
-def authenticate_request(headers, query: dict, ip: str, *, limiter: sec.RateLimiter | None = None) -> tuple[AuthContext | None, tuple[int, dict] | None]:
+def authenticate_request(headers, ip: str, *, limiter: sec.RateLimiter | None = None) -> tuple[AuthContext | None, tuple[int, dict] | None]:
     """Authenticates the calling device (or local daemon IPC on loopback/configured bind IP)."""
-    tok = extract_bearer_token(headers, query)
+    tok = extract_bearer_token(headers)
     if _is_local_ipc_ip(ip) and tok and sec.verify_local_token(tok):
         return AuthContext(authenticated=True, device_id="__local__", session_id="local", session_token=tok, vault_unlocked=True, is_local=True), None
 
@@ -163,7 +160,6 @@ def authenticate_request(headers, query: dict, ip: str, *, limiter: sec.RateLimi
 def resolve_vault_state(
     auth: AuthContext,
     headers,
-    query: dict,
     body: dict | None = None,
     *,
     touch: bool = True,
@@ -175,7 +171,7 @@ def resolve_vault_state(
     if not auth.authenticated or not auth.device_id:
         auth.vault_unlocked = False
         return False
-    vtok = extract_vault_token(headers, query, body)
+    vtok = extract_vault_token(headers, body)
     auth.vault_token = vtok
     if not vtok:
         auth.vault_unlocked = False
@@ -189,7 +185,6 @@ def check_module_and_vault(
     auth: AuthContext,
     policy: RoutePolicy,
     headers,
-    query: dict,
     body: dict | None = None,
     *,
     dynamic_module: str | None = None,
@@ -205,7 +200,7 @@ def check_module_and_vault(
             "module": target_mod,
             "error": f"Module '{target_mod}' is disabled on desktop.",
         }
-    resolve_vault_state(auth, headers, query, body, touch=policy.touch_vault)
+    resolve_vault_state(auth, headers, body, touch=policy.touch_vault)
     if requires_vault(policy, dynamic_module=dynamic_module) and not auth.vault_unlocked:
         return 403, {
             "ok": False,

@@ -185,7 +185,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if route_policy.access == "public":
             auth = pol.AuthContext(authenticated=False)
         else:
-            auth, err = pol.authenticate_request(self.headers, query, ip, limiter=LIMITER)
+            auth, err = pol.authenticate_request(self.headers, ip, limiter=LIMITER)
             if err is not None or auth is None:
                 code, payload = err if err else (401, {"ok": False, "error": "Unauthorized."})
                 self._reject_before_body(code, payload)
@@ -212,11 +212,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 declared_len = 0
             has_small_body_token_possible = (
                 method == "POST"
-                and not pol.extract_vault_token(self.headers, query)
+                and not pol.extract_vault_token(self.headers)
                 and 0 < declared_len <= 4096
             )
             if not has_small_body_token_possible:
-                deny = pol.check_module_and_vault(auth, route_policy, self.headers, query)
+                deny = pol.check_module_and_vault(auth, route_policy, self.headers)
                 if deny is not None:
                     self._reject_before_body(deny[0], deny[1])
                     return
@@ -232,7 +232,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if route_policy.access != "public":
-            deny = pol.check_module_and_vault(auth, route_policy, self.headers, query, body)
+            deny = pol.check_module_and_vault(auth, route_policy, self.headers, body)
             if deny is not None:
                 self.send_json(deny[0], deny[1])
                 return
