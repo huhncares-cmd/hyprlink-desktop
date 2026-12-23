@@ -36,11 +36,11 @@ Connect your Android phone directly to your Hyprland Linux desktop over your loc
 <table>
   <tr>
     <td width="33%" align="center">
-      <img src="assets/screenshots/phone-control.png" alt="Control page: the trackpad fills the page, shortcuts at the bottom">
+      <img src="assets/screenshots/phone-control.png" alt="Control page: the trackpad fills the page, four panels at the bottom">
       <p><sub>Control</sub></p>
     </td>
     <td width="33%" align="center">
-      <img src="assets/screenshots/phone-sheet.png" alt="Control page with the sheet pulled up: keys, macros and workspaces">
+      <img src="assets/screenshots/phone-sheet.png" alt="Control page with the keyboard panel open">
       <p><sub>Keys, macros, workspaces</sub></p>
     </td>
     <td width="33%" align="center">
