@@ -33,7 +33,7 @@ version = { attr = "hyprlink_desktop.version.VERSION" }
 include = ["hyprlink_desktop*"]
 
 [tool.setuptools.package-data]
-hyprlink_desktop = ["web/*.html", "assets/*", "qml/*.qml", "qml/*/*"]
+hyprlink_desktop = ["web/*.html", "assets/*", "assets/fonts/*", "qml/*.qml", "qml/*/*"]
 
 [tool.ruff]
 line-length = 140
