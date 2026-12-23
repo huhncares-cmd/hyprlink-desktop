@@ -22,7 +22,8 @@ Window {
         { id: "clipboard", icon: "content_paste", label: "Clipboard" },
         { id: "assistant", icon: "chat_bubble", label: "Assistant" },
         { id: "settings", icon: "settings", label: "Settings" }
-    ].filter(p => p.id !== "clipboard" || !Api.settings.modules || Api.settings.modules.clipboard !== false)
+    ].filter(p => p.id === "clipboard" ? !Api.settings.modules || Api.settings.modules.clipboard !== false
+        : p.id === "assistant" ? Api.aiEnabled : true)
 
     function show(page) {
         win.currentPage = page;
@@ -84,6 +85,8 @@ Window {
         target: Api
         function onOpenFilePickerRequested() { sendFileDialog.open(); }
         function onOpenFolderPickerRequested() { sharedDirDialog.open(); }
+        // Switched off elsewhere (tray, command line) while its page is open
+        function onAiEnabledChanged() { if (!Api.aiEnabled && win.currentPage === "assistant") win.show("overview"); }
     }
 
     // ---- menu -----------------------------------------------------------------

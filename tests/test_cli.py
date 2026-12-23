@@ -104,6 +104,13 @@ class CliFallbackTests(IsolatedEnvTestCase):
             cli.main(["--module-path"])
         self.assertTrue((Path(buf.getvalue().strip()) / "hyprlink_desktop" / "ai_agent.py").is_file())
 
+    def test_phone_status_names_the_file_with_the_assistant_switch(self):
+        with mock.patch.object(cli.desk, "phone_status", return_value={"ok": True}):
+            path = Path(_run(["--phone-status"])["ai_switch_file"])
+        for enabled in (True, False):
+            cli.config.set_ai_enabled(enabled)
+            self.assertIs(json.loads(path.read_text())["ai_enabled"], enabled)
+
     def test_version(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()) as buf:
             cli.main(["--version"])

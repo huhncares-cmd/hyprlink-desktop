@@ -56,6 +56,11 @@ class QmlStyleTests(unittest.TestCase):
                 self.assertNotIn("RichText", path.read_text(), path.name)
                 self.assertNotRegex(path.read_text(), r"(?m)^\s*Text \{" if path.name not in ("UiText.qml", "Icon.qml") else r"$^", path.name)
 
+    def test_assistant_page_is_only_in_the_menu_while_it_is_switched_on(self):
+        main = (QML / "Main.qml").read_text()
+        self.assertIn('p.id === "assistant" ? Api.aiEnabled : true', main)
+        self.assertIn('if (!Api.aiEnabled && win.currentPage === "assistant") win.show("overview")', main)
+
     def test_actions_the_window_triggers_exist(self):
         from hyprlink_desktop import gui
 

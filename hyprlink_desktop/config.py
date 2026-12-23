@@ -194,13 +194,13 @@ def ai_available() -> bool:
     return ai_agent_cmd() is not None
 
 
-def _runtime_overrides_path() -> Path:
+def state_overrides_path() -> Path:
     return data_dir() / "hyprlink-state.json"
 
 
 def _load_state_overrides() -> dict:
     try:
-        data = json.loads(_runtime_overrides_path().read_text(encoding="utf-8"))
+        data = json.loads(state_overrides_path().read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -223,7 +223,7 @@ def ai_enabled() -> bool:
 
 
 def set_ai_enabled(enabled: bool) -> dict:
-    path = _runtime_overrides_path()
+    path = state_overrides_path()
     with _LOCK, _config_file_lock():
         st = _load_state_overrides()
         st["ai_enabled"] = bool(enabled)

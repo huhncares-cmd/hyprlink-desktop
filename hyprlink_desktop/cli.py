@@ -28,6 +28,8 @@ def _phone_bundle(extra: dict | None = None, message: str = "") -> dict:
         "bridge": srv.bridge_info(),
         "pair_requests": sec.pending_pair_requests(),
         "devices": sec.list_devices(),
+        # A desktop shell can watch this file to follow the assistant switch right away
+        "ai_switch_file": str(config.state_overrides_path()),
     }
 
 
