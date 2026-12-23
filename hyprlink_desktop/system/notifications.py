@@ -15,12 +15,13 @@ from pathlib import Path
 from .. import clipboard as clip
 from .. import common as qc
 from .. import config
+from ..session_bus import Toast
 from .phone import _queue_push, launch_scrcpy
 
 _NOTIF_LOCK = threading.Lock()
 _NOTIF_RECENT: dict[str, float] = {}
 _NOTIF_SEEN_EVENTS: dict[str, float] = {}
-_NOTIF_PROCS: dict[str, subprocess.Popen] = {}
+_NOTIF_TOASTS: dict[str, Toast] = {}
 _NOTIF_SEM = threading.BoundedSemaphore(16)
 _NOTIF_EVENT_TTL_S = 12 * 3600.0
 _NOTIF_EVENT_MAX = 400
@@ -191,17 +192,23 @@ def _prompt_reply_text(app_name: str, header: str) -> str:
 
         env = qc.wayland_env()
         env["QT_QUICK_CONTROLS_STYLE"] = "Basic"
+        env["QML_XHR_ALLOW_FILE_READ"] = "1"
+        # The dialog returns the reply on stderr. Without a terminal Qt would write it to the
+        # system journal instead: the text would be stored there and never reach the phone.
+        env["QT_FORCE_STDERR_LOGGING"] = "1"
+        # Sender and title go through a private 0600 file: arguments are readable for every local user.
+        context_file = qc.runtime_path(f"reply-{secrets.token_hex(8)}.json")
         cmd = [
             qml_bin,
             "-I", str(qml_dir),
-            "--qwindowtitle", f"Reply ({app_name})",
+            "--qwindowtitle", "HyprLink Reply",
             str(reply_qml),
             "--",
-            f"--app={app_name}",
-            f"--header={header}",
+            f"--context-file={context_file}",
             f"--theme={json.dumps(theme_mod.resolve_theme(), separators=(',', ':'))}",
         ]
         try:
+            qc.write_json(context_file, {"app": app_name, "header": header})
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
             combined = f"{res.stdout}\n{res.stderr}"
             for line in combined.splitlines():
@@ -211,15 +218,17 @@ def _prompt_reply_text(app_name: str, header: str) -> str:
             return ""
         except (OSError, subprocess.SubprocessError):
             pass
+        finally:
+            context_file.unlink(missing_ok=True)
+    # These dialogs only take their text as arguments, so they show the app name but not the sender.
     if shutil.which("rofi"):
         res = qc.run(["rofi", "-dmenu", "-p", f"Reply ({app_name})", "-lines", "0"], input="", timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     if shutil.which("kdialog"):
-        safe_hdr = header.lstrip("-") if header.startswith("-") else header
-        res = qc.run(["kdialog", "--title", f"Reply ({app_name})", "--inputbox", safe_hdr or "Reply"], timeout=120)
+        res = qc.run(["kdialog", "--title", f"Reply ({app_name})", "--inputbox", "Reply"], timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     if shutil.which("zenity"):
-        res = qc.run(["zenity", "--entry", "--no-markup", f"--title=Reply ({app_name})", f"--text={header}"], timeout=120)
+        res = qc.run(["zenity", "--entry", "--no-markup", f"--title=Reply ({app_name})", "--text=Reply"], timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     return ""
 
@@ -341,8 +350,6 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
         qc.write_json(_notifs_path(), items[:20])
 
     def _show_interactive() -> None:
-        if not shutil.which("notify-send"):
-            return
         header = f"{app_name}: {title}" if title and title.lower() != app_name.lower() else (title or app_name)
         body = text or title
         if otp:
@@ -350,57 +357,29 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
 
         # The app name is the small top line in most notification daemons (and in Quickshell).
         source = f"HyprLink · {device_name}" if device_name else "HyprLink"
-        cmd = [
-            "notify-send", "-a", source, "-i", "phone", "--wait",
-            "-h", f"string:x-hyprlink-key:{ref}",
-            "--action=default=Open on PC",
-        ]
+        buttons = [("default", "Open on PC")]
+        hints = {"x-hyprlink-key": ref}
         if can_reply:
-            clean_reply = reply_title.lstrip("↩↪ ").strip() or "Reply"
-            cmd += [
-                "-h", f"string:x-hyprlink-reply-key:{ref}",
-                "-h", f"string:x-hyprlink-reply-app:{app_name}",
-                f"--action=reply={clean_reply}",
-            ]
-        for act in actions:
-            cmd += [f"--action=act_{act['index']}={act['title']}"]
+            buttons.append(("reply", reply_title.lstrip("↩↪ ").strip() or "Reply"))
+            hints.update({"x-hyprlink-reply-key": ref, "x-hyprlink-reply-app": app_name})
+        buttons += [(f"act_{act['index']}", act["title"]) for act in actions]
         if otp:
-            cmd += [f"--action=copy=Copy code {otp}"]
-        cmd += ["--action=dismiss=Dismiss on phone"]
-        cmd += ["--", header[:120], body[:460]]
-        proc: subprocess.Popen | None = None
+            buttons.append(("copy", f"Copy code {otp}"))
+        buttons.append(("dismiss", "Dismiss on phone"))
+        toast = Toast(header[:120], body[:460], app_name=source, icon="phone", actions=buttons, hints=hints)
+        with _NOTIF_LOCK:
+            outdated = [t for t in (_NOTIF_TOASTS.pop(ref, None),) if t is not None]
+            while len(_NOTIF_TOASTS) >= 12:
+                outdated.append(_NOTIF_TOASTS.pop(next(iter(_NOTIF_TOASTS))))
+            _NOTIF_TOASTS[ref] = toast
+        for old in outdated:
+            old.cancel()
         try:
-            with _NOTIF_LOCK:
-                old = _NOTIF_PROCS.pop(ref, None)
-                evicted: list[subprocess.Popen] = []
-                while len(_NOTIF_PROCS) >= 12:
-                    oldest_key = next(iter(_NOTIF_PROCS))
-                    evicted.append(_NOTIF_PROCS.pop(oldest_key))
-            for stale_proc in ([old] if old is not None else []) + evicted:
-                if stale_proc.poll() is None:
-                    try:
-                        stale_proc.terminate()
-                    except OSError:
-                        pass
-            proc = subprocess.Popen(
-                cmd, env=qc.wayland_env(),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            )
-            with _NOTIF_LOCK:
-                _NOTIF_PROCS[ref] = proc
-            stdout, _ = proc.communicate(timeout=90)
-            chosen = (stdout or "").strip()
-        except (OSError, subprocess.SubprocessError):
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-            return
+            chosen = toast.wait(90) if toast.show() else ""
         finally:
             with _NOTIF_LOCK:
-                if proc is not None and _NOTIF_PROCS.get(ref) is proc:
-                    _NOTIF_PROCS.pop(ref, None)
+                if _NOTIF_TOASTS.get(ref) is toast:
+                    _NOTIF_TOASTS.pop(ref, None)
 
         if chosen in ("default", "open"):
             opened_exact = queue_phone_open(key, pkg, device_id=device_id)

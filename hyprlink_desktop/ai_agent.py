@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import sys
 import time
 
 from . import ai_storage as store
+from . import common as qc
 from .ai import approval as ai_approval
 from .ai.oauth import get_oauth_status, oauth_path, refresh_oauth_token, run_oauth_pkce_login
 from .ai.parsing import (
@@ -152,16 +151,6 @@ def state_payload(extra: dict | None = None, models: bool | None = None) -> dict
     return payload
 
 
-def _read_payload_input() -> str:
-    env_val = os.environ.pop("HYPRLINK_PAYLOAD", None)
-    if env_val is not None:
-        return env_val
-    try:
-        return sys.stdin.read()
-    except OSError:
-        return ""
-
-
 def main() -> None:
     p = argparse.ArgumentParser(description="HyprLink built-in AI assistant backend")
     p.add_argument("--status", action="store_true")
@@ -201,7 +190,7 @@ def main() -> None:
         out({"ok": True, "memory_dir": str(MEMORY_DIR), "files": mems, "memories": mems})
     elif a.save_memory or a.save_memory_stdin:
         try:
-            raw_mem = _read_payload_input() if a.save_memory_stdin else a.save_memory
+            raw_mem = qc.read_private_payload() if a.save_memory_stdin else a.save_memory
             data = json.loads(raw_mem)
             saved = save_memory_entry(str(data.get("title") or "Note"), str(data.get("content") or ""), str(data.get("filename") or ""))
             mems = list_memories()
@@ -209,10 +198,10 @@ def main() -> None:
         except (ValueError, OSError) as exc:
             out({"ok": False, "error": str(exc)})
     elif a.delete_memory or a.delete_memory_stdin:
-        name = _read_payload_input().strip() if a.delete_memory_stdin else a.delete_memory
+        name = qc.read_private_payload().strip() if a.delete_memory_stdin else a.delete_memory
         out(delete_memory_entry(name))
     elif a.sessions or a.sessions_stdin:
-        query = _read_payload_input().strip()[:200] if a.sessions_stdin else a.query
+        query = qc.read_private_payload().strip()[:200] if a.sessions_stdin else a.query
         out({"ok": True, "sessions": list_sessions(query)})
     elif a.clear or a.session_new or a.session_switch or a.session_delete or a.session_rename or a.session_rename_json or a.session_rename_stdin:
         if a.clear:
@@ -229,7 +218,7 @@ def main() -> None:
             rename_session(*a.session_rename)
         elif a.session_rename_json or a.session_rename_stdin:
             try:
-                raw_ren = _read_payload_input() if a.session_rename_stdin else a.session_rename_json
+                raw_ren = qc.read_private_payload() if a.session_rename_stdin else a.session_rename_json
                 rdata = json.loads(raw_ren)
                 if isinstance(rdata, dict) and rdata.get("id"):
                     rename_session(str(rdata["id"]), str(rdata.get("title") or "")[:80])
@@ -240,7 +229,7 @@ def main() -> None:
         out(state_payload(models=True))
     elif a.save_config or a.save_config_stdin:
         try:
-            raw_cfg = _read_payload_input() if a.save_config_stdin else a.save_config
+            raw_cfg = qc.read_private_payload() if a.save_config_stdin else a.save_config
             _, refetch = apply_config_update(json.loads(raw_cfg))
         except ValueError as exc:
             out({"ok": False, "error": str(exc)})
@@ -250,7 +239,7 @@ def main() -> None:
         res = run_oauth_pkce_login()
         out(state_payload({"ok": res["ok"], "error": res.get("error", "")}))
     elif a.send is not None or a.send_stdin:
-        msg_text = _read_payload_input() if a.send_stdin else a.send
+        msg_text = qc.read_private_payload() if a.send_stdin else a.send
         out(state_payload(send_chat_message(msg_text, a.session)))
     else:
         out(state_payload(models=False))

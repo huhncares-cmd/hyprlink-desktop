@@ -112,23 +112,14 @@ class AuditRegressionTests(IsolatedEnvTestCase):
         list_payload = base64.urlsafe_b64encode(b"[1,2,3]").decode().rstrip("=")
         self.assertEqual(ai_oauth._jwt_claims(f"hdr.{list_payload}.sig"), {})
 
-    def test_announce_pair_request_uses_double_dash_before_device_name(self) -> None:
-        calls: list[list[str]] = []
-
-        def fake_run(cmd, **_kw):
-            calls.append(list(cmd))
-            return None
-
-        with mock.patch.object(sys_phone.shutil, "which", return_value="/usr/bin/notify-send"), mock.patch.object(
-            sys_phone.qc, "run", side_effect=fake_run
-        ):
+    def test_announce_pair_request_passes_the_device_name_as_plain_text(self) -> None:
+        shown = threading.Event()
+        with mock.patch.object(sys_phone.session_bus, "Toast") as toast:
+            toast.return_value.show.side_effect = shown.set
             sys_phone.announce_pair_request("--expire-time=1", "123 456", request_id="")
-            time.sleep(0.15)
-        self.assertTrue(calls)
-        cmd = calls[0]
-        self.assertIn("--", cmd)
-        dd_idx = cmd.index("--")
-        self.assertEqual(cmd[dd_idx + 1], "--expire-time=1 wants to pair")
+            self.assertTrue(shown.wait(5))
+        self.assertEqual(toast.call_args.args[0], "--expire-time=1 wants to pair")
+        self.assertIn("123 456", toast.call_args.args[1])
 
     def test_notifications_validate_otp_and_sanitize_key(self) -> None:
         config.set_module_enabled("notifications", False)

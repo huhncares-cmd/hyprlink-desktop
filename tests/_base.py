@@ -17,11 +17,13 @@ class IsolatedEnvTestCase(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self._orig_env = {
             k: os.environ.get(k)
-            for k in ("HYPRLINK_CONFIG", "HYPRLINK_DATA_DIR", "HYPRLINK_RUNTIME_DIR")
+            for k in ("HYPRLINK_CONFIG", "HYPRLINK_DATA_DIR", "HYPRLINK_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
         }
         os.environ["HYPRLINK_CONFIG"] = str(self.tmp / "config.json")
         os.environ["HYPRLINK_DATA_DIR"] = str(self.tmp / "data")
         os.environ["HYPRLINK_RUNTIME_DIR"] = str(self.tmp / "runtime")
+        # Tests must never show notifications on (or talk to) the real desktop session.
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={self.tmp}/no-bus"
         qc._HYPR_LUA_DETECTED = None
         sec._CHALLENGES.clear()
         from hyprlink_desktop import routes

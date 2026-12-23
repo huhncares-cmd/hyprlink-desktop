@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import unittest
 from unittest import mock
 
-from hyprlink_desktop import ai_agent, ai_storage, config
+from hyprlink_desktop import ai_agent, ai_storage, cli, clipboard, config
+from hyprlink_desktop import common as qc
 from hyprlink_desktop.routes import ai as ai_routes
 from hyprlink_desktop.routes import bridge as bridge_routes
+from hyprlink_desktop.system import notifications as nmod
 
 from _base import IsolatedEnvTestCase
 
@@ -93,6 +96,44 @@ class AgentCliStdinTests(IsolatedEnvTestCase):
         with mock.patch.object(ai_agent, "delete_memory_entry", return_value={"ok": True}) as dm:
             self._run_cli(["--delete-memory-stdin"], "notes.md\n")
         dm.assert_called_once_with("notes.md")
+
+
+class PhoneReplyArgvTests(IsolatedEnvTestCase):
+    def test_reply_text_is_read_from_the_private_payload(self):
+        payload = json.dumps({"key": "dev:k1", "text": " on my way "})
+        for source in ("env", "stdin"):
+            env = {"HYPRLINK_PAYLOAD": payload} if source == "env" else {}
+            with self.subTest(source), mock.patch.dict("os.environ", env), \
+                    mock.patch.object(sys, "argv", ["hyprlink", "--phone-reply-stdin"]), \
+                    mock.patch.object(sys, "stdin", io.StringIO(payload if source == "stdin" else "")), \
+                    mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(qc, "notify"), \
+                    mock.patch.object(cli.srv, "local_api_post", return_value={"ok": True}) as post:
+                cli.main()
+                post.assert_called_once_with("/api/v1/phone/reply", {"key": "dev:k1", "text": "on my way"})
+
+    def test_reply_dialog_gets_the_sender_in_a_private_file(self):
+        seen: dict = {}
+
+        def fake_run(cmd, **kw):
+            seen["argv"], seen["env"] = " ".join(cmd), kw["env"]
+            path = next(a for a in cmd if a.startswith("--context-file=")).partition("=")[2]
+            seen["path"], seen["mode"] = path, os.stat(path).st_mode & 0o777
+            seen["context"] = json.loads(open(path, encoding="utf-8").read())
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="qml: HYPRLINK_REPLY:ok%20then")
+
+        with mock.patch.object(nmod.shutil, "which", return_value="/usr/bin/qml6"), mock.patch.object(nmod.subprocess, "run", fake_run):
+            self.assertEqual(nmod._prompt_reply_text("Signal", "Signal: Mira"), "ok then")
+        self.assertNotIn("Mira", seen["argv"])
+        self.assertEqual(seen["env"]["QT_FORCE_STDERR_LOGGING"], "1")  # otherwise the reply ends up in the journal
+        self.assertEqual((seen["mode"], seen["context"]), (0o600, {"app": "Signal", "header": "Signal: Mira"}))
+        self.assertFalse(os.path.exists(seen["path"]))
+
+    def test_clipboard_hook_gets_the_text_on_stdin(self):
+        with mock.patch.object(config, "clipboard_set_hook", return_value=["my-hook"]), \
+                mock.patch.object(clipboard.shutil, "which", return_value=None), \
+                mock.patch.object(clipboard, "_clip_writer", return_value=""), mock.patch.object(qc, "run") as run:
+            clipboard.write_clipboard("482913", record_history=False)
+        run.assert_called_once_with(["my-hook"], input="482913", timeout=2.5)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ from .. import clipboard as clip
 from .. import common as qc
 from .. import config
 from .. import security as sec
+from .. import session_bus
 from .uinput import UINPUT_SETUP_CMD, uinput_status
 
 logger = logging.getLogger(__name__)
@@ -60,12 +61,20 @@ def kde_push(device_id: str = "", text: str = "", url: str = "", ping: str = "")
         parsed = urllib.parse.urlparse(clean_url)
         if clean_url.startswith("-") or parsed.scheme not in ("http", "https") or not parsed.netloc:
             return {"ok": False, "error": "Only http:// and https:// URLs may be pushed via KDE Connect"}
+    # The same D-Bus calls kdeconnect-cli makes, without putting the text into its arguments.
     errors = []
-    for flag, value in (("--share", clean_url), ("--share-text", text), ("--ping-msg", ping)):
+    for plugin, method, signature, value in (
+        ("share", "shareUrls", "(as)", [clean_url] if clean_url else None),
+        ("share", "shareText", "(s)", text),
+        ("ping", "sendPing", "(s)", ping),
+    ):
         if value:
-            res = qc.run(["kdeconnect-cli", "-d", dev, flag, value], timeout=6)
-            if not res or res.returncode != 0:
-                errors.append((res.stderr.strip() if res else "") or f"{flag} failed")
+            error = session_bus.call(
+                "org.kde.kdeconnect", f"/modules/kdeconnect/devices/{dev}/{plugin}",
+                f"org.kde.kdeconnect.device.{plugin}", method, signature, (value,),
+            )
+            if error:
+                errors.append(error)
     return {"ok": not errors, "device_id": dev, "errors": errors}
 
 
@@ -284,25 +293,18 @@ def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
 
 
 _PAIR_NOTIF_LOCK = threading.Lock()
-_PAIR_NOTIF_PROCS: dict[str, subprocess.Popen] = {}
+_PAIR_TOASTS: dict[str, session_bus.Toast] = {}
 
 
 def dismiss_pair_notification(request_id: str = "") -> None:
-    """Terminates an active `notify-send --wait` pairing toast once handled elsewhere."""
+    """Closes an active pairing toast once the request was handled elsewhere."""
     with _PAIR_NOTIF_LOCK:
-        targets = (
-            [(_PAIR_NOTIF_PROCS.pop(request_id, None))]
-            if request_id
-            else list(_PAIR_NOTIF_PROCS.values())
-        )
+        targets = [_PAIR_TOASTS.pop(request_id, None)] if request_id else list(_PAIR_TOASTS.values())
         if not request_id:
-            _PAIR_NOTIF_PROCS.clear()
-    for proc in targets:
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+            _PAIR_TOASTS.clear()
+    for toast in targets:
+        if toast is not None:
+            toast.cancel(close=True)
 
 
 def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
@@ -314,41 +316,21 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
         ui_cmd = config.pair_ui_cmd()
         if ui_cmd:
             qc.run(ui_cmd, timeout=5)
-        if not shutil.which("notify-send"):
-            return
         if request_id:
-            cmd = [
-                "notify-send", "-a", "HyprLink", "-i", "phone", "-u", "critical",
-                "--wait",
-                "--action=approve=Approve",
-                "--action=deny=Deny",
-                "--",
+            toast = session_bus.Toast(
                 f"{safe_name} wants to pair",
                 f"Code {safe_code} — approve only if the same code is shown in the app.",
-            ]
-            proc: subprocess.Popen | None = None
+                icon="phone", urgency="critical",
+                actions=[("approve", "Approve"), ("deny", "Deny")],
+            )
+            with _PAIR_NOTIF_LOCK:
+                _PAIR_TOASTS[request_id] = toast
             try:
-                proc = subprocess.Popen(
-                    cmd,
-                    env=qc.wayland_env(),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                )
-                with _PAIR_NOTIF_LOCK:
-                    _PAIR_NOTIF_PROCS[request_id] = proc
-                stdout, _ = proc.communicate(timeout=180)
-                chosen = (stdout or "").strip()
-            except subprocess.TimeoutExpired:
-                if proc is not None:
-                    proc.terminate()
-                return
-            except (OSError, subprocess.SubprocessError):
-                return
+                chosen = toast.wait(180) if toast.show() else ""
             finally:
                 with _PAIR_NOTIF_LOCK:
-                    if _PAIR_NOTIF_PROCS.get(request_id) is proc:
-                        _PAIR_NOTIF_PROCS.pop(request_id, None)
+                    if _PAIR_TOASTS.get(request_id) is toast:
+                        _PAIR_TOASTS.pop(request_id, None)
             if chosen == "approve":
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
@@ -359,12 +341,11 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_DENIED", request_id)
         else:
-            qc.run([
-                "notify-send", "-a", "HyprLink", "-i", "phone", "-u", "critical",
-                "--",
+            session_bus.Toast(
                 f"{safe_name} wants to pair",
                 f"Code {safe_code} — approve with `hyprlink pair approve`.",
-            ], timeout=5)
+                icon="phone", urgency="critical",
+            ).show()
 
     threading.Thread(target=work, daemon=True).start()
 
