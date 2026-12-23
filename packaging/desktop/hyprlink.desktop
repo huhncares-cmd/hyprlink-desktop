@@ -9,5 +9,5 @@ Icon=hyprlink
 Terminal=false
 Categories=Network;RemoteAccess;
 Keywords=hyprland;android;phone;remote;clipboard;scrcpy;
-StartupWMClass=dev.matjeschk.hyprlink.desktop
+StartupWMClass=hyprlink
 StartupNotify=true
