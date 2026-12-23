@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
 
 from . import common as qc
 from . import config
@@ -132,6 +133,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pair-deny", metavar="REQUEST_ID")
     p.add_argument("--vault-lock", action="store_true", help="lock all active Vault sessions")
     p.add_argument("--vault-revoke-all", action="store_true")
+    p.add_argument("--module-path", action="store_true", help="print the directory that holds the hyprlink_desktop package")
     return p
 
 
@@ -274,6 +276,9 @@ def main(argv: list[str] | None = None) -> None:
     raw = list(sys.argv[1:] if argv is None else argv)
     a = _build_parser().parse_args(_translate_subcommand(raw))
 
+    if a.module_path:
+        print(Path(__file__).resolve().parent.parent)
+        return
     if a.gui:
         from .gui import run_gui
 
