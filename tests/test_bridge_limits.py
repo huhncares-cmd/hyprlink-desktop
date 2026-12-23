@@ -72,6 +72,22 @@ class HeaderOnlyTokenTests(IsolatedEnvTestCase):
         self.assertEqual(pol.extract_vault_token({"X-Vault-Token": "v"}), "v")
 
 
+class AuditAndCertificateTests(IsolatedEnvTestCase):
+    def test_audit_log_is_rotated_and_stays_private(self):
+        with mock.patch.object(sec, "AUDIT_MAX_BYTES", 1000):
+            for i in range(60):
+                sec.audit("10.0.0.1", "EVENT", f"n{i}")
+        log = sec.qc.data_path("shell-audit.log")
+        old = log.with_name("shell-audit.log.1")
+        self.assertLess(log.stat().st_size, 1100)
+        self.assertLess(old.stat().st_size, 1100)
+        self.assertEqual([p.stat().st_mode & 0o777 for p in (log, old)], [0o600, 0o600])
+        lines = (old.read_text() + log.read_text()).splitlines()
+        self.assertIn("'n59'", lines[-1])
+        numbers = [int(line.rsplit("'n", 1)[1].rstrip("'")) for line in lines]
+        self.assertEqual(numbers, list(range(numbers[0], 60)), "no event may get lost while rotating")
+
+
 class AdbDeviceChoiceTests(IsolatedEnvTestCase):
     EMULATOR = "emulator-5554 device product:sdk model:sdk_gphone64 device:emu"
     WIFI = "10.0.0.31:40123 device product:x model:Pixel_11_Pro device:y"

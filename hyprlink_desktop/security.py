@@ -678,9 +678,30 @@ def revoke_devices(device_id: str = "") -> int:
     return removed
 
 
+AUDIT_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _rotate_audit_log(path: Path) -> None:
+    """Keeps one previous file, so the log never takes more than about twice AUDIT_MAX_BYTES."""
+
+    def full() -> bool:
+        try:
+            return path.stat().st_size >= AUDIT_MAX_BYTES
+        except OSError:
+            return False
+
+    if full():
+        # Daemon, GUI and CLI all write here: only the first one to get the lock may rotate.
+        with qc.file_lock(path):
+            if full():
+                os.replace(path, path.with_name(f"{path.name}.1"))
+
+
 def audit(ip: str, event: str, detail: str = "", exit_code: int = 0) -> None:
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ip={ip} exit={exit_code} {event} {detail!r}\n"
-    fd = os.open(qc.data_path("shell-audit.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    path = qc.data_path("shell-audit.log")
+    _rotate_audit_log(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(line)
 
