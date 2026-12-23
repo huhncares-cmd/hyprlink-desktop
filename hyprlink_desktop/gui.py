@@ -299,6 +299,29 @@ def _act_send_clip_item(body: dict) -> dict:
     return {"ok": True, "message": "Sent to phone"}
 
 
+def _act_copy_code(body: dict) -> dict:
+    """Copies a one-time code from a notification without leaving it in the clipboard history."""
+    res = server_mod.local_api_post("/api/v1/phone/copy-code", {"key": str(body.get("ref") or "")})
+    ok = isinstance(res, dict) and bool(res.get("ok"))
+    return {"ok": ok, "message": "Code copied" if ok else "This code is no longer available"}
+
+
+def _act_notification(body: dict, *, reply: bool) -> dict:
+    """Answers or dismisses a phone notification. The daemon holds the connection to the phone."""
+    ref = str(body.get("ref") or "")
+    text = str(body.get("text") or "").strip()
+    if not ref or (reply and not text):
+        return {"ok": False, "message": "Nothing to send"}
+    res = server_mod.local_api_post(f"/api/v1/phone/{'reply' if reply else 'dismiss'}", {"key": ref, **({"text": text} if reply else {})})
+    ok = isinstance(res, dict) and bool(res.get("ok"))
+    if not ok and not reply:
+        # The phone cannot be told, but the entry still leaves the list.
+        dev, key = desk.split_notification_ref(ref)
+        desk.forget_phone_notification(key, device_id=dev)
+        return {"ok": True, "message": ""}
+    return {"ok": ok, "message": ("Reply sent" if ok else "The reply could not be sent") if reply else ""}
+
+
 def _act_pair_decision(body: dict, *, approve: bool) -> dict:
     rid = str(body.get("id") or "")
     res = sec.decide_pair_request(rid, approve=approve)
@@ -433,6 +456,9 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "open_shared_dir": _act_open_shared_dir,
     "copy_text": _act_copy_text,
     "send_clip_item": _act_send_clip_item,
+    "copy_code": _act_copy_code,
+    "notification_reply": lambda b: _act_notification(b, reply=True),
+    "notification_dismiss": lambda b: _act_notification(b, reply=False),
     "pair_start": _act_pair_start,
     "pair_cancel": _act_pair_cancel,
     "pair_approve": lambda b: _act_pair_decision(b, approve=True),
