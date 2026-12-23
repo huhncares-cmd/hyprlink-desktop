@@ -125,17 +125,27 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
 
     def test_kde_push_blocks_local_files_and_unknown_devices(self) -> None:
         fake_devs = [{"id": "dev123", "name": "Phone", "paired": True, "reachable": True, "status": "paired and reachable"}]
-        with mock.patch("shutil.which", return_value="/usr/bin/kdeconnect-cli"), mock.patch.object(sys_phone, "kde_devices", return_value=fake_devs), mock.patch.object(qc, "run") as mock_run:
+        with mock.patch("shutil.which", return_value="/usr/bin/kdeconnect-cli"), mock.patch.object(sys_phone, "kde_devices", return_value=fake_devs), mock.patch.object(qc, "run") as mock_run, mock.patch.object(sys_phone.session_bus, "call", return_value="") as bus_call:
             for bad_url in ("/etc/passwd", "file:///etc/passwd", "--help", "ftp://example.com/a"):
                 res = sys_phone.kde_push("dev123", url=bad_url)
                 self.assertFalse(res["ok"], f"Expected rejection for {bad_url!r}")
             res_unknown = sys_phone.kde_push("unknown-device", text="hi")
             self.assertFalse(res_unknown["ok"])
-            mock_run.assert_not_called()
+            bus_call.assert_not_called()
 
-            mock_run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
-            res_ok = sys_phone.kde_push("dev123", url="https://example.com/docs")
+            res_ok = sys_phone.kde_push("dev123", url="https://example.com/docs", text="secret")
             self.assertTrue(res_ok["ok"])
+            self.assertEqual([c.args[3:] for c in bus_call.call_args_list],
+                             [("shareUrls", "(as)", (["https://example.com/docs"],)), ("shareText", "(s)", ("secret",))])
+            mock_run.assert_not_called()  # no kdeconnect-cli process with the text in its arguments
+
+            # Without an explicit device nothing is sent if it is unclear which one is meant.
+            bus_call.reset_mock()
+            fake_devs.append({"id": "dev456", "name": "Tablet", "paired": True, "reachable": True, "status": ""})
+            self.assertFalse(sys_phone.kde_push(text="hi")["ok"])
+            fake_devs[:] = [{"id": "dev789", "name": "Stranger", "paired": False, "reachable": True, "status": ""}]
+            self.assertFalse(sys_phone.kde_push(text="hi")["ok"])
+            bus_call.assert_not_called()
 
     def test_clipboard_media_blocks_xss_crlf_and_blocked_paths(self) -> None:
         config.set_module_vault("clipboard", False)

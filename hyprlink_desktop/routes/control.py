@@ -104,7 +104,7 @@ def input_mouse(r: Request):
     is_screen_click = r.b("norm_x", None) is not None and r.b("norm_y", None) is not None
     # Strictly authorize normalized screen clicks against "screen" (never fall back to "trackpad")
     target_mod = "screen" if is_screen_click else "trackpad"
-    deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module=target_mod)
+    deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.body, dynamic_module=target_mod)
     if deny is not None:
         return deny
     try:
@@ -166,7 +166,7 @@ def desktop_action(r: Request):
     else:
         target_mod = "quick_actions"
 
-    deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module=target_mod)
+    deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.body, dynamic_module=target_mod)
     if deny is not None:
         return deny
 

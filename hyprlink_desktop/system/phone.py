@@ -16,6 +16,7 @@ from .. import clipboard as clip
 from .. import common as qc
 from .. import config
 from .. import security as sec
+from .. import session_bus
 from .uinput import UINPUT_SETUP_CMD, uinput_status
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,10 @@ def kde_push(device_id: str = "", text: str = "", url: str = "", ping: str = "")
             return {"ok": False, "error": "Unknown or invalid KDE Connect device ID"}
         dev = clean_dev
     else:
-        dev = next((d["id"] for d in known if d["reachable"]), "")
+        reachable = [d["id"] for d in known if d["reachable"] and d["paired"]]
+        if len(reachable) > 1:
+            return {"ok": False, "error": "Several KDE Connect devices are reachable — choose one"}
+        dev = reachable[0] if reachable else ""
     if not dev:
         return {"ok": False, "error": "No reachable KDE Connect device"}
     clean_url = (url or "").strip()
@@ -60,12 +64,20 @@ def kde_push(device_id: str = "", text: str = "", url: str = "", ping: str = "")
         parsed = urllib.parse.urlparse(clean_url)
         if clean_url.startswith("-") or parsed.scheme not in ("http", "https") or not parsed.netloc:
             return {"ok": False, "error": "Only http:// and https:// URLs may be pushed via KDE Connect"}
+    # The same D-Bus calls kdeconnect-cli makes, without putting the text into its arguments.
     errors = []
-    for flag, value in (("--share", clean_url), ("--share-text", text), ("--ping-msg", ping)):
+    for plugin, method, signature, value in (
+        ("share", "shareUrls", "(as)", [clean_url] if clean_url else None),
+        ("share", "shareText", "(s)", text),
+        ("ping", "sendPing", "(s)", ping),
+    ):
         if value:
-            res = qc.run(["kdeconnect-cli", "-d", dev, flag, value], timeout=6)
-            if not res or res.returncode != 0:
-                errors.append((res.stderr.strip() if res else "") or f"{flag} failed")
+            error = session_bus.call(
+                "org.kde.kdeconnect", f"/modules/kdeconnect/devices/{dev}/{plugin}",
+                f"org.kde.kdeconnect.device.{plugin}", method, signature, (value,),
+            )
+            if error:
+                errors.append(error)
     return {"ok": not errors, "device_id": dev, "errors": errors}
 
 
@@ -100,6 +112,8 @@ def update_phone(
             st["battery"] = battery
         if charging is not None:
             st["charging"] = charging
+        if device_id and device_id != "__local__":
+            st["last_device"] = device_id
         # HyprLink app version per paired device (strict x.y.z only), for the compatibility check.
         if device_id and device_id != "__local__" and _APP_VERSION_RE.match(app_version or ""):
             versions = st.get("app_versions") if isinstance(st.get("app_versions"), dict) else {}
@@ -115,6 +129,21 @@ def phone_app_versions() -> dict:
     with _PHONE_LOCK:
         versions = _phone_state().get("app_versions")
     return versions if isinstance(versions, dict) else {}
+
+
+def _target_device() -> str:
+    """The paired phone that desktop pushes are meant for ("" if none is paired).
+
+    With several phones this is the one that was in contact last, which is also the one shown
+    in the UI. Pushes are addressed to it, so no other phone can pick them up first.
+    """
+    paired = [d["device_id"] for d in sec.list_devices()]
+    if len(paired) < 2:
+        return paired[0] if paired else ""
+    last = str(_phone_state().get("last_device") or "")
+    if last in paired:
+        return last
+    return max(sec.list_devices(), key=lambda d: int(d.get("last_used") or 0))["device_id"]
 
 
 def _queue_push(key: str, value) -> None:
@@ -137,8 +166,8 @@ _PUSH_KEYS = (
 def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None, *, device_id: str = "") -> dict:
     """Pops queued desktop pushes for one phone.
 
-    Notification replies/actions/dismissals are queued as `<key>@<device_id>` so they only
-    reach the phone that owns the notification; un-suffixed keys go to whichever phone polls.
+    Pushes are queued as `<key>@<device_id>` so they only reach the phone they are meant for;
+    un-suffixed keys go to whichever phone polls.
     """
     keys = _PUSH_KEYS if allowed_keys is None else tuple(k for k in _PUSH_KEYS if k in allowed_keys)
     if not keys:
@@ -184,36 +213,53 @@ def _remember_adb_endpoint(ip: str, port: str) -> None:
         qc.write_json(_adb_ports_path(), ports)
 
 
-def _adb_device(include_battery: bool = True) -> dict:
-    res = qc.run(["adb", "devices", "-l"], timeout=1.2)
-    for line in (res.stdout.splitlines()[1:] if res else []):
+def _pick_adb_device(lines: list[str]) -> dict:
+    """The attached ADB device that is the paired phone; `ambiguous` if several are attached and none matches."""
+    found: list[dict] = []
+    for line in lines:
         parts = line.split()
         if len(parts) >= 2 and parts[1] == "device":
             model = next((p.split(":", 1)[1].replace("_", " ") for p in parts[2:] if p.startswith("model:")), "")
-            info = {"serial": parts[0], "name": model or "Android"}
-            if re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", parts[0]):
-                ip, port = parts[0].split(":", 1)
-                info["ip"] = ip
-                _remember_adb_endpoint(ip, port)
-            if include_battery:
-                cached = qc.read_json(_adb_cache_path(), {})
-                if isinstance(cached, dict) and cached.get("serial") == parts[0] and time.time() - float(cached.get("ts") or 0) < 20:
-                    info["battery"] = cached.get("battery")
-                    info["charging"] = cached.get("charging")
-                else:
-                    bat = qc.run(["adb", "-s", parts[0], "shell", "dumpsys", "battery"], timeout=2.0)
-                    if bat and bat.returncode == 0:
-                        level = re.search(r"level:\s*(\d+)", bat.stdout)
-                        info["battery"] = int(level.group(1)) if level else None
-                        info["charging"] = bool(re.search(r"(AC|USB|Wireless) powered: true", bat.stdout))
-                        qc.write_json(_adb_cache_path(), {
-                            "serial": parts[0],
-                            "battery": info["battery"],
-                            "charging": info["charging"],
-                            "ts": time.time(),
-                        })
+            found.append({"serial": parts[0], "name": model or "Android"})
+    if len(found) < 2:
+        return found[0] if found else {}
+    st = _phone_state()
+    ip, name = str(st.get("ip") or ""), str(st.get("name") or "").casefold()
+    for info in found:
+        if ip and info["serial"].startswith(f"{ip}:"):
             return info
-    return {}
+    same_model = [info for info in found if name and info["name"].casefold() == name]
+    return same_model[0] if len(same_model) == 1 else {**found[0], "ambiguous": True}
+
+
+def _adb_device(include_battery: bool = True) -> dict:
+    res = qc.run(["adb", "devices", "-l"], timeout=1.2)
+    info = _pick_adb_device(res.stdout.splitlines()[1:] if res else [])
+    if not info:
+        return {}
+    serial = info["serial"]
+    if re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", serial):
+        ip, port = serial.split(":", 1)
+        info["ip"] = ip
+        _remember_adb_endpoint(ip, port)
+    if include_battery:
+        cached = qc.read_json(_adb_cache_path(), {})
+        if isinstance(cached, dict) and cached.get("serial") == serial and time.time() - float(cached.get("ts") or 0) < 20:
+            info["battery"] = cached.get("battery")
+            info["charging"] = cached.get("charging")
+        else:
+            bat = qc.run(["adb", "-s", serial, "shell", "dumpsys", "battery"], timeout=2.0)
+            if bat and bat.returncode == 0:
+                level = re.search(r"level:\s*(\d+)", bat.stdout)
+                info["battery"] = int(level.group(1)) if level else None
+                info["charging"] = bool(re.search(r"(AC|USB|Wireless) powered: true", bat.stdout))
+                qc.write_json(_adb_cache_path(), {
+                    "serial": serial,
+                    "battery": info["battery"],
+                    "charging": info["charging"],
+                    "ts": time.time(),
+                })
+    return info
 
 
 def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
@@ -225,7 +271,7 @@ def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
         if len(parts) >= 2 and parts[1] == "offline" and ":" in parts[0]:
             qc.run(["adb", "disconnect", parts[0]], timeout=1.5)
     existing = _adb_device(include_battery=False)
-    if existing.get("serial"):
+    if existing.get("serial") and not existing.get("ambiguous"):
         return existing["serial"]
 
     qc.run(["adb", "start-server"], timeout=3.0)
@@ -259,9 +305,9 @@ def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
         seen.add(addr)
         qc.run(["adb", "connect", addr], timeout=2.5)
         adb = _adb_device(include_battery=False)
-        if adb.get("serial"):
+        if adb.get("serial") and not adb.get("ambiguous"):
             return adb["serial"]
-    return ""
+    return existing.get("serial", "")
 
 
 def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
@@ -284,25 +330,18 @@ def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
 
 
 _PAIR_NOTIF_LOCK = threading.Lock()
-_PAIR_NOTIF_PROCS: dict[str, subprocess.Popen] = {}
+_PAIR_TOASTS: dict[str, session_bus.Toast] = {}
 
 
 def dismiss_pair_notification(request_id: str = "") -> None:
-    """Terminates an active `notify-send --wait` pairing toast once handled elsewhere."""
+    """Closes an active pairing toast once the request was handled elsewhere."""
     with _PAIR_NOTIF_LOCK:
-        targets = (
-            [(_PAIR_NOTIF_PROCS.pop(request_id, None))]
-            if request_id
-            else list(_PAIR_NOTIF_PROCS.values())
-        )
+        targets = [_PAIR_TOASTS.pop(request_id, None)] if request_id else list(_PAIR_TOASTS.values())
         if not request_id:
-            _PAIR_NOTIF_PROCS.clear()
-    for proc in targets:
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+            _PAIR_TOASTS.clear()
+    for toast in targets:
+        if toast is not None:
+            toast.cancel(close=True)
 
 
 def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
@@ -314,41 +353,21 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
         ui_cmd = config.pair_ui_cmd()
         if ui_cmd:
             qc.run(ui_cmd, timeout=5)
-        if not shutil.which("notify-send"):
-            return
         if request_id:
-            cmd = [
-                "notify-send", "-a", "HyprLink", "-i", "phone", "-u", "critical",
-                "--wait",
-                "--action=approve=Approve",
-                "--action=deny=Deny",
-                "--",
+            toast = session_bus.Toast(
                 f"{safe_name} wants to pair",
                 f"Code {safe_code} — approve only if the same code is shown in the app.",
-            ]
-            proc: subprocess.Popen | None = None
+                icon="phone", urgency="critical",
+                actions=[("approve", "Approve"), ("deny", "Deny")],
+            )
+            with _PAIR_NOTIF_LOCK:
+                _PAIR_TOASTS[request_id] = toast
             try:
-                proc = subprocess.Popen(
-                    cmd,
-                    env=qc.wayland_env(),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                )
-                with _PAIR_NOTIF_LOCK:
-                    _PAIR_NOTIF_PROCS[request_id] = proc
-                stdout, _ = proc.communicate(timeout=180)
-                chosen = (stdout or "").strip()
-            except subprocess.TimeoutExpired:
-                if proc is not None:
-                    proc.terminate()
-                return
-            except (OSError, subprocess.SubprocessError):
-                return
+                chosen = toast.wait(180) if toast.show() else ""
             finally:
                 with _PAIR_NOTIF_LOCK:
-                    if _PAIR_NOTIF_PROCS.get(request_id) is proc:
-                        _PAIR_NOTIF_PROCS.pop(request_id, None)
+                    if _PAIR_TOASTS.get(request_id) is toast:
+                        _PAIR_TOASTS.pop(request_id, None)
             if chosen == "approve":
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
@@ -359,12 +378,11 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_DENIED", request_id)
         else:
-            qc.run([
-                "notify-send", "-a", "HyprLink", "-i", "phone", "-u", "critical",
-                "--",
+            session_bus.Toast(
                 f"{safe_name} wants to pair",
                 f"Code {safe_code} — approve with `hyprlink pair approve`.",
-            ], timeout=5)
+                icon="phone", urgency="critical",
+            ).show()
 
     threading.Thread(target=work, daemon=True).start()
 
@@ -467,7 +485,9 @@ def phone_send_clipboard() -> dict:
     clip_text = clip.read_clipboard()
     if not clip_text.strip():
         return phone_status("Clipboard is empty")
-    _queue_push("pending_clipboard", clip_text)
+    device_id = _target_device()
+    if device_id:
+        _queue_push(f"pending_clipboard@{device_id}", clip_text)
     kde_push(text=clip_text)
     return phone_status("Clipboard sent")
 
@@ -484,24 +504,28 @@ def phone_share_file(path: str = "") -> dict:
     if not src or not src.is_file():
         return phone_status("No file selected")
     file_id = secrets.token_urlsafe(12)
+    device_id = _target_device()
     with _PHONE_LOCK:
         st = _phone_state()
         shares = {k: v for k, v in st.get("shared_files", {}).items() if v.get("expires", 0) > time.time()}
         shares[file_id] = {"path": str(src), "expires": time.time() + 900}
         st["shared_files"] = shares
-        st["pending_file"] = {"id": file_id, "name": src.name, "size": src.stat().st_size}
+        if device_id:
+            st[f"pending_file@{device_id}"] = {"id": file_id, "name": src.name, "size": src.stat().st_size}
         qc.write_json(_phone_path(), st)
     adb = _adb_device()
-    if adb.get("serial"):
+    if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "push", str(src), f"/sdcard/Download/HyprLink/{src.name}"], timeout=60)
     return phone_status(f'Sending "{src.name}"')
 
 
 def phone_ping() -> dict:
-    _queue_push("pending_ping", int(time.time()))
+    device_id = _target_device()
+    if device_id:
+        _queue_push(f"pending_ping@{device_id}", int(time.time()))
     kde_push(ping="Find My Phone — ping from desktop")
     adb = _adb_device()
-    if adb.get("serial"):
+    if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
         qc.run([
             "adb", "-s", adb["serial"], "shell", "cmd", "notification", "post",
@@ -515,6 +539,63 @@ def _ensure_adb_serial() -> str:
     return _connect_wireless_adb_sync(str(st.get("ip") or ""))
 
 
+# While the mirror is open the phone must not fall asleep: on battery `--stay-awake` does nothing,
+# so after the normal timeout (often 30 s) the phone locked itself and the scrcpy window froze.
+# `--screen-off-timeout` only raises the timeout while scrcpy runs; the scrcpy server on the phone
+# restores the old value when it exits, even if the client is killed. It stays bounded on purpose:
+# scrcpy input counts as user activity, so the phone stays awake while it is used from the PC and
+# still locks itself once nobody has touched it for this long.
+SCRCPY_SCREEN_OFF_TIMEOUT = 600
+
+# The mirror keeps the phone unlocked, so it must never outlive the desktop session's lock:
+# the watcher ends scrcpy as soon as the desktop locks, and `--power-off-on-close` then turns the
+# phone screen off, which locks it again. Arguments: serial, window title, package, mode, timeout.
+_SCRCPY_SCRIPT = r"""
+serial=$1 title=$2 pkg=$3 mode=$4 timeout=$5
+desktop_locked() {
+    pidof hyprlock >/dev/null 2>&1 && return 0
+    [ "$(loginctl show-session auto -p LockedHint --value 2>/dev/null)" = yes ]
+}
+mirror() {
+    scrcpy -s "$serial" --window-title="$title" --stay-awake --power-off-on-close \
+        --screen-off-timeout="$timeout" "$@" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        if desktop_locked; then
+            kill "$pid" 2>/dev/null
+            wait "$pid"
+            exit 0
+        fi
+        sleep 2
+    done
+    wait "$pid"
+}
+case "$mode" in
+    app)
+        adb -s "$serial" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
+        mirror --start-app="$pkg" && exit 0
+        adb -s "$serial" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+        mirror
+        ;;
+    wake)
+        adb -s "$serial" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
+        mirror
+        ;;
+    *)
+        mirror
+        ;;
+esac
+"""
+
+
+def _desktop_locked() -> bool:
+    res = qc.run(["pidof", "hyprlock"])
+    if res and res.returncode == 0:
+        return True
+    res = qc.run(["loginctl", "show-session", "auto", "-p", "LockedHint", "--value"])
+    return bool(res and res.returncode == 0 and res.stdout.strip() == "yes")
+
+
 def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool = False) -> dict:
     pkg = (package or "").strip()
     if pkg and not _ANDROID_PKG_RE.fullmatch(pkg):
@@ -522,6 +603,9 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
     if not shutil.which("scrcpy"):
         qc.notify("scrcpy not installed", "Install scrcpy to mirror your phone screen.")
         return {"ok": False, "error": "scrcpy is not installed"}
+
+    if _desktop_locked():
+        return {"ok": False, "error": "Desktop is locked", "action_message": "Unlock the desktop to mirror the phone"}
 
     serial = _ensure_adb_serial()
     if not serial:
@@ -535,35 +619,12 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
 
     label = (app_name or pkg or "Phone").strip()
     title = f"HyprLink · {label}"
-    env = qc.wayland_env()
-
-    if pkg and not open_via_phone:
-        open_app_script = (
-            'adb -s "$1" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1; '
-            'scrcpy -s "$1" --window-title="$2" --start-app="$3" --stay-awake && exit 0; '
-            'adb -s "$1" shell monkey -p "$3" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; '
-            'exec scrcpy -s "$1" --window-title="$2" --stay-awake'
-        )
-        subprocess.Popen(
-            ["sh", "-c", open_app_script, "_", serial, title, pkg],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    elif open_via_phone:
-        wake_mirror = (
-            'adb -s "$1" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1; '
-            'exec scrcpy -s "$1" --window-title="$2" --stay-awake'
-        )
-        subprocess.Popen(
-            ["sh", "-c", wake_mirror, "_", serial, title],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    else:
-        subprocess.Popen(
-            ["scrcpy", "-s", serial, f"--window-title={title}", "--stay-awake"],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+    # Modes: "app" = scrcpy starts the app itself; "wake" = the phone already opened it; "" = plain mirror.
+    mode = "app" if pkg and not open_via_phone else ("wake" if open_via_phone else "")
+    subprocess.Popen(
+        ["sh", "-c", _SCRCPY_SCRIPT, "_", serial, title, pkg if mode == "app" else "", mode, str(SCRCPY_SCREEN_OFF_TIMEOUT)],
+        env=qc.wayland_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
     return phone_status(f"Opening {label} via scrcpy")

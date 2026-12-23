@@ -122,7 +122,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--setup-uinput", action="store_true", help="grant /dev/uinput uaccess permission via pkexec")
     p.add_argument("--adb-pair-services", action="store_true", help="discover Android Wireless ADB pairing endpoints")
     p.add_argument("--adb-pair", nargs=2, metavar=("HOST_PORT", "CODE"), help="pair Wireless ADB with IP:Port and 6-digit code")
-    p.add_argument("--phone-reply", nargs=2, metavar=("KEY", "TEXT"), help="send an inline reply to a phone notification")
+    p.add_argument("--phone-reply", nargs=2, metavar=("KEY", "TEXT"), help="send an inline reply to a phone notification (other local users can see the text; see --phone-reply-stdin)")
+    p.add_argument("--phone-reply-stdin", action="store_true", help='like --phone-reply, reads {"key": ..., "text": ...} from stdin')
     p.add_argument("--vault-devices", action="store_true", help="list paired phones")
     p.add_argument("--vault-revoke", metavar="DEVICE_ID", help="unpair one phone")
     p.add_argument("--pair-requests", action="store_true", help="list pending pairing requests")
@@ -182,6 +183,16 @@ def _handle_clipboard_cmd(a: argparse.Namespace) -> bool:
     return True
 
 
+def _read_reply_payload() -> tuple[str, str]:
+    try:
+        data = json.loads(qc.read_private_payload())
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return "", ""
+    return str(data.get("key") or ""), str(data.get("text") or "")
+
+
 def _handle_phone_cmd(a: argparse.Namespace) -> bool:
     if a.phone_status:
         _out(_phone_bundle())
@@ -202,8 +213,9 @@ def _handle_phone_cmd(a: argparse.Namespace) -> bool:
     elif a.adb_pair:
         res = desk.pair_wireless_adb(a.adb_pair[0], a.adb_pair[1])
         _out(_phone_bundle({"ok": bool(res.get("ok")), "adb_paired": bool(res.get("adb_paired"))}, res.get("action_message") or res.get("error") or ""))
-    elif a.phone_reply:
-        key, text = a.phone_reply[0].strip(), a.phone_reply[1].strip()
+    elif a.phone_reply or a.phone_reply_stdin:
+        key, text = a.phone_reply or _read_reply_payload()
+        key, text = key.strip(), text.strip()
         res = srv.local_api_post("/api/v1/phone/reply", {"key": key, "text": text})
         if res is None:
             dev, phone_key = desk.resolve_notification_target(key, caller_device="", is_local=True) or ("", key)

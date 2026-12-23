@@ -279,6 +279,7 @@ def clipboard_get_hook() -> list[str] | None:
 
 
 def clipboard_set_hook() -> list[str] | None:
+    """Optional command that also receives new clipboard text, on stdin like `wl-copy`."""
     cmd = load_user_config().get("clipboard_set_cmd")
     if isinstance(cmd, list) and cmd:
         return [os.path.expandvars(str(x)) for x in cmd]

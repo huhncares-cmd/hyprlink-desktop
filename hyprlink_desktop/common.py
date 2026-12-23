@@ -10,7 +10,11 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
+import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from . import config
@@ -123,6 +127,17 @@ def load_palette() -> dict:
         if isinstance(loaded, dict):
             palette.update({k: v.strip() for k, v in loaded.items() if isinstance(v, str) and v.strip()})
     return palette
+
+
+def read_private_payload() -> str:
+    """Data that must not be an argument: from HYPRLINK_PAYLOAD (only readable by the user) or stdin."""
+    env_val = os.environ.pop("HYPRLINK_PAYLOAD", None)
+    if env_val is not None:
+        return env_val
+    try:
+        return sys.stdin.read()
+    except OSError:
+        return ""
 
 
 def wayland_env() -> dict[str, str]:
@@ -249,10 +264,15 @@ def hypr_json(what: str):
 
 
 def notify(title: str, body: str = "") -> None:
-    if shutil.which("notify-send"):
-        subprocess.Popen(
-            ["notify-send", "-a", "HyprLink", "--", title[:80], body[:240]],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=wayland_env(),
-        )
+    """Shows a plain desktop notification without blocking the caller."""
+    from .session_bus import Toast
+
+    # Not a daemon thread: a short CLI command must still deliver it before the process ends.
+    threading.Thread(target=Toast(title[:80], body[:240]).show).start()
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Requests with API keys or tokens must never follow a redirect to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Redirects are disabled", headers, fp)

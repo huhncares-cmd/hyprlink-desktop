@@ -624,7 +624,7 @@ def write_clipboard(text: str, *, source: str = "desktop", record_history: bool 
     wrote = False
     hook = config.clipboard_set_hook()
     if hook:
-        res = qc.run([*hook, "--", text], timeout=2.5)
+        res = qc.run(hook, input=text, timeout=2.5)
         wrote = bool(res and res.returncode == 0)
     if shutil.which("wl-copy"):
         qc.run(["wl-copy"], input=text, timeout=2.5)

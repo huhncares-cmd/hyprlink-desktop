@@ -15,19 +15,6 @@ from test_security import pair_test_device
 import test_security_hardening as _hardening
 
 
-class _FakePopen:
-    calls: list[list[str]] = []
-
-    def __init__(self, cmd, **_kw):
-        _FakePopen.calls.append(list(cmd))
-
-    def communicate(self, timeout=None):
-        return "", ""
-
-    def poll(self):
-        return 0
-
-
 class _SyncThread:
     def __init__(self, target=None, daemon=None, **_kw):
         self._target = target
@@ -132,18 +119,43 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
                          (self.dev_a["device_id"], "0|com.bank|7|null|10100"))
 
     def test_desktop_popup_names_the_source_device(self):
-        _FakePopen.calls = []
         with mock.patch.object(nmod, "_NOTIF_SEM", threading.Semaphore(1)), \
-                mock.patch.object(nmod.shutil, "which", return_value="/usr/bin/notify-send"), \
-                mock.patch.object(nmod.subprocess, "Popen", _FakePopen), \
+                mock.patch.object(nmod, "Toast") as toast, \
                 mock.patch.object(nmod.threading, "Thread", _SyncThread):
+            toast.return_value.wait.return_value = ""
             nmod.handle_phone_notification(
                 {"key": "k1", "package": "com.chat", "app_name": "Chat", "title": "Anna", "text": "Hallo", "can_reply": True},
                 device_id=self.dev_a["device_id"], device_name="Phone A",
             )
-        cmd = _FakePopen.calls[0]
-        self.assertEqual(cmd[cmd.index("-a") + 1], "HyprLink · Phone A")
-        self.assertIn(f"string:x-hyprlink-reply-key:{self.dev_a['device_id']}:k1", cmd)
+        self.assertEqual(toast.call_args.kwargs["app_name"], "HyprLink · Phone A")
+        self.assertEqual(toast.call_args.kwargs["hints"]["x-hyprlink-reply-key"], f"{self.dev_a['device_id']}:k1")
+
+    def test_desktop_pushes_reach_only_the_phone_in_contact(self):
+        from hyprlink_desktop.system import phone as phone_mod
+
+        shared = self.tmp / "report.pdf"
+        shared.write_bytes(b"x")
+        for mine, other in ((self.dev_a, self.dev_b), (self.dev_b, self.dev_a)):
+            self._call("GET", "/api/v1/live", token=mine["token"])
+            with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="private text"), \
+                    mock.patch.object(phone_mod, "kde_push"), mock.patch.object(qc, "run", return_value=None):
+                phone_mod.phone_send_clipboard()
+                phone_mod.phone_share_file(str(shared))
+                phone_mod.phone_ping()
+            allowed = {"pending_clipboard", "pending_file", "pending_ping"}
+            self.assertEqual(phone_mod.take_pending_pushes(allowed, device_id=other["device_id"]), {})
+            got = phone_mod.take_pending_pushes(allowed, device_id=mine["device_id"])
+            self.assertEqual(set(got), allowed)
+            self.assertEqual(got["pending_clipboard"], "private text")
+
+    def test_nothing_is_parked_for_a_phone_that_is_paired_later(self):
+        from hyprlink_desktop.system import phone as phone_mod
+
+        sec.revoke_devices()
+        with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="old secret"), mock.patch.object(phone_mod, "kde_push"):
+            phone_mod.phone_send_clipboard()
+        later = pair_test_device("Phone C", "10.0.0.33")
+        self.assertEqual(phone_mod.take_pending_pushes(device_id=later["device_id"]), {})
 
     def test_live_records_the_reporting_devices_app_version(self):
         from hyprlink_desktop.system import phone as phone_mod

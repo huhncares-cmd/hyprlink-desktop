@@ -164,6 +164,7 @@ Flickable {
                         Layout.fillWidth: true
                         text: modelData.name + " runs HyprLink v" + modelData.app_version
                               + " — this desktop needs v" + modelData.min_app_version + " or newer."
+                        textFormat: Text.PlainText
                         font.family: Theme.fontSans
                         font.pixelSize: 11
                         color: Theme.textSecondary

@@ -82,7 +82,7 @@ def clipboard_media(r: Request):
         return 404, {"ok": False, "error": "Clipboard media no longer available"}
     path, mime, name, kind = found
     if kind == "file":
-        deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module="files")
+        deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.body, dynamic_module="files")
         if deny is not None:
             return deny
     out_mime, extra_headers = desk.safe_media_response_headers(mime, name)
@@ -100,7 +100,7 @@ def clipboard_set(r: Request):
     if r.b("data_base64"):
         raw_mime = desk.sanitize_mime(str(r.b("mime") or "application/octet-stream"))
         if raw_mime not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
-            deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.query, r.body, dynamic_module="files")
+            deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.body, dynamic_module="files")
             if deny is not None:
                 return deny
         try:

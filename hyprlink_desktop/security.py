@@ -678,9 +678,30 @@ def revoke_devices(device_id: str = "") -> int:
     return removed
 
 
+AUDIT_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _rotate_audit_log(path: Path) -> None:
+    """Keeps one previous file, so the log never takes more than about twice AUDIT_MAX_BYTES."""
+
+    def full() -> bool:
+        try:
+            return path.stat().st_size >= AUDIT_MAX_BYTES
+        except OSError:
+            return False
+
+    if full():
+        # Daemon, GUI and CLI all write here: only the first one to get the lock may rotate.
+        with qc.file_lock(path):
+            if full():
+                os.replace(path, path.with_name(f"{path.name}.1"))
+
+
 def audit(ip: str, event: str, detail: str = "", exit_code: int = 0) -> None:
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ip={ip} exit={exit_code} {event} {detail!r}\n"
-    fd = os.open(qc.data_path("shell-audit.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    path = qc.data_path("shell-audit.log")
+    _rotate_audit_log(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(line)
 
@@ -713,7 +734,7 @@ def _generate_tls_pair(cert: Path, key: Path) -> None:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import NameOID
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
     safe_host = "".join(c for c in socket.gethostname() if c.isalnum() or c in "-._")[:48] or "desktop"
     private_key = ec.generate_private_key(ec.SECP256R1())
@@ -727,7 +748,10 @@ def _generate_tls_pair(cert: Path, key: Path) -> None:
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - dt.timedelta(minutes=5))
         .not_valid_after(now + dt.timedelta(days=3650))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        # A plain server certificate: even if someone adds it to a trust store, its key must
+        # not be able to issue certificates for other hosts.
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(private_key.public_key()), critical=False)
         .sign(private_key, hashes.SHA256())
     )

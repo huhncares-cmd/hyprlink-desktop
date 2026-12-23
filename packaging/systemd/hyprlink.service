@@ -12,6 +12,8 @@ UMask=0077
 # Remote terminal sessions and approved AI commands run inside this unit's cgroup and
 # share /tmp with the desktop (MPRIS album art, build artefacts). No PrivateTmp and no
 # MemoryMax/TasksMax here: they broke album art and OOM-killed builds and GUI apps.
+# No sandboxing options either (NoNewPrivileges, ProtectSystem, SystemCallFilter, ...): in a user
+# unit nearly all of them imply NoNewPrivileges, which breaks sudo in the remote terminal.
 # A kernel OOM kill of one child (e.g. a large build) must not stop the whole bridge.
 OOMPolicy=continue
 

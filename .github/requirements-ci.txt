@@ -1,0 +1,4 @@
+# Exact versions, so CI only changes when this file does. Checked by pip-audit in ci.yml.
+cryptography==51.0.1
+pip-audit==2.10.1
+ruff==0.17.8

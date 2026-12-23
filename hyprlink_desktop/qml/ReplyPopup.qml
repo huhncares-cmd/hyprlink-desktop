@@ -28,12 +28,22 @@ ApplicationWindow {
         Qt.quit();
     }
 
+    function loadContext(path) {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", "file://" + path, false);
+        xhr.send();
+        try {
+            const ctx = JSON.parse(xhr.responseText);
+            appName = String(ctx.app || appName);
+            headerText = String(ctx.header || "");
+        } catch (e) {}
+    }
+
     Component.onCompleted: {
         const args = Qt.application.arguments || [];
         for (let i = 0; i < args.length; i++) {
             const a = String(args[i]);
-            if (a.startsWith("--app=")) appName = a.slice(6);
-            else if (a.startsWith("--header=")) headerText = a.slice(9);
+            if (a.startsWith("--context-file=")) loadContext(a.slice(15));
             else if (a.startsWith("--theme=")) {
                 try {
                     Theme.apply(JSON.parse(a.slice(8)));
