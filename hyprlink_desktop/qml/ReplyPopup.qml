@@ -1,21 +1,22 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import HyprCore
 import HyprUi
 
-ApplicationWindow {
+// Small window that asks for the reply to a phone notification. notifications.py reads the answer.
+Window {
     id: win
     visible: true
-    width: 460
-    height: Math.max(138, rootCol.implicitHeight + 28)
-    minimumWidth: 380
-    maximumWidth: 560
+    // One fixed size: tiling compositors float such windows
+    width: 480
+    height: Math.max(166, column.implicitHeight + 40)
+    minimumWidth: width
+    maximumWidth: width
     minimumHeight: height
     maximumHeight: height
     flags: Qt.Dialog | Qt.WindowStaysOnTopHint
     title: "HyprLink Reply"
-    color: Theme.bgSurface
+    color: Theme.surface
 
     property string appName: "Phone"
     property string headerText: ""
@@ -51,7 +52,7 @@ ApplicationWindow {
             }
         }
         win.title = "Reply (" + appName + ")";
-        replyField.forceActiveFocus();
+        replyField.focusInput();
     }
 
     Shortcut {
@@ -59,80 +60,30 @@ ApplicationWindow {
         onActivated: Qt.quit()
     }
 
-    Rectangle {
-        anchors.fill: parent
-        color: "transparent"
-        border.width: 1
-        border.color: Theme.alpha(Theme.accent, 0.45)
-    }
-
     ColumnLayout {
-        id: rootCol
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
-        spacing: 10
+        id: column
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20 }
+        spacing: 14
 
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.leftMargin: 4
             spacing: 2
-            Text {
-                Layout.fillWidth: true
-                text: "Reply to " + win.appName
-                textFormat: Text.PlainText
-                font.family: Theme.fontSans
-                font.pixelSize: 13
-                font.weight: Font.DemiBold
-                color: Theme.textPrimary
-                elide: Text.ElideRight
-            }
-            Text {
-                Layout.fillWidth: true
-                visible: win.headerText.length > 0
-                text: win.headerText
-                textFormat: Text.PlainText
-                font.family: Theme.fontSans
-                font.pixelSize: 11
-                color: Theme.textMuted
-                elide: Text.ElideRight
-                maximumLineCount: 2
-                wrapMode: Text.WordWrap
-            }
+            UiText { Layout.fillWidth: true; text: "Reply"; title: true; size: 24 }
+            UiText { Layout.fillWidth: true; text: win.headerText || win.appName; muted: true; size: 14; wrapMode: Text.WordWrap; maximumLineCount: 2 }
         }
-
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-
             TextField {
                 id: replyField
                 Layout.fillWidth: true
-                Layout.preferredHeight: 36
-                placeholderText: "Type reply and press Enter…"
-                placeholderTextColor: Theme.textMuted
-                color: Theme.textPrimary
-                selectionColor: Theme.alpha(Theme.accent, 0.35)
-                selectedTextColor: Theme.textPrimary
-                font.family: Theme.fontSans
-                font.pixelSize: 13
-                leftPadding: 11
-                rightPadding: 11
-                verticalAlignment: TextInput.AlignVCenter
-                Keys.onReturnPressed: win.submitReply()
-                Keys.onEnterPressed: win.submitReply()
-                background: Rectangle {
-                    radius: Theme.radiusSm
-                    color: Theme.bgBase
-                    border.width: 1
-                    border.color: replyField.activeFocus ? Theme.accent : Theme.borderSubtle
-                }
+                implicitHeight: 52
+                placeholder: "Your reply"
+                onAccepted: win.submitReply()
+                onCancelled: Qt.quit()
             }
-
-            StudioButton {
-                text: "Send"
-                primary: true
-                compact: true
-                enabled: replyField.text.trim().length > 0
-                onClicked: win.submitReply()
-            }
+            IconButton { icon: "send"; active: true; size: 52; iconSize: 24; enabled: replyField.text.trim().length > 0; onClicked: win.submitReply() }
         }
     }
 }

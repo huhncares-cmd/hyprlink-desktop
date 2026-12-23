@@ -1,17 +1,15 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import HyprCore
 import HyprUi
 
 ColumnLayout {
     id: root
-    spacing: 0
+    spacing: 14
 
     property string query: ""
-    property string previewUrl: ""
-    property string previewTitle: ""
-    property string previewMeta: ""
+    readonly property real side: Math.max(26, (width - 1080) / 2)
+    property var preview: ({})
 
     function formatSize(bytes) {
         const n = Number(bytes || 0);
@@ -22,300 +20,105 @@ ColumnLayout {
     }
 
     readonly property var filtered: {
-        const list = Api.clipboard || [];
         const q = root.query.trim().toLowerCase();
-        if (!q) return list;
-        return list.filter(function(item) {
-            const hay = (String(item.filename || "") + " " + String(item.text || "")).toLowerCase();
-            return hay.indexOf(q) >= 0;
-        });
+        if (!q) return Api.clipboard;
+        return Api.clipboard.filter(item => (String(item.filename || "") + " " + String(item.text || "")).toLowerCase().indexOf(q) >= 0);
     }
 
-    // ---- Header -----------------------------------------------------------
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.leftMargin: root.side
+        Layout.rightMargin: root.side
+        Layout.topMargin: 24
+        Layout.minimumHeight: 40
+        spacing: 8
+        UiText { Layout.fillWidth: true; text: "Clipboard"; title: true; size: 30 }
+        Button { text: "Send to phone"; icon: "content_paste_go"; primary: true; implicitHeight: 46; onClicked: Api.runAction("send_clipboard") }
+    }
+    TextField {
+        Layout.fillWidth: true
+        Layout.leftMargin: root.side
+        Layout.rightMargin: root.side
+        icon: "search"
+        placeholder: "Search what you copied on the PC and the phone"
+        onEdited: (value) => root.query = value
+    }
+
     Item {
         Layout.fillWidth: true
-        implicitHeight: headCol.implicitHeight + 28
-
-        ColumnLayout {
-            id: headCol
-            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20; bottomMargin: 10 }
-            spacing: 10
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 12
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Clipboard"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 20
-                        font.weight: Font.DemiBold
-                        color: Theme.textPrimary
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Shared clipboard history between your desktop and phone"
-                        font.family: Theme.fontSans
-                        font.pixelSize: 12
-                        color: Theme.textMuted
-                        elide: Text.ElideRight
-                    }
-                }
-                StudioButton {
-                    Layout.alignment: Qt.AlignVCenter
-                    text: "Send Current to Phone"
-                    icon: "󰅍"
-                    primary: true
-                    compact: true
-                    onClicked: Api.runAction("send_clipboard")
-                }
-            }
-
-            StudioInput {
-                Layout.fillWidth: true
-                placeholder: "Filter clipboard history…"
-                onEdited: (val) => root.query = val
-            }
-        }
-    }
-
-    // ---- List -------------------------------------------------------------
-    ListView {
-        Layout.fillWidth: true
         Layout.fillHeight: true
-        leftMargin: 20
-        rightMargin: 20
-        bottomMargin: 20
-        spacing: 8
-        clip: true
-        model: root.filtered
 
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ListView {
+            id: list
+            anchors { fill: parent; leftMargin: root.side; rightMargin: root.side }
+            bottomMargin: 26
+            spacing: 3
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: root.filtered
 
-        delegate: StudioCard {
-            id: cCard
-            required property var modelData
-            readonly property bool isImage: cCard.modelData.kind === "image" && Boolean(cCard.modelData.media_id)
-            readonly property bool isFile: cCard.modelData.kind === "file" && Boolean(cCard.modelData.media_id)
-            readonly property string mediaUrl: isImage ? Api.clipboardMediaUrl(cCard.modelData.media_id) : ""
-            readonly property string sizeText: root.formatSize(cCard.modelData.size)
+            delegate: ListItem {
+                id: entry
+                required property var modelData
+                required property int index
+                readonly property bool isImage: modelData.kind === "image" && Boolean(modelData.media_id)
+                readonly property bool isFile: modelData.kind === "file" && Boolean(modelData.media_id)
+                readonly property string size: root.formatSize(modelData.size)
+                readonly property var payload: ({ text: modelData.text || "", media_id: modelData.media_id || "" })
 
-            width: ListView.view ? (ListView.view.width - 40) : 400
-            implicitHeight: Math.max(cRow.implicitHeight + 20, isImage ? 68 : 0)
-
-            RowLayout {
-                id: cRow
-                anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 12 }
-                spacing: 12
-
-                // Compact fixed-size thumbnail for image entries (never stretches row height)
-                Rectangle {
-                    visible: cCard.isImage
-                    Layout.preferredWidth: 46
-                    Layout.preferredHeight: 46
-                    Layout.alignment: Qt.AlignVCenter
-                    radius: 8
-                    color: Theme.bgElevated
-                    border.width: 1
-                    border.color: thumbHover.containsMouse ? Theme.accent : Theme.alpha(Theme.borderSubtle, 0.9)
-                    clip: true
-
-                    Image {
-                        id: thumbImg
-                        anchors.fill: parent
-                        source: cCard.mediaUrl
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        cache: true
-                        smooth: true
-                        sourceSize: Qt.size(96, 96)
-                    }
-
-                    Text {
-                        anchors.centerIn: parent
-                        visible: thumbImg.status !== Image.Ready
-                        text: "󰋩"
-                        font.family: Theme.fontMono
-                        font.pixelSize: 18
-                        color: Theme.accentCyan
-                    }
-
-                    MouseArea {
-                        id: thumbHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (thumbImg.status === Image.Ready) {
-                                root.previewUrl = cCard.mediaUrl;
-                                root.previewTitle = String(cCard.modelData.filename || cCard.modelData.text || "Image");
-                                root.previewMeta = (cCard.sizeText ? cCard.sizeText + " · " : "") + (cCard.modelData.time || "");
-                                imagePreviewPopup.open();
-                            }
-                        }
+                width: list.width
+                first: index === 0
+                last: index === list.count - 1
+                interactive: isImage
+                title: isImage || isFile ? String(modelData.filename || modelData.text || "File") : String(modelData.text || "").replace(/\s+/g, " ").trim()
+                subtitle: [isImage ? "Picture" : isFile ? "File" : "Text", size, modelData.time].filter(Boolean).join(", ")
+                leading: Loader {
+                    active: entry.isImage || entry.isFile
+                    visible: active
+                    sourceComponent: Thumbnail {
+                        source: entry.isImage ? Api.clipboardMediaUrl(entry.modelData.media_id) : ""
+                        fallback: entry.isImage ? "image" : "insert_drive_file"
+                        cover: entry.shade
                     }
                 }
-
-                // Compact icon badge for non-image file entries
-                Rectangle {
-                    visible: cCard.isFile
-                    Layout.preferredWidth: 36
-                    Layout.preferredHeight: 36
-                    Layout.alignment: Qt.AlignVCenter
-                    radius: 8
-                    color: Theme.alpha(Theme.accentCyan, 0.14)
-                    border.width: 1
-                    border.color: Theme.alpha(Theme.accentCyan, 0.3)
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "󰈔"
-                        font.family: Theme.fontMono
-                        font.pixelSize: 16
-                        color: Theme.accentCyan
-                    }
+                onClicked: {
+                    root.preview = { url: Api.clipboardMediaUrl(modelData.media_id), title: title, details: subtitle, payload: payload };
+                    lightbox.open();
                 }
 
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-                    Text {
-                        Layout.fillWidth: true
-                        text: (cCard.isImage || cCard.isFile)
-                            ? String(cCard.modelData.filename || cCard.modelData.text || "Media")
-                            : String(cCard.modelData.text || "").replace(/\s+/g, " ").trim()
-                        textFormat: Text.PlainText
-                        font.family: (cCard.isImage || cCard.isFile) ? Theme.fontSans : Theme.fontMono
-                        font.pixelSize: 12
-                        font.weight: (cCard.isImage || cCard.isFile) ? Font.Medium : Font.Normal
-                        color: Theme.textPrimary
-                        wrapMode: Text.WrapAnywhere
-                        maximumLineCount: (cCard.isImage || cCard.isFile) ? 1 : 3
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: {
-                            const parts = [];
-                            if (cCard.isImage) parts.push("Image");
-                            else if (cCard.isFile) parts.push("File");
-                            else parts.push(cCard.modelData.source || "desktop");
-                            if (cCard.sizeText) parts.push(cCard.sizeText);
-                            if (cCard.modelData.time) parts.push(cCard.modelData.time);
-                            if (cCard.isImage && thumbImg.status === Image.Ready) parts.push("Click preview to enlarge");
-                            return parts.join(" · ");
-                        }
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        color: Theme.textMuted
-                        elide: Text.ElideRight
-                    }
-                }
-
-                StudioIconBtn {
-                    icon: "󰆏"
-                    tooltip: "Copy"
-                    onClicked: Api.runAction("copy_text", {
-                        text: cCard.modelData.text || "",
-                        media_id: cCard.modelData.media_id || ""
-                    })
-                }
-                StudioIconBtn {
-                    icon: "󰄜"
-                    tooltip: "Send to Phone"
-                    onClicked: Api.runAction("send_clip_item", {
-                        text: cCard.modelData.text || "",
-                        media_id: cCard.modelData.media_id || ""
-                    })
-                }
+                IconButton { icon: "content_copy"; iconSize: 20; hint: "Copy"; onClicked: Api.runAction("copy_text", entry.payload) }
+                IconButton { icon: "mobile_screen_share"; hint: "Send to the phone"; onClicked: Api.runAction("send_clip_item", entry.payload) }
             }
         }
+        ScrollHandle { view: list; x: parent.width - width - 4 }
 
-        Text {
+        UiText {
             anchors.centerIn: parent
-            visible: root.filtered.length === 0
-            text: root.query ? "No matching clipboard entries" : "Clipboard history is empty"
-            font.family: Theme.fontSans
-            font.pixelSize: 13
-            color: Theme.textMuted
+            visible: list.count === 0
+            muted: true
+            text: root.query ? "Nothing found" : "What you copy shows up here"
         }
     }
 
-    // ---- Full-size Image Lightbox Popup -----------------------------------
-    Popup {
-        id: imagePreviewPopup
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        modal: true
-        focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        padding: 14
-        width: Math.min(parent ? parent.width - 64 : 640, 680)
-        height: Math.min(parent ? parent.height - 64 : 460, 500)
+    Dialog {
+        id: lightbox
+        cardWidth: 720
+        title: root.preview.title || ""
 
-        background: Rectangle {
-            radius: 14
-            color: Theme.bgSurface
-            border.width: 1
-            border.color: Theme.borderFocus
+        Image {
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(440, root.height - 200)
+            source: lightbox.shown ? root.preview.url || "" : ""
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
         }
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 1
-                    Text {
-                        Layout.fillWidth: true
-                        text: root.previewTitle
-                        textFormat: Text.PlainText
-                        font.family: Theme.fontSans
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                        color: Theme.textPrimary
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        visible: root.previewMeta.length > 0
-                        text: root.previewMeta
-                        textFormat: Text.PlainText
-                        font.family: Theme.fontSans
-                        font.pixelSize: 11
-                        color: Theme.textMuted
-                    }
-                }
-                StudioIconBtn {
-                    icon: "󰅖"
-                    tooltip: "Close"
-                    onClicked: imagePreviewPopup.close()
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                radius: 10
-                color: Theme.bgBase
-                border.width: 1
-                border.color: Theme.alpha(Theme.borderSubtle, 0.7)
-                clip: true
-
-                Image {
-                    anchors { fill: parent; margins: 8 }
-                    source: imagePreviewPopup.visible ? root.previewUrl : ""
-                    fillMode: Image.PreserveAspectFit
-                    asynchronous: true
-                    smooth: true
-                }
-            }
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 6
+            spacing: 8
+            UiText { Layout.fillWidth: true; text: root.preview.details || ""; muted: true; size: 14 }
+            Button { text: "Copy"; icon: "content_copy"; onClicked: Api.runAction("copy_text", root.preview.payload) }
+            Button { text: "Send to phone"; icon: "mobile_screen_share"; primary: true; onClicked: Api.runAction("send_clip_item", root.preview.payload) }
         }
     }
 }

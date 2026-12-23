@@ -11,7 +11,7 @@ QtObject {
     property string initialPage: "overview"
     // Package version passed by gui.py (--version=); the literal is only a fallback and is
     // kept equal to hyprlink_desktop/version.py by tests/test_packaging.py.
-    property string appVersion: "2.4.1"
+    property string appVersion: "3.0.0"
 
     // Shared reactive application state
     property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "", version: appVersion, auth_protocol: 2 })
@@ -139,26 +139,27 @@ QtObject {
         });
     }
 
+    // Replaces a value only when it changed, so lists keep their rows (hover, focus, scroll position).
+    function _update(name, value) {
+        if (JSON.stringify(api[name]) !== JSON.stringify(value)) api[name] = value;
+    }
+
     function refreshState(full) {
         request("GET", "/api/state?full=" + (full ? "1" : "0"), null, function(code, data) {
             if (code !== 200 || !data || !data.ok) return;
-            daemon = data.daemon || daemon;
-            about = data.about || about;
-            phone = data.phone || phone;
-            notifications = data.notifications || [];
-            pendingPairs = data.pending_pairs || [];
-            pairingSession = data.pairing_session || null;
-            if (data.pending_confirmation !== undefined) {
-                pendingConfirmation = data.pending_confirmation || null;
-            }
-            if (data.remote_ai_busy) {
-                aiBusy = true;
-            }
-            devices = data.devices || [];
-            clipboard = data.clipboard || [];
-            settings = data.settings || settings;
-            update = data.update || update;
-            appCompat = data.app_compat || [];
+            _update("daemon", data.daemon || daemon);
+            _update("about", data.about || about);
+            _update("phone", data.phone || phone);
+            _update("notifications", data.notifications || []);
+            _update("pendingPairs", data.pending_pairs || []);
+            _update("pairingSession", data.pairing_session || null);
+            if (data.pending_confirmation !== undefined) _update("pendingConfirmation", data.pending_confirmation || null);
+            if (data.remote_ai_busy) aiBusy = true;
+            _update("devices", data.devices || []);
+            _update("clipboard", data.clipboard || []);
+            _update("settings", data.settings || settings);
+            _update("update", data.update || update);
+            _update("appCompat", data.app_compat || []);
             if (settings.ai_enabled !== undefined) {
                 aiEnabled = Boolean(settings.ai_enabled);
             }
@@ -172,16 +173,16 @@ QtObject {
         if (data.oauth) aiOauth = data.oauth;
         if (data.models) aiModels = data.models;
         if (data.session) aiSession = data.session;
-        if (data.sessions) aiSessions = data.sessions;
+        if (data.sessions) _update("aiSessions", data.sessions);
         if (data.history) {
-            aiHistory = data.history;
+            _update("aiHistory", data.history);
             aiHistoryUpdated();
         }
-        if (data.memories) aiMemories = data.memories;
+        if (data.memories) _update("aiMemories", data.memories);
         aiBusy = Boolean(data.busy);
         oauthBusy = Boolean(data.oauth_busy);
         liveStatus = data.live_status || "";
-        pendingConfirmation = data.pending_confirmation || null;
+        _update("pendingConfirmation", data.pending_confirmation || null);
     }
 
     function refreshAi(fetchModels) {
@@ -201,9 +202,9 @@ QtObject {
             aiBusy = Boolean(data.busy);
             oauthBusy = Boolean(data.oauth_busy);
             liveStatus = data.live_status || "";
-            pendingConfirmation = data.pending_confirmation || null;
+            _update("pendingConfirmation", data.pending_confirmation || null);
             if (data.history && Array.isArray(data.history)) {
-                aiHistory = data.history;
+                _update("aiHistory", data.history);
                 aiHistoryUpdated();
             }
             if ((wasBusy && !aiBusy) || (wasOauth && !oauthBusy)) {
