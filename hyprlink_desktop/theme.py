@@ -4,7 +4,10 @@ Resolution priority:
   1. Quickshell / wallpaper dynamic palette (`config.palette_path()` or `~/.config/quickshell/palette.json`)
   2. Popular Linux rice generators: `pywal` (`~/.cache/wal/colors.json`), `matugen`, or KDE `kdeglobals`
   3. XDG Desktop Portal (`org.freedesktop.portal.Settings`: `color-scheme` + `accent-color`)
-  4. Default Graphite Studio Dark palette
+  4. HyprLink's own colours
+
+Only one colour (the seed) is taken from the system. `material.py` computes all others from it,
+the same way the phone app does, so both always match.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import json
 import re
 import subprocess
 
-from . import config
+from . import config, material
 
 _HEX_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
 
@@ -35,63 +38,12 @@ def _hex_to_hls(hex_col: str) -> tuple[float, float, float]:
     return colorsys.rgb_to_hls(r, g, b)
 
 
-def _hls_to_hex(h: float, lightness: float, s: float) -> str:
-    r, g, b = colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, lightness)), max(0.0, min(1.0, s)))
-    return f"#{int(round(r * 255)):02x}{int(round(g * 255)):02x}{int(round(b * 255)):02x}"
-
-
 def _derive_palette(accent_hex: str, *, dark: bool = True, source: str = "system") -> dict:
-    """Generates a balanced studio dark or light palette around `accent_hex`."""
-    h, _l, s = _hex_to_hls(accent_hex)
-    sat = max(0.45, min(0.85, s if s > 0.08 else 0.65))
-    if dark:
-        accent = _hls_to_hex(h, 0.70, sat)
-        accent_soft = _hls_to_hex(h, 0.20, sat * 0.60)
-        accent_cyan = _hls_to_hex((h + 0.06) % 1.0, 0.74, min(0.88, sat * 1.05))
-        return {
-            "mode": "dark",
-            "isDark": True,
-            "source": source,
-            "bgBase": _hls_to_hex(h, 0.075, 0.16),
-            "bgSurface": _hls_to_hex(h, 0.115, 0.17),
-            "bgElevated": _hls_to_hex(h, 0.155, 0.18),
-            "bgHover": _hls_to_hex(h, 0.200, 0.20),
-            "bgActive": _hls_to_hex(h, 0.245, 0.22),
-            "borderSubtle": _hls_to_hex(h, 0.205, 0.20),
-            "borderFocus": _hls_to_hex(h, 0.310, 0.26),
-            "textPrimary": "#f2f4f8",
-            "textSecondary": "#c4cad6",
-            "textMuted": "#858e9e",
-            "accent": accent,
-            "accentSoft": accent_soft,
-            "accentCyan": accent_cyan,
-            "success": "#73daca",
-            "warning": "#e0af68",
-            "danger": "#f7768e",
-        }
-    accent = _hls_to_hex(h, 0.45, sat)
-    accent_soft = _hls_to_hex(h, 0.90, min(0.65, sat * 0.75))
-    accent_cyan = _hls_to_hex((h + 0.06) % 1.0, 0.42, min(0.85, sat))
     return {
-        "mode": "light",
-        "isDark": False,
+        "mode": "dark" if dark else "light",
+        "isDark": dark,
         "source": source,
-        "bgBase": _hls_to_hex(h, 0.965, 0.12),
-        "bgSurface": "#ffffff",
-        "bgElevated": _hls_to_hex(h, 0.935, 0.14),
-        "bgHover": _hls_to_hex(h, 0.905, 0.16),
-        "bgActive": _hls_to_hex(h, 0.865, 0.20),
-        "borderSubtle": _hls_to_hex(h, 0.855, 0.14),
-        "borderFocus": _hls_to_hex(h, 0.700, 0.26),
-        "textPrimary": "#151821",
-        "textSecondary": "#414858",
-        "textMuted": "#6d7688",
-        "accent": accent,
-        "accentSoft": accent_soft,
-        "accentCyan": accent_cyan,
-        "success": "#1c8c6e",
-        "warning": "#b57415",
-        "danger": "#d43852",
+        **material.palette(accent_hex.lower(), dark=dark),
     }
 
 
@@ -110,17 +62,18 @@ def _try_quickshell_palette() -> dict | None:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(data, dict) and _norm_hex(data.get("bgBase")) and _norm_hex(data.get("accent")):
-            pal = dict(config.DEFAULT_PALETTE)
-            for k, v in data.items():
-                nh = _norm_hex(v) if isinstance(v, str) else None
-                if nh:
-                    pal[k] = nh
-            _, lightness, _ = _hex_to_hls(pal["bgBase"])
-            pal["isDark"] = lightness < 0.5
-            pal["mode"] = str(data.get("mode") or ("dark" if pal["isDark"] else "light"))
-            pal["source"] = f"Quickshell ({pal['mode']})"
-            return pal
+        if not isinstance(data, dict):
+            continue
+        seed = _norm_hex(data.get("seed")) or _norm_hex(data.get("accent"))
+        if not seed:
+            continue
+        background = _norm_hex(data.get("surface")) or _norm_hex(data.get("bgBase"))
+        dark = background is None or _hex_to_hls(background)[1] < 0.5
+        pal = _derive_palette(seed, dark=dark, source="Quickshell")
+        # Colours the shell wrote itself win, so both look the same even if it uses its own maths.
+        pal.update({role: col for role in pal if (col := _norm_hex(data.get(role)))})
+        pal["mode"] = str(data.get("mode") or pal["mode"])
+        return pal
     return None
 
 
@@ -171,7 +124,7 @@ def _try_kdeglobals_palette() -> dict | None:
     if bg:
         _, bg_l, _ = _hex_to_hls(bg)
         dark = bg_l < 0.5
-    return _derive_palette(accent, dark=dark, source="KDE / Qt")
+    return _derive_palette(accent, dark=dark, source="KDE")
 
 
 def _try_xdg_portal_palette() -> dict | None:
@@ -202,12 +155,12 @@ def _try_xdg_portal_palette() -> dict | None:
         if m_scheme:
             # 1 = prefer dark, 2 = prefer light, 0 = no preference
             dark = int(m_scheme.group(1)) != 2
-        accent = "#7aa2f7"
+        accent = material.DEFAULT_SEED
         m_acc = re.search(r"'accent-color':\s*<\(([\d.]+),\s*([\d.]+),\s*([\d.]+)\)>", out)
         if m_acc:
             r, g, b = (max(0, min(255, int(round(float(m_acc.group(i)) * 255)))) for i in (1, 2, 3))
             accent = f"#{r:02x}{g:02x}{b:02x}"
-        return _derive_palette(accent, dark=dark, source="System Portal")
+        return _derive_palette(accent, dark=dark, source="System settings")
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
@@ -219,7 +172,7 @@ def resolve_theme() -> dict:
             **config.DEFAULT_PALETTE,
             "isDark": True,
             "mode": "default",
-            "source": "Graphite Default (Theme sync off)",
+            "source": "HyprLink colours",
         }
     else:
         pal = (
@@ -227,11 +180,6 @@ def resolve_theme() -> dict:
             or _try_pywal_palette()
             or _try_kdeglobals_palette()
             or _try_xdg_portal_palette()
-            or {**config.DEFAULT_PALETTE, "isDark": True, "source": "Graphite Default"}
+            or {**config.DEFAULT_PALETTE, "isDark": True, "source": "HyprLink colours"}
         )
-    pal.setdefault("success", "#73daca")
-    pal.setdefault("warning", "#e0af68")
-    pal.setdefault("danger", "#f7768e")
-    pal.setdefault("fontSans", "Adwaita Sans")
-    pal.setdefault("fontMono", "JetBrainsMono Nerd Font")
     return pal
