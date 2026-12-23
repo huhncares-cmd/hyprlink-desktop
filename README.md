@@ -81,7 +81,7 @@ flowchart LR
 
 | Category | Capabilities |
 |---|---|
-| **Desktop GUI & System Tray** | Native Qt6 / QML studio app (`hyprlink gui`) that auto-syncs with your desktop theme (Quickshell, pywal, KDE, XDG Portal), featuring Overview, searchable Clipboard, full standalone AI Assistant (sessions, credentials, OAuth, memory), and Settings — plus a native `StatusNotifierItem` system-tray icon |
+| **Desktop GUI & System Tray** | Native Qt6 / QML app (`hyprlink gui`, Qt 6.7 or newer) in Material 3 style. It takes one colour from your desktop (Quickshell, pywal, KDE, XDG Portal) and computes the same palette as the phone app. Overview with replies and one-time codes from the phone, searchable clipboard, AI Assistant (chats, provider, memory) and settings, plus a native `StatusNotifierItem` system-tray icon |
 | **Input & Control** | Virtual `/dev/uinput` mouse, touchpad, scroll, and keyboard; Hyprland window/workspace control (auto-detects `hyprland.lua` vs `hyprland.conf`); custom Macro Pad profiles |
 | **Live Screen & Audio** | Low-latency MJPEG desktop stream via `grim` (per-monitor or focused output) and raw PCM desktop audio capture via PipeWire |
 | **Clipboard Bridge** | Native Wayland `wlr-data-control` reader/writer for text, images, and copied files; automatically ignores password-manager secrets (`x-kde-passwordManagerHint`) |
@@ -91,9 +91,9 @@ flowchart LR
 
 ## Security model
 
-1. **Cryptographic QR Pairing (Zero Linux Passwords)**: Click **Pair Phone** in `hyprlink gui` (or run `hyprlink pair qr`) to display a short-lived, single-use QR code containing the desktop's LAN addresses, single-use pairing token, and EC P-256 TLS certificate SHA-256 fingerprint. The Android app strictly pins the certificate before its first request (zero blind TOFU), generates independent Android Keystore keys, and verifies a matching 6-digit confirmation code approved on the desktop.
+1. **Cryptographic QR Pairing (Zero Linux Passwords)**: Click **Show QR code** (or **Pair another phone**) in `hyprlink gui` (or run `hyprlink pair qr`) to display a short-lived, single-use QR code containing the desktop's LAN addresses, single-use pairing token, and EC P-256 TLS certificate SHA-256 fingerprint. The Android app strictly pins the certificate before its first request (zero blind TOFU), generates independent Android Keystore keys, and verifies a matching 6-digit confirmation code approved on the desktop.
 2. **Two-Key Architecture & Individual Revocation**: Regular device sessions use a non-biometric **Device Key**, while Vault-protected features require a separate biometric-bound **Vault Key** with time-limited, inactivity-locked sessions. Revoking one device immediately invalidates every session and Vault permission of that device without affecting other paired devices.
-3. **Granular Vault Policy & Strict Vault ("Lock Everything")**: Configure Vault protection per module right inside **Desktop Settings → Modules**, or enable **Strict Vault** to require biometric Vault authentication for every HyprLink endpoint, stream, live push, clipboard sync, and notification route without exception.
+3. **Granular Vault Policy & Strict Vault ("Lock Everything")**: Configure Vault protection per module in **Settings → What the phone may do**, or switch on **Fingerprint for everything** (Strict Vault) to require biometric Vault authentication for every HyprLink endpoint, stream, live push, clipboard sync, and notification route without exception.
 4. **AI Assistant Safeguards**: System commands, memory writes, screen context, and screenshot access are all disabled by default and desktop-authoritative. Every AI-generated shell command requires explicit hash-bound user confirmation before execution.
 
 For full details on the threat model, protocol, and authorization pipeline, see [docs/SECURITY.md](docs/SECURITY.md).
@@ -116,7 +116,7 @@ The package ships prebuilt, root-owned `wl-clip-*` Wayland clipboard helpers in 
 
 ### Updates & compatibility
 
-Once a day the desktop app asks GitHub for the newest `vX.Y.Z` tag and shows **Update available** in the Overview and the tray (*View*, *Later*, *Ignore this version*). The check sends no identifiers, follows no redirects, installs nothing, and can be turned off in **Settings → Check for Updates**, after which no requests are made. A release that changes the pairing protocol or raises the minimum app version is marked as important (update desktop and app together) and can only be postponed. Paired phones report their app version, so the desktop also warns when a phone's app is too old.
+Once a day the desktop app asks GitHub for the newest `vX.Y.Z` tag and shows **Update available** in the Overview and the tray (*View*, *Later*, *Ignore this version*). The check sends no identifiers, follows no redirects, installs nothing, and can be turned off in **Settings → Look for updates**, after which no requests are made. A release that changes the pairing protocol or raises the minimum app version is marked as important (update desktop and app together) and can only be postponed. Paired phones report their app version, so the desktop also warns when a phone's app is too old.
 
 ### Android App
 
@@ -189,3 +189,5 @@ This project was developed with the help of AI assistants: **Claude** (Anthropic
 ## License
 
 [GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)
+
+Bundled fonts: Google Sans Flex (SIL OFL 1.1) and the rounded Material Icons (CC BY 4.0), see [hyprlink_desktop/assets/fonts](hyprlink_desktop/assets/fonts/README.md).
