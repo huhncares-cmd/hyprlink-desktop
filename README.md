@@ -35,25 +35,31 @@ Connect your Android phone directly to your Hyprland Linux desktop over your loc
 
 <table>
   <tr>
-    <td width="20%" align="center">
-      <img src="assets/screenshots/phone-control.png" alt="HyprLink Android app — Trackpad, Keyboard and Now Playing">
-      <p><sub>Control · Trackpad &amp; Now Playing</sub></p>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/phone-control.png" alt="Control page: the trackpad fills the page, shortcuts at the bottom">
+      <p><sub>Control</sub></p>
     </td>
-    <td width="20%" align="center">
-      <img src="assets/screenshots/phone-macropad.png" alt="HyprLink Android app — Context-aware Macro Pad and Workspaces">
-      <p><sub>Macro Pad · Workspaces &amp; Volume</sub></p>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/phone-sheet.png" alt="Control page with the sheet pulled up: keys, macros and workspaces">
+      <p><sub>Keys, macros, workspaces</sub></p>
     </td>
-    <td width="20%" align="center">
-      <img src="assets/screenshots/phone-files.png" alt="HyprLink Android app — Clipboard Sync and File Transfer">
-      <p><sub>Files · Clipboard &amp; Transfers</sub></p>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/phone-files.png" alt="Files page with the PC clipboard and the home folder">
+      <p><sub>Clipboard and files</sub></p>
     </td>
-    <td width="20%" align="center">
-      <img src="assets/screenshots/phone-pc.png" alt="HyprLink Android app — Live PTY Terminal and Quick Actions">
-      <p><sub>PC · Live Terminal &amp; Actions</sub></p>
+  </tr>
+  <tr>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/phone-pc.png" alt="PC page with a picture of the screen and quick actions">
+      <p><sub>Screen and quick actions</sub></p>
     </td>
-    <td width="20%" align="center">
-      <img src="assets/screenshots/phone-assistant.png" alt="HyprLink Android app — AI Assistant">
-      <p><sub>Assistant · AI Chat</sub></p>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/phone-terminal.png" alt="Terminal of the PC on the phone">
+      <p><sub>Terminal</sub></p>
+    </td>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/phone-assistant.png" alt="Assistant page asking before it runs a command">
+      <p><sub>Assistant</sub></p>
     </td>
   </tr>
 </table>
