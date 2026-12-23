@@ -77,6 +77,8 @@ Every HTTP endpoint, SSE/MJPEG stream, long-poll (`/api/v1/live`, `/api/v1/media
 
 Rate limiting in `security.RateLimiter` is strictly isolated per `(operation, ip)` and `(operation, device_id)` with bounded memory eviction and **no global lockout counter** — preventing an attacker from exhausting a shared budget to lock out legitimate paired devices.
 
+Connection slots are limited as well: 64 in total, 16 per address, and at most 32 for addresses from which no paired phone has signed in during the last 24 hours. A few hosts in the LAN therefore cannot lock out a phone that is already known, nor the local desktop. A phone that gets a new address in the middle of such a flood does have to compete for the 32 shared slots.
+
 ## 8. Outbound Connections & Update Check
 
 The bridge itself never initiates connections to the internet. The only outbound requests come from the **opt-out update check** in the desktop app and tray (`hyprlink_desktop/updates.py`):
@@ -89,6 +91,13 @@ The bridge itself never initiates connections to the internet. The only outbound
 Paired phones report their app version (`app_version`, strict `x.y.z`, stored per paired device and capped at 8) on `/api/v1/live` and `/api/v1/media/wait`. `/api/v1/live` returns `desktop_version`, `auth_protocol` and `min_app_version` to authenticated devices only, so both sides can warn about mismatches. Unknown versions (older apps or desktops) are never treated as a mismatch.
 
 ## 9. Local Process & Helper Hardening
+
+- **No private content in process arguments:** `/proc/<pid>/cmdline` is readable for every local user. Notifications (messages, 2FA codes, pairing requests) and KDE Connect pushes therefore go over the D-Bus session bus (`session_bus.py`, needs `python-gobject`), never through `notify-send` or `kdeconnect-cli` arguments. Without `python-gobject` a notification only says that something arrived. Reply texts from Quickshell use `hyprlink --phone-reply-stdin`, the reply dialog reads its context from a private `0600` file and returns the text over a pipe (not the system journal), and `clipboard_set_cmd` gets the text on stdin. Exceptions: file names and links that are opened (`xdg-open`) or pushed over ADB, the app name in window titles and fallback reply dialogs, and `--phone-reply KEY TEXT` when typed by hand.
+- **Notification markup:** Message text is escaped when the notification server renders markup, so a message cannot inject links or images.
+- **Desktop pushes are addressed:** Clipboard, file and ring pushes are queued for one phone (the only paired one, otherwise the one that was in contact last). With several ADB devices attached, files are only pushed to the one that matches the paired phone.
+- **Tokens only in headers or the request body:** The bridge ignores tokens in URLs.
+- **Audit log:** `shell-audit.log` (`0600`) is rotated at 4 MiB and keeps one previous file.
+- **TLS certificate:** New installs get a plain server certificate (`CA:FALSE`). Existing certificates stay as they are, because paired phones pin their fingerprint.
 
 - **Remote terminal isolation:** Each PTY shell runs in its own session with the PTY as controlling terminal (`setsid --ctty`, falling back to `start_new_session`). The daemon waits until the child really leads its own session before it ever signals the process group, and refuses to `killpg` its own group, so ending a terminal can never signal the bridge.
 - **`hyprlink stop`:** Before signalling, the PID from the state file is checked to be a bridge process of the same user (`/proc` uid and argv). The signal is sent through a `pidfd`, so a recycled PID is never hit.
