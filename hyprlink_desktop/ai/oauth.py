@@ -21,6 +21,7 @@ from pathlib import Path
 from .. import common as qc
 
 logger = logging.getLogger(__name__)
+_OPENER = urllib.request.build_opener(qc.NoRedirectHandler())
 
 CODEX_AUTH_PATH = qc.HOME / ".codex" / "auth.json"
 # Public OAuth 2.0 PKCE client ID (non-secret by RFC 7636; overridable via OPENAI_OAUTH_CLIENT_ID).
@@ -135,7 +136,7 @@ def _token_request(body: dict) -> dict:
         headers={"Content-Type": "application/x-www-form-urlencoded"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with _OPENER.open(req, timeout=20) as resp:
         data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace"))
         return data if isinstance(data, dict) else {}
 

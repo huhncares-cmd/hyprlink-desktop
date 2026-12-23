@@ -12,7 +12,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from . import config
@@ -267,3 +269,10 @@ def notify(title: str, body: str = "") -> None:
 
     # Not a daemon thread: a short CLI command must still deliver it before the process ends.
     threading.Thread(target=Toast(title[:80], body[:240]).show).start()
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Requests with API keys or tokens must never follow a redirect to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Redirects are disabled", headers, fp)

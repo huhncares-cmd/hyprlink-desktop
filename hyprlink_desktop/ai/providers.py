@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .. import common as qc
 from .oauth import refresh_oauth_token
 from .parsing import Turn, extract_reasoning_text, split_thinking
 from .tools import codex_tools, gemini_tools, system_prompt, tools_spec
@@ -24,12 +25,7 @@ _MAX_HTTP_BYTES = 16 * 1024 * 1024
 _MAX_ERR_BYTES = 256 * 1024
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, "Redirects are disabled for AI providers", headers, fp)
-
-
-_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_OPENER = urllib.request.build_opener(qc.NoRedirectHandler())
 
 
 def _validate_http_url(url: str) -> str:

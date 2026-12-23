@@ -274,12 +274,7 @@ def save_config(cfg: dict) -> None:
     qc.write_json(config_path(), keep, indent=2)
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, "Redirects are disabled", headers, fp)
-
-
-_HTTP_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_HTTP_OPENER = urllib.request.build_opener(qc.NoRedirectHandler())
 
 
 def is_local_provider_url(url: str) -> bool:

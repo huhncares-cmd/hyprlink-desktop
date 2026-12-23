@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.server
 import threading
 import unittest
+import urllib.error
 from unittest import mock
 
 from cryptography import x509
@@ -11,6 +13,7 @@ from cryptography import x509
 from hyprlink_desktop import policy as pol
 from hyprlink_desktop import security as sec
 from hyprlink_desktop import server as srv
+from hyprlink_desktop.ai import oauth
 from hyprlink_desktop.system import phone as phone_mod
 
 from _base import IsolatedEnvTestCase
@@ -93,6 +96,36 @@ class AuditAndCertificateTests(IsolatedEnvTestCase):
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
         self.assertFalse(cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca)
         self.assertEqual(sec.ensure_tls()[2], fingerprint)
+
+
+class OAuthRedirectTests(unittest.TestCase):
+    def test_token_request_never_follows_a_redirect(self):
+        hits: list[str] = []
+
+        class Redirecting(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                hits.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.end_headers()
+
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Redirecting)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(oauth, "OPENAI_TOKEN_URL", f"http://127.0.0.1:{server.server_address[1]}/token"):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                oauth._token_request({"refresh_token": "secret"})
+            ctx.exception.close()
+        self.assertEqual(hits, ["/token"])
 
 
 class AdbDeviceChoiceTests(IsolatedEnvTestCase):
