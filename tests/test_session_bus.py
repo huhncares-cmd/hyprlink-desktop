@@ -25,6 +25,10 @@ except ImportError:
 _XML = """
 <node><interface name="org.freedesktop.Notifications">
   <method name="GetCapabilities"><arg type="as" direction="out"/></method>
+  <method name="GetServerInformation">
+    <arg type="s" direction="out"/><arg type="s" direction="out"/>
+    <arg type="s" direction="out"/><arg type="s" direction="out"/>
+  </method>
   <method name="Notify">
     <arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
     <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
@@ -43,6 +47,7 @@ class _FakeServer:
         self.shown: list[dict] = []
         self.closed: list[int] = []
         self.answer = ""
+        self.name = "test"
         self._ready = threading.Event()
         self.context = GLib.MainContext.new()
         self.loop = GLib.MainLoop.new(self.context, False)
@@ -67,6 +72,8 @@ class _FakeServer:
         args = params.unpack()
         if method == "GetCapabilities":
             invocation.return_value(GLib.Variant("(as)", (self.capabilities,)))
+        elif method == "GetServerInformation":
+            invocation.return_value(GLib.Variant("(ssss)", (self.name, "x", "1", "1.2")))
         elif method == "Notify":
             nid = len(self.shown) + 1
             self.shown.append(dict(zip(("app", "replaces", "icon", "summary", "body", "actions", "hints"), args)))
@@ -88,7 +95,7 @@ class _FakeServer:
 
 
 @unittest.skipUnless(Gio and shutil.which("dbus-daemon"), "needs python-gobject and dbus-daemon")
-class ToastOnRealBusTests(IsolatedEnvTestCase):
+class _BusCase(IsolatedEnvTestCase):
     capabilities = ["body", "actions"]
 
     def setUp(self) -> None:
@@ -105,6 +112,14 @@ class ToastOnRealBusTests(IsolatedEnvTestCase):
         self.server = _FakeServer(address, self.capabilities)
         self.addCleanup(self.server.stop)
 
+    def _wait_for(self, condition) -> None:
+        end = time.monotonic() + 5
+        while not condition() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(condition())
+
+
+class ToastOnRealBusTests(_BusCase):
     def _post(self, **extra) -> None:
         nmod.clear_phone_notifications()
         nmod._NOTIF_RECENT.clear()
@@ -112,12 +127,6 @@ class ToastOnRealBusTests(IsolatedEnvTestCase):
         nmod.handle_phone_notification({
             "key": "k1", "package": "com.bank", "app_name": "Bank", "title": "Login", "text": "Your code is 482913", **extra,
         })
-
-    def _wait_for(self, condition) -> None:
-        end = time.monotonic() + 5
-        while not condition() and time.monotonic() < end:
-            time.sleep(0.01)
-        self.assertTrue(condition())
 
     def test_phone_notification_starts_no_process_and_copies_the_code(self):
         self.server.answer = "copy"
@@ -184,6 +193,124 @@ class ToastMarkupTests(ToastOnRealBusTests):
         session_bus.Toast("<b>x</b>", '<img src="http://evil/x"> & "hi"').show()
         self.assertEqual(self.server.shown[0]["summary"], "<b>x</b>")  # the summary is never markup
         self.assertEqual(self.server.shown[0]["body"], '&lt;img src="http://evil/x"&gt; &amp; "hi"')
+
+
+class _RepliesCase(_BusCase):
+    """A chat message that can be answered; `server_name` and `capabilities` say who shows it."""
+
+    server_name = "test"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.server.name = self.server_name
+        nmod._NOTIF_TOASTS.clear()
+        nmod._NOTIF_RECENT.clear()
+        nmod._NOTIF_SEEN_EVENTS.clear()
+        patches = [mock.patch.object(nmod, "queue_phone_reply"), mock.patch.object(nmod, "queue_phone_action"),
+                   mock.patch.object(nmod, "_prompt_reply_text", return_value="from the window"), mock.patch.object(nmod.qc, "notify")]
+        self.reply, self.action, self.prompt, _ = [p.start() for p in patches]
+        for p in patches:
+            self.addCleanup(p.stop)
+
+    def _message(self, text: str = "Are you there?", title: str = "Mira") -> dict:
+        before = len(self.server.shown)
+        nmod.handle_phone_notification({
+            "key": "chat", "package": "org.chat", "app_name": "Chat", "title": title, "text": text,
+            "can_reply": True, "reply_title": "Reply", "actions": [{"index": 0, "title": "Approve"}],
+        })
+        self._wait_for(lambda: len(self.server.shown) > before)
+        return self.server.shown[-1]
+
+    def _buttons(self, shown: dict) -> list[str]:
+        return shown["actions"][::2]
+
+
+class PlasmaReplyTests(_RepliesCase):
+    server_name = "Plasma"
+    capabilities = ["body", "actions", "inline-reply"]
+
+    def test_text_field_replaces_the_button_and_its_text_reaches_the_phone(self):
+        shown = self._message()
+        self.assertEqual(self._buttons(shown), ["default", "inline-reply", "act_0", "dismiss"])
+        self.assertEqual(shown["hints"]["x-kde-reply-placeholder-text"], "Write a reply")
+        self.server._emit("NotificationReplied", "(us)", (99, "for another program"))
+        self.server._emit("NotificationReplied", "(us)", (1, " On my way "))
+        self._wait_for(lambda: self.reply.called)
+        self.reply.assert_called_once_with("chat", "On my way", device_id="")
+        self.prompt.assert_not_called()
+
+    def test_next_message_does_not_cut_off_the_reply_to_the_one_before(self):
+        self._message("One")
+        self._message("Two")
+        self.server._emit("NotificationReplied", "(us)", (1, "answer"))
+        self._wait_for(lambda: self.reply.called)
+        self.reply.assert_called_once_with("chat", "answer", device_id="")
+
+    def test_older_popup_cannot_approve_what_came_later(self):
+        self._message("Login from Berlin")
+        self._message("Login from elsewhere")
+        self.server._emit("ActionInvoked", "(us)", (1, "act_0"))
+        self._wait_for(lambda: self.server.closed == [1])
+        self.action.assert_not_called()
+        self.server._emit("ActionInvoked", "(us)", (2, "act_0"))
+        self._wait_for(lambda: self.action.called)
+
+    def test_reply_never_goes_to_somebody_else(self):
+        """Some apps use one notification for all chats: the key then belongs to the last sender."""
+        self._message("Hi", title="Mira")
+        self._message("Hello", title="Jon")
+        self._wait_for(lambda: len(nmod._NOTIF_TOASTS) == 1)
+        self.server._emit("NotificationReplied", "(us)", (1, "only for Mira"))
+        self.server._emit("NotificationReplied", "(us)", (2, "for Jon"))
+        self._wait_for(lambda: self.reply.called)
+        self.reply.assert_called_once_with("chat", "for Jon", device_id="")
+
+    def test_a_busy_chat_never_blocks_new_notifications(self):
+        for i in range(30):
+            self._message(f"Message {i}")
+        self.assertLessEqual(len(nmod._NOTIF_TOASTS), 3)
+
+
+class SwayncReplyTests(_RepliesCase):
+    """swaync always claims to draw a text field but only does so when its config says so."""
+
+    server_name = "SwayNotificationCenter"
+    capabilities = ["body", "actions", "body-markup", "inline-reply"]
+
+    def test_field_and_button_both_work(self):
+        self.assertEqual(self._buttons(self._message("One")), ["default", "inline-reply", "reply", "act_0", "dismiss"])
+        self.server._emit("NotificationReplied", "(us)", (1, "typed"))
+        self._wait_for(lambda: self.reply.call_count == 1)
+        self._message("Two")
+        self.server._emit("ActionInvoked", "(us)", (2, "reply"))
+        self._wait_for(lambda: self.reply.call_count == 2)
+        self.assertEqual([c.args[1] for c in self.reply.call_args_list], ["typed", "from the window"])
+
+
+class HyprlinkShellReplyTests(_RepliesCase):
+    """The dotfiles look for the normal button and open their own text field with it."""
+
+    server_name = "quickshell"
+    capabilities = ["body", "actions", "inline-reply", "x-hyprlink-key", "x-hyprlink-reply-key", "x-hyprlink-reply-app"]
+
+    def test_nothing_changes_for_them(self):
+        shown = self._message()
+        self.assertEqual(self._buttons(shown), ["default", "reply", "act_0", "dismiss"])
+        self.assertNotIn("x-kde-reply-placeholder-text", shown["hints"])
+        self.assertEqual(shown["hints"]["x-hyprlink-reply-key"], "chat")
+
+
+class PlainReplyTests(_RepliesCase):
+    def test_button_opens_the_window(self):
+        self.assertEqual(self._buttons(self._message()), ["default", "reply", "act_0", "dismiss"])
+        self.server._emit("ActionInvoked", "(us)", (1, "reply"))
+        self._wait_for(lambda: self.reply.called)
+        self.reply.assert_called_once_with("chat", "from the window", device_id="")
+
+    def test_the_code_comes_first(self):
+        """GNOME shows three buttons and drops the rest."""
+        shown = self._message("Your code is 482913")
+        self.assertEqual(self._buttons(shown), ["default", "copy", "reply", "act_0", "dismiss"])
 
 
 class ToastWithoutBusTests(IsolatedEnvTestCase):

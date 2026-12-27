@@ -9,7 +9,7 @@ Segmented {
     options: [
         { value: "screen_context", label: "Windows", icon: "web_asset" },
         { value: "attach_screenshot", label: "Screen", icon: "screenshot_monitor" },
-        { value: "system_actions", label: "Shell", icon: "terminal" },
+        { value: "system_actions", label: "Terminal", icon: "terminal" },
         { value: "memory_writes", label: "Memory", icon: "memory" }
     ]
     base: Theme.container

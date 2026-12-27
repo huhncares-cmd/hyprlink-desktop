@@ -92,7 +92,7 @@ flowchart LR
 | **Live Screen & Audio** | Low-latency MJPEG desktop stream via `grim` (per-monitor or focused output) and raw PCM desktop audio capture via PipeWire |
 | **Clipboard Bridge** | Native Wayland `wlr-data-control` reader/writer for text, images, and copied files; automatically ignores password-manager secrets (`x-kde-passwordManagerHint`) |
 | **Terminal & Files** | Real PTY login shell sessions with reconnect replay buffer; `$HOME` file browser (hidden files on request; HyprLink's own keys and sessions stay off-limits) and transfers (`~/Downloads/HyprLink`) |
-| **Phone Bridge** | Notification mirroring, quick actions, inline reply, 2FA OTP extraction, Wireless ADB auto-connect, `scrcpy` app launch, and Find My Phone ping |
+| **Phone Bridge** | Notification mirroring, quick actions, replies (typed right inside the notification on KDE Plasma and swaync), 2FA OTP extraction, Wireless ADB auto-connect, `scrcpy` app launch, and Find My Phone ping |
 | **Media & Display** | MPRIS metadata & album art (`playerctl`), PipeWire volume (`wpctl`), and built-in `systemd-logind` / `brightnessctl` backlight control |
 
 ## Security model

@@ -240,18 +240,18 @@ def _strip_file_url(raw: str) -> str:
 
 def _act_daemon_start(_body: dict) -> dict:
     res = server_mod.start_daemon(force=True)
-    return {"ok": True, "message": "Daemon started" if res.get("running") else "Could not start daemon"}
+    return {"ok": True, "message": "HyprLink is on" if res.get("running") else "HyprLink could not start"}
 
 
 def _act_daemon_stop(_body: dict) -> dict:
     server_mod.stop_daemon(disable=False)
-    return {"ok": True, "message": "Daemon stopped"}
+    return {"ok": True, "message": "HyprLink is off"}
 
 
 def _act_daemon_restart(_body: dict) -> dict:
     server_mod.stop_daemon(disable=False)
     res = server_mod.start_daemon(force=True)
-    return {"ok": True, "message": "Daemon restarted" if res.get("running") else "Restart failed"}
+    return {"ok": True, "message": "HyprLink restarted" if res.get("running") else "HyprLink could not restart"}
 
 
 def _act_send_file(body: dict) -> dict:
@@ -328,7 +328,7 @@ def _act_pair_decision(body: dict, *, approve: bool) -> dict:
     desk.dismiss_pair_notification(rid)
     if res.get("ok"):
         sec.audit("desktop-gui", "PAIR_APPROVED" if approve else "PAIR_DENIED", rid)
-    msg = ("Device paired!" if res.get("ok") else str(res.get("error") or "Failed")) if approve else "Pairing denied"
+    msg = ("Phone paired" if res.get("ok") else str(res.get("error") or "Failed")) if approve else "Pairing denied"
     return {"ok": bool(res.get("ok")), "message": msg}
 
 
@@ -349,9 +349,9 @@ def _act_set_shared_dir(body: dict) -> dict:
     try:
         target.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return {"ok": False, "message": f"Cannot use folder: {exc}"}
+        return {"ok": False, "message": f"This folder cannot be used: {exc}"}
     config.save_user_config({"shared_dir": str(target)})
-    return {"ok": True, "message": f"Received files folder set to {target}"}
+    return {"ok": True, "message": f"Received files now go to {target}"}
 
 
 def _act_set_hyprland_mode(body: dict) -> dict:
@@ -360,7 +360,7 @@ def _act_set_hyprland_mode(body: dict) -> dict:
         return {"ok": False, "message": "Invalid mode"}
     config.save_user_config({"hyprland_mode": mode})
     qc._HYPR_LUA_DETECTED = None
-    return {"ok": True, "message": f"Hyprland mode set to {mode}"}
+    return {"ok": True, "message": "Saved"}
 
 
 def _act_open_shared_dir(_body: dict) -> dict:
@@ -386,14 +386,14 @@ def _act_device_revoke(body: dict) -> dict:
 
             phone_mod.clear_phone_state()
             desk.clear_phone_notifications()
-    return {"ok": bool(removed), "message": "Device revoked" if removed else "Device not found"}
+    return {"ok": bool(removed), "message": "Phone removed" if removed else "Phone not found"}
 
 
 def _act_set_bind_host(body: dict) -> dict:
     ok, detail = config.set_bind_host(str(body.get("host") or ""))
     if not ok:
         return {"ok": False, "message": detail}
-    return {"ok": True, "bind_host": detail, "message": f"Listen address set to {detail} (restart daemon to apply)"}
+    return {"ok": True, "bind_host": detail, "message": "Saved. Restart HyprLink to use it."}
 
 
 def _act_set_module_vault(body: dict) -> dict:
@@ -415,27 +415,27 @@ def _act_lock_vault(_body: dict) -> dict:
     if not (isinstance(res, dict) and res.get("ok")):
         sec.lock_all_vaults()
     sec.audit("desktop-gui", "VAULT_LOCKED")
-    return {"ok": True, "message": "All active Vault sessions locked"}
+    return {"ok": True, "message": "All phones are locked"}
 
 
 def _act_pair_start(_body: dict) -> dict:
     sess = sec.create_pairing_session()
-    return {"ok": True, "pairing_session": sess, "message": "QR pairing ready — scan with HyprLink on Android"}
+    return {"ok": True, "pairing_session": sess, "message": "Scan the QR code with HyprLink on the phone"}
 
 
 def _act_pair_cancel(_body: dict) -> dict:
     sec.cancel_pairing_session()
-    return {"ok": True, "message": "Pairing session closed"}
+    return {"ok": True, "message": "Pairing stopped"}
 
 
 def _act_set_vault_ttl(body: dict) -> dict:
     ttl = config.set_vault_session_ttl(int(body.get("seconds") or config.DEFAULT_VAULT_TTL))
-    return {"ok": True, "vault_ttl": ttl, "message": f"Vault session timeout set to {ttl // 60} min"}
+    return {"ok": True, "vault_ttl": ttl, "message": f"The phone asks again after {ttl // 60} min"}
 
 
 def _act_set_vault_idle(body: dict) -> dict:
     idle = config.set_vault_idle_timeout(int(body.get("seconds") or config.DEFAULT_VAULT_IDLE_TIMEOUT))
-    return {"ok": True, "vault_idle_timeout": idle, "message": f"Vault inactivity lock set to {idle // 60} min"}
+    return {"ok": True, "vault_idle_timeout": idle, "message": f"Locks after {idle // 60} min without use"}
 
 
 _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
@@ -464,26 +464,26 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "pair_approve": lambda b: _act_pair_decision(b, approve=True),
     "pair_deny": lambda b: _act_pair_decision(b, approve=False),
     "device_revoke": _act_device_revoke,
-    "set_tray": lambda b: (config.save_user_config({"tray_icon": bool(b.get("enabled"))}), {"ok": True, "message": "Tray icon updated (restart daemon to apply)"})[1],
+    "set_tray": lambda b: (config.save_user_config({"tray_icon": bool(b.get("enabled"))}), {"ok": True, "message": "Saved. Restart HyprLink to use it."})[1],
     "set_theme_sync": lambda b: (
-        lambda v: (config.save_user_config({"theme_sync": v}), {"ok": True, "message": "Automatic theme sync enabled" if v else "Automatic theme sync disabled"})[1]
+        lambda v: (config.save_user_config({"theme_sync": v}), {"ok": True, "message": "Uses the colours of your desktop" if v else "Uses its own colours"})[1]
     )(bool(b.get("enabled"))),
     "set_phone_notifications": lambda b: (
-        lambda v: (config.set_module_enabled("notifications", v), {"ok": True, "message": "Phone notifications enabled" if v else "Phone notifications muted"})[1]
+        lambda v: (config.set_module_enabled("notifications", v), {"ok": True, "message": "Phone notifications show up here" if v else "Phone notifications are muted"})[1]
     )(bool(b.get("enabled"))),
     "set_allow_local_only_notifications": lambda b: (
-        lambda v: {"ok": True, "allow_local_only_notifications": v, "message": "Local-only notifications allowed" if v else "Local-only notifications blocked"}
+        lambda v: {"ok": True, "allow_local_only_notifications": v, "message": "Private notifications show up here" if v else "Private notifications stay on the phone"}
     )(config.set_allow_local_only_notifications(bool(b.get("enabled")))),
     "set_module": _act_set_module,
     "set_module_vault": _act_set_module_vault,
-    "reset_modules": lambda _: (config.reset_modules(), config.reset_vault_modules(), {"ok": True, "modules": config.modules(), "vault_modules": config.vault_modules(), "message": "Modules & Vault rules reset to defaults"})[2],
+    "reset_modules": lambda _: (config.reset_modules(), config.reset_vault_modules(), {"ok": True, "modules": config.modules(), "vault_modules": config.vault_modules(), "message": "Back to the defaults"})[2],
     "set_strict_vault": lambda b: (
-        lambda v: {"ok": True, "strict_vault": v, "message": "Strict Vault (Lock Everything) enabled" if v else "Strict Vault disabled"}
+        lambda v: {"ok": True, "strict_vault": v, "message": "Everything needs the fingerprint" if v else "Only locked parts need the fingerprint"}
     )(config.set_strict_vault(bool(b.get("enabled")))),
     "set_vault_ttl": _act_set_vault_ttl,
     "set_vault_idle": _act_set_vault_idle,
     "set_discovery": lambda b: (
-        lambda v: {"ok": True, "discovery": v, "message": "LAN auto-discovery enabled" if v else "LAN auto-discovery disabled"}
+        lambda v: {"ok": True, "discovery": v, "message": "Phones can find this PC" if v else "Phones need the address of this PC"}
     )(config.set_discovery_enabled(bool(b.get("enabled")))),
     "set_bind_host": _act_set_bind_host,
     "set_update_check": lambda b: (
@@ -493,7 +493,7 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
         )[1]
     )(updates.set_enabled(bool(b.get("enabled")))),
     "update_check_now": lambda _: {"ok": updates.maybe_check_async(force=True) or True, "message": "Checking for updates…"},
-    "update_later": lambda b: {"ok": True, "update": updates.snooze(shell=b.get("part") == "shell"), "message": "Reminder postponed for 24 h"},
+    "update_later": lambda b: {"ok": True, "update": updates.snooze(shell=b.get("part") == "shell"), "message": "Reminds you again tomorrow"},
     "update_ignore": lambda b: (
         lambda r: {"ok": bool(r.get("ok")), "update": r, "message": "Version ignored" if r.get("ok") else r.get("error", "")}
     )(updates.ignore(shell=b.get("part") == "shell")),
@@ -501,7 +501,7 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "clear_notifications": lambda _: (desk.clear_phone_notifications(), {"ok": True, "message": "Notifications cleared"})[1],
     "set_shared_dir": _act_set_shared_dir,
     "set_ai_enabled": lambda b: (
-        lambda v: (config.set_ai_enabled(v), {"ok": True, "message": "AI Assistant enabled" if v else "AI Assistant disabled"})[1]
+        lambda v: (config.set_ai_enabled(v), {"ok": True, "message": "The assistant is on" if v else "The assistant is off"})[1]
     )(bool(b.get("enabled"))),
     "set_hyprland_mode": _act_set_hyprland_mode,
 }

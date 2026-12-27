@@ -18,24 +18,24 @@ Page {
         control: [
             { id: "trackpad", icon: "touch_app", title: "Trackpad", hint: "Move the pointer, click and scroll" },
             { id: "keyboard", icon: "keyboard", title: "Keyboard", hint: "Type text and press shortcuts" },
-            { id: "macropad", icon: "apps", title: "Macros", hint: "Shortcuts that fit the open window" },
-            { id: "workspaces", icon: "view_carousel", title: "Workspaces", hint: "Switch between Hyprland workspaces" },
-            { id: "media", icon: "music_note", title: "Sound and screen", hint: "Volume, brightness and the player" }
+            { id: "macropad", icon: "apps", title: "Macros", hint: "Shortcuts at one tap, for the program you use" },
+            { id: "workspaces", icon: "view_carousel", title: "Workspaces", hint: "Switch between your workspaces" },
+            { id: "media", icon: "music_note", title: "Sound and screen", hint: "Volume, brightness and media player" }
         ],
         files: [
-            { id: "clipboard", icon: "content_paste", title: "Clipboard", hint: "Share copied text, pictures and files" },
+            { id: "clipboard", icon: "content_paste", title: "Clipboard", hint: "Copy on one device, paste on the other" },
             { id: "files", icon: "folder", title: "Files", hint: "Send, receive and browse your home folder" }
         ],
         pc: [
-            { id: "terminal", icon: "terminal", title: "Terminal", hint: "A full shell on this PC" },
+            { id: "terminal", icon: "terminal", title: "Terminal", hint: "Run any command on this PC" },
             { id: "screen", icon: "monitor", title: "Live view", hint: "See this PC's screen on the phone" },
-            { id: "windows", icon: "filter_none", title: "Windows and system", hint: "Open windows, processes and load" },
-            { id: "quick_actions", icon: "bolt", title: "Quick actions", hint: "Lock, sleep, theme and similar" },
+            { id: "windows", icon: "filter_none", title: "Windows and system", hint: "See open windows, running programs and memory" },
+            { id: "quick_actions", icon: "bolt", title: "Quick actions", hint: "Lock the PC, turn its screen off and more" },
             { id: "scrcpy", icon: "screen_share", title: "Phone screen", hint: "See and use the phone on this PC" },
             { id: "notifications", icon: "notifications", title: "Notifications", hint: "Show the phone's notifications here" }
         ],
         assistant: [
-            { id: "ai", icon: "chat_bubble", title: "Assistant", hint: "Chat on the PC and the phone" }
+            { id: "ai", icon: "chat_bubble", title: "Assistant", hint: "Chat with an AI, here and on the phone" }
         ]
     })
 
@@ -94,7 +94,7 @@ Page {
         Switch {
             icon: "wifi_tethering"
             title: "Let phones find this PC"
-            subtitle: "Announces the PC in the local network. Without it, enter the address on the phone."
+            subtitle: "If this is off, you have to type the address of this PC on the phone."
             on: root.settings.discovery !== false
             onSwitched: (value) => Api.runAction("set_discovery", { enabled: value })
         }
@@ -107,7 +107,7 @@ Page {
             Segmented {
                 base: Theme.containerHigh
                 current: root.ownAddress ? "own" : root.host === "0.0.0.0" ? "0.0.0.0" : root.host === "127.0.0.1" ? "127.0.0.1" : "own"
-                options: [{ value: "0.0.0.0", label: "Every network" }, { value: "127.0.0.1", label: "This PC only" }, { value: "own", label: "One address" }]
+                options: [{ value: "0.0.0.0", label: "Every network" }, { value: "127.0.0.1", label: "This PC only" }, { value: "own", label: "One network" }]
                 onPicked: (value) => {
                     if (value !== "own") { root.setHost(value); return; }
                     root.ownAddress = true;
@@ -120,7 +120,7 @@ Page {
                 wrapMode: Text.WordWrap
                 muted: true
                 size: 14
-                text: "This includes public Wi-Fi. Only paired phones get in, but one address of your home network or VPN is safer."
+                text: "Also in public Wi-Fi. Only paired phones get in, but choosing just your home network or VPN is safer."
             }
             Flow {
                 visible: (root.settings.bind_exposure || "all") === "all" && (root.settings.bind_candidates || []).length > 0 || root.ownAddress
@@ -148,7 +148,7 @@ Page {
         Switch {
             icon: "push_pin"
             title: "Icon in the system tray"
-            subtitle: "Not needed if your bar already has HyprLink."
+            subtitle: "Opens HyprLink from your bar."
             on: Boolean(root.settings.tray_icon)
             onSwitched: (value) => Api.runAction("set_tray", { enabled: value })
         }
@@ -167,7 +167,7 @@ Page {
         wrapMode: Text.WordWrap
         muted: true
         size: 14
-        text: root.strict ? "Everything asks for your fingerprint on the phone first." : "With the lock closed, the phone asks for your fingerprint before it opens that part."
+        text: root.strict ? "Everything asks for your fingerprint on the phone first." : "The switch allows a part. A closed lock means the phone asks for your fingerprint first."
     }
     Segmented {
         base: Theme.container
@@ -204,13 +204,13 @@ Page {
         Switch {
             icon: "shield"
             title: "Fingerprint for everything"
-            subtitle: "Every part of HyprLink stays locked until you confirm on the phone."
+            subtitle: "The phone asks for it before it opens any part."
             on: root.strict
             onSwitched: (value) => Api.runAction("set_strict_vault", { enabled: value })
         }
         ListItem {
             icon: "timer"
-            title: "Lock again after"
+            title: "Ask for the fingerprint again after"
             Segmented {
                 Layout.fillWidth: false
                 Layout.preferredWidth: 220
@@ -224,7 +224,7 @@ Page {
         ListItem {
             icon: "lock"
             title: "Lock all phones now"
-            subtitle: "They have to confirm with the fingerprint again."
+            subtitle: "The next use needs the fingerprint again."
             Button { text: "Lock"; onClicked: Api.runAction("lock_vault") }
         }
         GroupBox {
@@ -235,7 +235,7 @@ Page {
         Switch {
             icon: "visibility_off"
             title: "Show notifications marked as private"
-            subtitle: "Some banking and login apps ask Android to keep their notifications on the phone."
+            subtitle: "Some apps, like banking, want theirs to stay on the phone."
             on: Boolean(root.settings.allow_local_only_notifications)
             onSwitched: (value) => Api.runAction("set_allow_local_only_notifications", { enabled: value })
         }
@@ -260,14 +260,14 @@ Page {
         }
         ListItem {
             icon: "mouse"
-            title: "Acts as mouse and keyboard"
+            title: "Control mouse and keyboard"
             subtitle: root.settings.uinput_ready ? "Allowed" : "Needed for the trackpad, the keyboard and macros"
             Button { visible: !root.settings.uinput_ready; text: "Allow"; primary: true; onClicked: Api.runAction("setup_uinput") }
         }
         ListItem {
             icon: "tune"
             title: "Hyprland config"
-            subtitle: "Which kind of config file you use"
+            subtitle: "Not sure? Leave it on Detect."
             Segmented {
                 Layout.fillWidth: false
                 Layout.preferredWidth: 250
@@ -281,7 +281,7 @@ Page {
         Switch {
             icon: "system_update"
             title: "Check for updates automatically"
-            subtitle: "Asks GitHub once a day for a new release" + (root.shell.current ? " of HyprLink and your dotfiles" : "") + ". Sends nothing about you and installs nothing."
+            subtitle: "Looks once a day for a new version" + (root.shell.current ? " of HyprLink and your dotfiles" : "") + ". Tells you, but installs nothing."
             on: root.settings.update_check !== false
             onSwitched: (value) => Api.runAction("set_update_check", { enabled: value })
         }

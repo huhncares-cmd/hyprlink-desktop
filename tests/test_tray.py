@@ -49,7 +49,7 @@ class TrayMenuTests(IsolatedEnvTestCase):
 
     def test_paired_menu_and_pending_requests(self):
         labels = self._rows(paired=True, pending=2)
-        self.assertEqual(labels[2], "Approve Pairing Request (2)")
+        self.assertEqual(labels[2], "2 phones want to pair…")
         for mid in (12, 13, 15, 25):
             self.assertIn(mid, labels)
 
