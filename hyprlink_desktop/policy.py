@@ -42,7 +42,6 @@ class RoutePolicy:
     module: str | None = None
     capability: str = ""
     strict_exempt: bool = False
-    touch_vault: bool = True
     max_body: int | None = None
 
     def __post_init__(self) -> None:
@@ -161,8 +160,6 @@ def resolve_vault_state(
     auth: AuthContext,
     headers,
     body: dict | None = None,
-    *,
-    touch: bool = True,
 ) -> bool:
     """Populates `auth.vault_unlocked` from the device-bound Vault session token."""
     if auth.is_local:
@@ -176,7 +173,7 @@ def resolve_vault_state(
     if not vtok:
         auth.vault_unlocked = False
         return False
-    rec = sessions.verify_vault_session(vtok, device_id=auth.device_id, touch=touch)
+    rec = sessions.verify_vault_session(vtok, device_id=auth.device_id)
     auth.vault_unlocked = rec is not None
     return auth.vault_unlocked
 
@@ -200,7 +197,7 @@ def check_module_and_vault(
             "module": target_mod,
             "error": f"Module '{target_mod}' is disabled on desktop.",
         }
-    resolve_vault_state(auth, headers, body, touch=policy.touch_vault)
+    resolve_vault_state(auth, headers, body)
     if requires_vault(policy, dynamic_module=dynamic_module) and not auth.vault_unlocked:
         return 403, {
             "ok": False,
@@ -225,7 +222,7 @@ def is_stream_authorized(auth: AuthContext, policy: RoutePolicy) -> bool:
     if requires_vault(policy):
         if not auth.vault_token:
             return False
-        return sessions.verify_vault_session(auth.vault_token, device_id=auth.device_id, touch=False) is not None
+        return sessions.verify_vault_session(auth.vault_token, device_id=auth.device_id) is not None
     return True
 
 

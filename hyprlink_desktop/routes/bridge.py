@@ -235,7 +235,7 @@ def phone_copy_code(r: Request):
     return {"ok": True}
 
 
-@route("GET", "/api/v1/phone/actions/wait", access="module", module="notifications", capability="notifications.wait", touch_vault=False)
+@route("GET", "/api/v1/phone/actions/wait", access="module", module="notifications", capability="notifications.wait")
 def phone_actions_wait(r: Request):
     try:
         timeout = float(r.q("timeout", "25"))

@@ -29,7 +29,7 @@ def media(r: Request):
     return desk.media_state()
 
 
-@route("GET", "/api/v1/media/wait", access="device", capability="media.wait", touch_vault=False)
+@route("GET", "/api/v1/media/wait", access="device", capability="media.wait")
 def media_wait(r: Request):
     battery, charging = r.q("battery"), r.q("charging").lower()
     if battery.isdigit() or charging in ("1", "true", "0", "false") or r.q("model") or r.q("app_version"):

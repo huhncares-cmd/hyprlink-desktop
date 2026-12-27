@@ -203,23 +203,14 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
         dev_a_count = sum(1 for v in sec._CHALLENGES.values() if v["device_id"] == self.dev_a["device_id"])
         self.assertLessEqual(dev_a_count, 4)
 
-    def test_vault_idle_not_extended_by_polling_and_lock_ignores_stale_header(self) -> None:
-        vtok, _ = sessions.create_vault_session(self.dev_a["device_id"])
-        store = sessions._load_store()
-        th = sessions._token_hash(vtok)
-        old_ts = time.time() - 20.0
-        store["vault_sessions"][th]["last_activity"] = old_ts
-        sessions._save_store(store)
-
+    def test_polling_does_not_extend_the_vault_and_lock_ignores_stale_header(self) -> None:
+        vtok, rec = sessions.create_vault_session(self.dev_a["device_id"])
         code, st = self._call("GET", "/api/v1/vault/state", token=self.dev_a["token"], vault=vtok)
         self.assertEqual(code, 200)
         self.assertTrue(st["unlocked"])
-        after_store = sessions._load_store()
-        self.assertAlmostEqual(after_store["vault_sessions"][th]["last_activity"], old_ts, places=2)
-
         auth_ctx = pol.AuthContext(authenticated=True, device_id=self.dev_a["device_id"], session_token=self.dev_a["token"], vault_unlocked=True, vault_token=vtok)
         self.assertTrue(pol.is_stream_authorized(auth_ctx, pol.RoutePolicy(access="module", module="terminal", capability="terminal.stream")))
-        self.assertAlmostEqual(sessions._load_store()["vault_sessions"][th]["last_activity"], old_ts, places=2)
+        self.assertEqual(sessions._load_store()["vault_sessions"][sessions._token_hash(vtok)]["expires"], rec["expires"])
 
         # Locking Vault with a stale/mismatched header must still lock the device's active Vault session
         c_lock, _ = self._call("POST", "/api/v1/vault/lock", {}, token=self.dev_a["token"], vault="hl_vlt_stale_wrong")

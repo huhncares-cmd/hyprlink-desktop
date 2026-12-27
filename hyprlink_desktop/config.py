@@ -359,7 +359,6 @@ DEFAULT_VAULT_MODULES: dict[str, bool] = {
 }
 
 DEFAULT_VAULT_TTL = 1800
-DEFAULT_VAULT_IDLE_TIMEOUT = 900
 
 
 def phone_notifications_enabled() -> bool:
@@ -490,7 +489,7 @@ def set_strict_vault(enabled: bool) -> bool:
 
 
 def vault_session_ttl(cfg: dict | None = None) -> int:
-    """Maximum Vault session lifetime in seconds (default: 30 min, range: 5 min – 2 h)."""
+    """How long the Vault stays open after unlocking, in seconds (default: 30 min, range: 5 min – 2 h)."""
     try:
         raw = int((load_user_config() if cfg is None else cfg).get("vault_ttl", DEFAULT_VAULT_TTL))
     except (TypeError, ValueError):
@@ -504,28 +503,6 @@ def set_vault_session_ttl(seconds: int) -> int:
     def mutate(cfg: dict) -> dict:
         patch: dict = {"vault_ttl": clamped}
         if clamped < vault_session_ttl(cfg):
-            patch["policy_epoch"] = _epoch_of(cfg) + 1
-        return patch
-
-    update_user_config(mutate)
-    return clamped
-
-
-def vault_idle_timeout(cfg: dict | None = None) -> int:
-    """Automatic Vault lock after inactivity in seconds (default: 15 min, range: 1 min – 1 h)."""
-    try:
-        raw = int((load_user_config() if cfg is None else cfg).get("vault_idle_timeout", DEFAULT_VAULT_IDLE_TIMEOUT))
-    except (TypeError, ValueError):
-        raw = DEFAULT_VAULT_IDLE_TIMEOUT
-    return max(60, min(3600, raw))
-
-
-def set_vault_idle_timeout(seconds: int) -> int:
-    clamped = max(60, min(3600, int(seconds)))
-
-    def mutate(cfg: dict) -> dict:
-        patch: dict = {"vault_idle_timeout": clamped}
-        if clamped < vault_idle_timeout(cfg):
             patch["policy_epoch"] = _epoch_of(cfg) + 1
         return patch
 
@@ -593,7 +570,6 @@ def capabilities() -> dict:
         "vault_modules": vmods,
         "effective_vault_modules": {k: (True if strict else v) for k, v in vmods.items()},
         "vault_ttl": vault_session_ttl(),
-        "vault_idle_timeout": vault_idle_timeout(),
         "policy_epoch": policy_epoch(),
         "auth_protocol": AUTH_PROTOCOL,
         "discovery": discovery_enabled(),

@@ -162,7 +162,6 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
             "strict_vault": config.strict_vault_enabled(),
             "vault_modules": config.vault_modules(),
             "vault_ttl": config.vault_session_ttl(),
-            "vault_idle_timeout": config.vault_idle_timeout(),
             "discovery": config.discovery_enabled(),
             "update_check": updates.enabled(),
             "bind_host": config.bind_host(),
@@ -433,11 +432,6 @@ def _act_set_vault_ttl(body: dict) -> dict:
     return {"ok": True, "vault_ttl": ttl, "message": f"The phone asks again after {ttl // 60} min"}
 
 
-def _act_set_vault_idle(body: dict) -> dict:
-    idle = config.set_vault_idle_timeout(int(body.get("seconds") or config.DEFAULT_VAULT_IDLE_TIMEOUT))
-    return {"ok": True, "vault_idle_timeout": idle, "message": f"Locks after {idle // 60} min without use"}
-
-
 _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "daemon_start": _act_daemon_start,
     "daemon_stop": _act_daemon_stop,
@@ -481,7 +475,6 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
         lambda v: {"ok": True, "strict_vault": v, "message": "Everything needs the fingerprint" if v else "Only locked parts need the fingerprint"}
     )(config.set_strict_vault(bool(b.get("enabled")))),
     "set_vault_ttl": _act_set_vault_ttl,
-    "set_vault_idle": _act_set_vault_idle,
     "set_discovery": lambda b: (
         lambda v: {"ok": True, "discovery": v, "message": "Phones can find this PC" if v else "Phones need the address of this PC"}
     )(config.set_discovery_enabled(bool(b.get("enabled")))),
