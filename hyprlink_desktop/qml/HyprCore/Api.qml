@@ -11,7 +11,7 @@ QtObject {
     property string initialPage: "overview"
     // Package version passed by gui.py (--version=); the literal is only a fallback and is
     // kept equal to hyprlink_desktop/version.py by tests/test_packaging.py.
-    property string appVersion: "3.1.1"
+    property string appVersion: "3.1.3"
 
     // Shared reactive application state
     property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "", version: appVersion, auth_protocol: 2 })
@@ -30,7 +30,7 @@ QtObject {
     property var clipboard: []
     property var settings: ({
         tray_icon: true, theme_sync: true, phone_notifications: true, allow_local_only_notifications: false, ai_enabled: false,
-        strict_vault: false, vault_modules: ({}), vault_ttl: 1800, vault_idle_timeout: 900,
+        strict_vault: false, vault_modules: ({}), vault_ttl: 1800,
         discovery: true, update_check: true, bind_host: "0.0.0.0", bind_exposure: "all", bind_candidates: [],
         modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "",
         uinput_ready: true, uinput_command: ""

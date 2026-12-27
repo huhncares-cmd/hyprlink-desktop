@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import time
+from unittest import mock
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -174,15 +175,17 @@ class SecurityTests(IsolatedEnvTestCase):
         config.set_module_vault("clipboard", True)
         self.assertIsNone(sessions.verify_vault_session(vtok, device_id=dev["device_id"]))
 
-    def test_vault_idle_timeout_locks_session(self) -> None:
+    def test_vault_stays_open_for_exactly_the_chosen_time(self) -> None:
+        # The settings promise this time, so nothing may lock earlier, also when nobody uses it.
         dev = pair_test_device("Phone Idle")
-        vtok, _ = sessions.create_vault_session(dev["device_id"])
-        # Backdate last_activity in store
-        store = sessions._load_store()
-        for rec in store["vault_sessions"].values():
-            rec["last_activity"] = time.time() - 1200
-        sessions._save_store(store)
-        self.assertIsNone(sessions.verify_vault_session(vtok, device_id=dev["device_id"]))
+        for minutes in (15, 30, 60):
+            config.set_vault_session_ttl(minutes * 60)
+            vtok, _ = sessions.create_vault_session(dev["device_id"])
+            now = time.time()
+            with mock.patch.object(sessions.time, "time", return_value=now + minutes * 60 - 5):
+                self.assertIsNotNone(sessions.verify_vault_session(vtok, device_id=dev["device_id"]), minutes)
+            with mock.patch.object(sessions.time, "time", return_value=now + minutes * 60 + 5):
+                self.assertIsNone(sessions.verify_vault_session(vtok, device_id=dev["device_id"]), minutes)
 
     def test_rate_limiter_has_no_global_dos_lockout(self) -> None:
         rl = sec.RateLimiter(limits={"device_auth": (2, 60.0)})

@@ -138,7 +138,7 @@ def auth_device_verify(r: Request):
     return payload
 
 
-@route("POST", "/api/v1/auth/logout", access="device", capability="auth.logout", strict_exempt=True, touch_vault=False)
+@route("POST", "/api/v1/auth/logout", access="device", capability="auth.logout", strict_exempt=True)
 def logout(r: Request):
     """Signs out the calling session, or ALL active device & Vault sessions when `everywhere: true`.
 
@@ -167,7 +167,7 @@ def logout(r: Request):
     return {"ok": True, "everywhere": False, "devices_unpaired": False, "message": "Signed out."}
 
 
-@route("GET", "/api/v1/auth/me", access="device", capability="auth.me", strict_exempt=True, touch_vault=False)
+@route("GET", "/api/v1/auth/me", access="device", capability="auth.me", strict_exempt=True)
 def me(r: Request):
     strict = config.strict_vault_enabled()
     payload: dict = {
@@ -232,7 +232,6 @@ def _do_vault_unlock(r: Request):
         "vault_token": vtok,
         "shell_token": vtok,
         "expires_in": ttl,
-        "idle_timeout": int(rec["idle_timeout"]),
         "policy_epoch": int(rec["policy_epoch"]),
     }
 
@@ -258,17 +257,17 @@ def _do_vault_lock(r: Request):
     return {"ok": True, "locked": True}
 
 
-@route("POST", "/api/v1/vault/lock", access="device", capability="vault.lock", strict_exempt=True, touch_vault=False)
+@route("POST", "/api/v1/vault/lock", access="device", capability="vault.lock", strict_exempt=True)
 def vault_lock_v2(r: Request):
     return _do_vault_lock(r)
 
 
-@route("POST", "/api/v1/shell/lock", access="device", capability="vault.lock", strict_exempt=True, touch_vault=False)
+@route("POST", "/api/v1/shell/lock", access="device", capability="vault.lock", strict_exempt=True)
 def vault_lock_compat(r: Request):
     return _do_vault_lock(r)
 
 
-@route("GET", "/api/v1/vault/state", access="device", capability="vault.state", strict_exempt=True, touch_vault=False)
+@route("GET", "/api/v1/vault/state", access="device", capability="vault.state", strict_exempt=True)
 def vault_state(r: Request):
     return {
         "ok": True,
@@ -279,7 +278,7 @@ def vault_state(r: Request):
     }
 
 
-@route("GET", "/api/v1/shell/state", access="device", capability="vault.state", strict_exempt=True, touch_vault=False)
+@route("GET", "/api/v1/shell/state", access="device", capability="vault.state", strict_exempt=True)
 def shell_state(r: Request):
     return {
         "ok": True,
@@ -337,7 +336,7 @@ def status(r: Request):
     return state
 
 
-@route("GET", "/api/v1/live", access="device", capability="live.poll", touch_vault=False)
+@route("GET", "/api/v1/live", access="device", capability="live.poll")
 def live(r: Request):
     battery, charging = r.q("battery"), r.q("charging").lower()
     desk.update_phone(

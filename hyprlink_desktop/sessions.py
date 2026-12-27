@@ -68,7 +68,6 @@ def _prune(store: dict[str, dict], now: float, valid_devices: set[str]) -> bool:
         if (
             not isinstance(rec, dict)
             or rec.get("expires", 0) <= now
-            or (now - rec.get("last_activity", 0)) > rec.get("idle_timeout", config.DEFAULT_VAULT_IDLE_TIMEOUT)
             or rec.get("device_id") not in valid_devices
         ):
             store["vault_sessions"].pop(h, None)
@@ -143,10 +142,9 @@ def revoke_device_session(token: str) -> bool:
 
 
 def create_vault_session(device_id: str) -> tuple[str, dict]:
-    """Creates a time-limited, idle-monitored, policy-epoch-bound Vault session for one device."""
+    """Creates a time-limited, policy-epoch-bound Vault session for one device."""
     now = time.time()
     ttl = config.vault_session_ttl()
-    idle = config.vault_idle_timeout()
     epoch = config.policy_epoch()
     token = "hl_vlt_" + secrets.token_urlsafe(32)
     h = _token_hash(token)
@@ -155,8 +153,6 @@ def create_vault_session(device_id: str) -> tuple[str, dict]:
         "device_id": device_id,
         "created": now,
         "expires": now + ttl,
-        "idle_timeout": idle,
-        "last_activity": now,
         "policy_epoch": epoch,
     }
     with _LOCK, qc.file_lock(_sessions_path()):
@@ -173,8 +169,8 @@ def create_vault_session(device_id: str) -> tuple[str, dict]:
     return token, dict(rec)
 
 
-def verify_vault_session(token: str, *, device_id: str | None = None, touch: bool = True) -> dict | None:
-    """Validates a per-device Vault session, checking expiry, inactivity timeout, device binding, and policy epoch."""
+def verify_vault_session(token: str, *, device_id: str | None = None) -> dict | None:
+    """Validates a per-device Vault session, checking expiry, device binding, and policy epoch."""
     if not token or not token.startswith("hl_vlt_"):
         return None
     h = _token_hash(token)
@@ -190,16 +186,11 @@ def verify_vault_session(token: str, *, device_id: str | None = None, touch: boo
         if device_id and rec_dev != device_id:
             return None
         expired = rec.get("expires", 0) <= now
-        idle_limit = min(int(rec.get("idle_timeout", config.DEFAULT_VAULT_IDLE_TIMEOUT)), config.vault_idle_timeout())
-        idle_expired = (now - rec.get("last_activity", 0)) > idle_limit
         epoch_stale = int(rec.get("policy_epoch", 0)) < cur_epoch
-        if expired or idle_expired or epoch_stale or rec_dev not in devices:
+        if expired or epoch_stale or rec_dev not in devices:
             store["vault_sessions"].pop(h, None)
             _save_store(store)
             return None
-        if touch and (now - rec.get("last_activity", 0)) >= 5.0:
-            rec["last_activity"] = now
-            _save_store(store)
         return dict(rec)
 
 
