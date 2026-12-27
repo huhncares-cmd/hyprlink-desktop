@@ -83,10 +83,10 @@ Connection slots are limited as well: 64 in total, 16 per address, and at most 3
 
 The bridge itself never initiates connections to the internet. The only outbound requests come from the **opt-out update check** in the desktop app and tray (`hyprlink_desktop/updates.py`):
 
-- At most once per 24 h (shared cache with a cross-process lock; offline it stays silent and retries after 3 h): `GET https://api.github.com/repos/huhncares-cmd/hyprlink-desktop/tags` and `GET https://raw.githubusercontent.com/.../<tag>/hyprlink_desktop/version.py`.
+- At most once per 24 h by itself (shared cache with a cross-process lock; offline it stays silent and retries after 3 h), or when the user clicks *Check now*: `GET https://api.github.com/repos/huhncares-cmd/hyprlink-desktop/releases/latest` and `GET https://raw.githubusercontent.com/.../<tag>/hyprlink_desktop/version.py`. With the `hyprlink-shell` dotfiles in use, also `GET https://api.github.com/repos/huhncares-cmd/hyprlink-shell/releases/latest`; their installed version is read from a local file and never sent.
 - Certificate verification on, **no redirects**, 256 KiB response cap, a generic `hyprlink-desktop/<version>` User-Agent; no device IDs, hostnames or usage data are sent.
-- Only strict `vX.Y.Z` tags count. The fetched `version.py` is parsed with `ast` for three literal constants (`VERSION`, `AUTH_PROTOCOL`, `MIN_APP_VERSION`) and **never executed**. Nothing is downloaded or installed; *View* opens only a GitHub compare URL built from validated version strings.
-- **Settings → Check for Updates** turns it off completely (`"update_check": false`).
+- Only published, stable releases with a strict `vX.Y.Z` tag count. The fetched `version.py` is parsed with `ast` for three literal constants (`VERSION`, `AUTH_PROTOCOL`, `MIN_APP_VERSION`) and **never executed**. Nothing is downloaded or installed; *View* opens only a GitHub release URL built from validated version strings.
+- **Settings → Check for updates automatically** turns it off (`"update_check": false`). After that only *Check now* makes these requests.
 
 Paired phones report their app version (`app_version`, strict `x.y.z`, stored per paired device and capped at 8) on `/api/v1/live` and `/api/v1/media/wait`. `/api/v1/live` returns `desktop_version`, `auth_protocol` and `min_app_version` to authenticated devices only, so both sides can warn about mismatches. Unknown versions (older apps or desktops) are never treated as a mismatch.
 

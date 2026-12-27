@@ -11,7 +11,7 @@ QtObject {
     property string initialPage: "overview"
     // Package version passed by gui.py (--version=); the literal is only a fallback and is
     // kept equal to hyprlink_desktop/version.py by tests/test_packaging.py.
-    property string appVersion: "3.0.0"
+    property string appVersion: "3.1.0"
 
     // Shared reactive application state
     property var daemon: ({ running: false, pid: null, port: 8765, ips: [], fingerprint: "", version: appVersion, auth_protocol: 2 })
@@ -36,7 +36,7 @@ QtObject {
         uinput_ready: true, uinput_command: ""
     })
     // Update check (cache only; gui.py never blocks on the network) and app compatibility
-    property var update: ({ enabled: true, current: appVersion, latest: "", available: false, important: false, ignorable: false, show_banner: false, url: "" })
+    property var update: ({ enabled: true, current: appVersion, latest: "", available: false, important: false, ignorable: false, show_banner: false, url: "", checking: false, checked_at: 0, error: "", shell: ({}) })
     property var appCompat: []
     property var adbPairingServices: []
     property bool adbDiscovering: false
@@ -217,8 +217,8 @@ QtObject {
     }
 
     // Only ever opens the GitHub pages the update check builds from a validated version.
-    function openUpdatePage() {
-        const url = String(update.url || "");
+    function openUpdatePage(part) {
+        const url = String((part || update).url || "");
         if (url.indexOf("https://github.com/huhncares-cmd/") === 0) Qt.openUrlExternally(url);
     }
 

@@ -79,6 +79,16 @@ Page {
         Button { text: "Later"; base: "transparent"; onClicked: Api.runAction("update_later") }
         IconButton { visible: Api.update.ignorable === true; icon: "close"; hint: "Ignore this version"; onClicked: Api.runAction("update_ignore") }
     }
+    Banner {
+        readonly property var shell: Api.update.shell || ({})
+        visible: shell.show_banner === true
+        icon: "system_update"
+        title: "Dotfiles " + (shell.latest || "") + " are available"
+        text: "You have " + (shell.current || "") + ". Get them with git pull in the folder of hyprlink-shell, then run stow_all.sh again."
+        Button { text: "View"; primary: true; onClicked: Api.openUpdatePage(Api.update.shell) }
+        Button { text: "Later"; base: "transparent"; onClicked: Api.runAction("update_later", { part: "shell" }) }
+        IconButton { icon: "close"; hint: "Ignore this version"; onClicked: Api.runAction("update_ignore", { part: "shell" }) }
+    }
     Repeater {
         model: Api.appCompat
         delegate: Banner {

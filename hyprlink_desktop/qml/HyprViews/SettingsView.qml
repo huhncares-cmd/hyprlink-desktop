@@ -12,6 +12,7 @@ Page {
     readonly property var settings: Api.settings
     readonly property bool strict: Boolean(settings.strict_vault)
     readonly property string host: settings.bind_host || "0.0.0.0"
+    readonly property var shell: Api.update.shell || ({})
 
     readonly property var modules: ({
         control: [
@@ -48,6 +49,15 @@ Page {
         const rules = settings.vault_modules;
         if (rules && rules[id] !== undefined) return Boolean(rules[id]);
         return ["files", "terminal", "screen", "ai"].indexOf(id) >= 0;
+    }
+    function updateText() {
+        const u = Api.update;
+        const found = [];
+        if (u.available) found.push("HyprLink " + u.latest);
+        if (shell.available) found.push("dotfiles " + shell.latest);
+        if (found.length) return found.join(" and ") + (found.length > 1 ? " are out." : shell.available ? " are out." : " is out.");
+        if (u.error) return "GitHub did not answer the last time.";
+        return u.checked_at ? "HyprLink " + (u.current || Api.appVersion) + (shell.current ? " and dotfiles " + shell.current + " are" : " is") + " the newest." : "Not checked yet.";
     }
     function setHost(value) {
         ownAddress = false;
@@ -270,10 +280,19 @@ Page {
         }
         Switch {
             icon: "system_update"
-            title: "Look for updates"
-            subtitle: "Asks GitHub once a day for the newest version. Sends nothing about you and installs nothing."
+            title: "Check for updates automatically"
+            subtitle: "Asks GitHub once a day for a new release" + (root.shell.current ? " of HyprLink and your dotfiles" : "") + ". Sends nothing about you and installs nothing."
             on: root.settings.update_check !== false
             onSwitched: (value) => Api.runAction("set_update_check", { enabled: value })
+        }
+        ListItem {
+            icon: "restart_alt"
+            title: "Updates"
+            subtitle: root.updateText()
+            subtitleLines: 2
+            Button { visible: Api.update.available === true; text: "View"; primary: true; onClicked: Api.openUpdatePage() }
+            Button { visible: root.shell.available === true; text: Api.update.available ? "View dotfiles" : "View"; primary: true; onClicked: Api.openUpdatePage(root.shell) }
+            Button { text: "Check now"; busy: Api.update.checking === true; enabled: !busy; onClicked: Api.runAction("update_check_now") }
         }
         ListItem {
             icon: "info"

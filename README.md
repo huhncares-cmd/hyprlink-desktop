@@ -122,7 +122,7 @@ The package ships prebuilt, root-owned `wl-clip-*` Wayland clipboard helpers in 
 
 ### Updates & compatibility
 
-Once a day the desktop app asks GitHub for the newest `vX.Y.Z` tag and shows **Update available** in the Overview and the tray (*View*, *Later*, *Ignore this version*). The check sends no identifiers, follows no redirects, installs nothing, and can be turned off in **Settings → Look for updates**, after which no requests are made. A release that changes the pairing protocol or raises the minimum app version is marked as important (update desktop and app together) and can only be postponed. Paired phones report their app version, so the desktop also warns when a phone's app is too old.
+Once a day the desktop app asks GitHub for the newest release of `hyprlink-desktop` and shows **Update available** in the Overview and the tray (*View*, *Later*, *Ignore this version*). If the [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) dotfiles are in use, it looks for their newest release as well. Only published releases count, not tags or commits. The check sends no identifiers, follows no redirects, installs nothing, and can be turned off in **Settings → Check for updates automatically**; then only **Check now** makes a request. A release that changes the pairing protocol or raises the minimum app version is marked as important (update desktop and app together) and can only be postponed. Paired phones report their app version, so the desktop also warns when a phone's app is too old.
 
 ### Android App
 
