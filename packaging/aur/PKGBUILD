@@ -44,7 +44,7 @@ makedepends=(
   'python-wheel'
 )
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/huhncares-cmd/hyprlink-desktop/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('52abcfaa87a67da5c8477fe37bd5e1d589b117fd4f470d2f1b24a7ae811879b4')
+sha256sums=('2c5de1878f8c4d80b17b1b3343f955ce674d13b105acc6b39aa05f0b61b2b01e')
 
 build() {
   cd "$srcdir/${pkgname}-${pkgver}"
