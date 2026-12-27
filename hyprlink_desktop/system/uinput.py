@@ -214,7 +214,7 @@ def uinput_status() -> dict:
 def setup_uinput_permission() -> dict:
     """Installs a systemd uaccess rule for /dev/uinput (uses graphical polkit if running, else opens a terminal)."""
     if uinput_status()["ready"]:
-        return {"ok": True, "uinput_ready": True, "message": "Virtual input (/dev/uinput) is already enabled"}
+        return {"ok": True, "uinput_ready": True, "message": "Mouse and keyboard control is already allowed"}
 
     root_script = (
         f"printf '%s\\n' '{UINPUT_UDEV_RULE}' > /etc/udev/rules.d/70-hyprlink-uinput.rules && "
@@ -242,10 +242,10 @@ def setup_uinput_permission() -> dict:
                 return {
                     "ok": ready,
                     "uinput_ready": ready,
-                    "message": "Virtual mouse & keyboard enabled!" if ready else "Rule installed, waiting for udev",
+                    "message": "Mouse and keyboard control is allowed" if ready else "Almost done, this takes a moment",
                 }
             if proc.returncode == 126:
-                return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": "Authentication cancelled"}
+                return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": "Cancelled, nothing was changed"}
         except (OSError, subprocess.SubprocessError):
             pass
 
@@ -275,14 +275,14 @@ def setup_uinput_permission() -> dict:
         return {
             "ok": False,
             "uinput_ready": False,
-            "message": "No Polkit agent or terminal found — copy the command and run it in your shell",
+            "message": "No window for the password could be opened. Copy the command and run it in a terminal.",
         }
     try:
         subprocess.run(term_cmd, timeout=180, env=qc.wayland_env())
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": f"Terminal setup failed: {exc}"}
+        return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": f"The set-up failed: {exc}"}
     time.sleep(0.3)
     ready = uinput_status()["ready"]
     if ready:
-        return {"ok": True, "uinput_ready": True, "message": "Virtual mouse & keyboard enabled!"}
-    return {"ok": False, "uinput_ready": False, "message": "Permission not granted"}
+        return {"ok": True, "uinput_ready": True, "message": "Mouse and keyboard control is allowed"}
+    return {"ok": False, "uinput_ready": False, "message": "Not allowed, nothing was changed"}

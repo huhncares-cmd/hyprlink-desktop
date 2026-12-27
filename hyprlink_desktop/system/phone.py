@@ -356,7 +356,7 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
         if request_id:
             toast = session_bus.Toast(
                 f"{safe_name} wants to pair",
-                f"Code {safe_code} — approve only if the same code is shown in the app.",
+                f"Code {safe_code} — approve only if the phone shows the same code.",
                 icon="phone", urgency="critical",
                 actions=[("approve", "Approve"), ("deny", "Deny")],
             )
@@ -372,7 +372,7 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_APPROVED", request_id)
-                    qc.notify("Device paired", f"{safe_name} is now paired.")
+                    qc.notify("Phone paired", f"{safe_name} can now use this PC.")
             elif chosen == "deny":
                 res = sec.decide_pair_request(request_id, approve=False)
                 if res.get("ok"):
@@ -601,7 +601,7 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
     if pkg and not _ANDROID_PKG_RE.fullmatch(pkg):
         return {"ok": False, "error": "Invalid Android package name"}
     if not shutil.which("scrcpy"):
-        qc.notify("scrcpy not installed", "Install scrcpy to mirror your phone screen.")
+        qc.notify("scrcpy is missing", "Install the program scrcpy to see the phone's screen here.")
         return {"ok": False, "error": "scrcpy is not installed"}
 
     if _desktop_locked():
@@ -609,12 +609,12 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
 
     serial = _ensure_adb_serial()
     if not serial:
-        qc.notify("ADB not connected", "Enable Wireless Debugging or pair Wireless ADB in HyprLink.")
+        qc.notify("The phone's screen is not set up yet", "Open HyprLink and choose Set up next to Phone screen.")
         return {
             "ok": False,
             "adb_missing": True,
-            "error": "ADB not connected — pair Wireless ADB or authorize once via USB",
-            "action_message": "ADB not connected — pair Wireless ADB or authorize via USB",
+            "error": "The phone's screen is not set up yet. Open HyprLink on the PC and choose Set up next to Phone screen.",
+            "action_message": "Set up the phone's screen in HyprLink first",
         }
 
     label = (app_name or pkg or "Phone").strip()

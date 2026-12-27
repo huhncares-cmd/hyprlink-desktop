@@ -327,22 +327,22 @@ Page {
                         readonly property bool softwareKey: String(modelData.vault_key_hw || "").toLowerCase() === "software"
                         title: modelData.name || "Android phone"
                         titleSize: 16
-                        subtitle: (modelData.vault_unlocked ? "Unlocked for private things" : "Paired phone") + (softwareKey ? ", key without hardware protection" : "")
+                        subtitle: (modelData.vault_unlocked ? "Paired and unlocked" : "Paired phone") + (softwareKey ? ", its key is not in a security chip" : "")
                         subtitleLines: 2
-                        IconButton { icon: "delete_outline"; danger: true; iconSize: 24; hint: "Unpair this phone and end its sessions"; onClicked: Api.runAction("device_revoke", { id: device.modelData.device_id }) }
+                        IconButton { icon: "delete_outline"; danger: true; iconSize: 24; hint: "Remove this phone"; onClicked: Api.runAction("device_revoke", { id: device.modelData.device_id }) }
                     }
                 }
                 ListItem {
-                    title: "Certificate"
+                    title: "Certificate of this PC, the app shows the same under About"
                     titleSize: 16
                     subtitle: Api.daemon.fingerprint || "Created when HyprLink is switched on"
-                    IconButton { visible: Boolean(Api.daemon.fingerprint); icon: "content_copy"; iconSize: 20; hint: "Copy the whole fingerprint"; onClicked: Api.runAction("copy_text", { text: Api.daemon.fingerprint }) }
+                    IconButton { visible: Boolean(Api.daemon.fingerprint); icon: "content_copy"; iconSize: 20; hint: "Copy"; onClicked: Api.runAction("copy_text", { text: Api.daemon.fingerprint }) }
                 }
                 ListItem {
                     visible: root.phone.adb_installed !== false
                     title: "Phone screen"
                     titleSize: 16
-                    subtitle: root.phone.adb_connected ? "Ready" : "Needs wireless debugging"
+                    subtitle: root.phone.adb_connected ? "Ready" : "Not set up yet"
                     Button { visible: !root.phone.adb_connected; text: "Set up"; onClicked: adbPanel.start() }
                 }
                 GroupBox {

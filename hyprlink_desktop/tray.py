@@ -197,7 +197,7 @@ class HyprLinkTray:
                 return f"{name}{bat_str}"
         except Exception as exc:
             logger.debug("Tray phone status lookup failed: %s", exc)
-        return "Bridge active · Waiting for phone"
+        return "No phone connected"
 
     def _build_menu_items(self) -> list[tuple[int, dict[str, Any]]]:
         GLib = self.GLib
@@ -226,44 +226,44 @@ class HyprLinkTray:
             item(1, summary, enabled=False),
         ]
         if pending > 0:
-            rows.append(item(2, f"Approve Pairing Request ({pending})", icon="dialog-password"))
+            rows.append(item(2, "A phone wants to pair…" if pending == 1 else f"{pending} phones want to pair…", icon="dialog-password"))
         if not desk.uinput_status()["ready"]:
-            rows.append(item(3, "Enable Virtual Input (/dev/uinput)…", icon="input-keyboard"))
+            rows.append(item(3, "Allow mouse and keyboard control…", icon="input-keyboard"))
         if network.bind_exposure(config.bind_host()) == "all":
-            rows.append(item(4, "Reachable on all networks – restrict…", icon="dialog-warning"))
+            rows.append(item(4, "Reachable from every network, change…", icon="dialog-warning"))
         upd = updates.status()
         if upd["show_banner"]:
-            label = f"Update available: v{upd['latest']}"
+            label = f"HyprLink {upd['latest']} is available"
             if upd["important"]:
-                label += " – update app too"
+                label += ", update the phone app too"
             rows.append(item(5, label, icon="software-update-available"))
         if has_paired and self._app_compat():
-            rows.append(item(6, "Phone app too old for this desktop – update it", icon="dialog-warning"))
+            rows.append(item(6, "The app on the phone is too old", icon="dialog-warning"))
         rows.extend([
             sep(10),
             item(11, "Open HyprLink", icon="preferences-system"),
-            item(24, "Pair Phone (QR)…", icon="security-high"),
+            item(24, "Pair a phone…", icon="security-high"),
         ])
         if has_paired:
             rows.extend([
-                item(12, "Send File to Phone…", icon="mail-send"),
-                item(13, "Send Clipboard to Phone", icon="edit-paste"),
-                item(14, "Phone Screen (scrcpy)", icon="phone"),
-                item(15, "Ring Phone", icon="audio-volume-high"),
+                item(12, "Send a file to the phone…", icon="mail-send"),
+                item(13, "Send copied text to the phone", icon="edit-paste"),
+                item(14, "Show the phone's screen", icon="phone"),
+                item(15, "Ring the phone", icon="audio-volume-high"),
                 sep(20),
-                item(25, "Lock All Vaults", icon="system-lock-screen"),
-                item(23, "Phone Notification Popups", toggle_state=1 if config.phone_notifications_enabled() else 0),
+                item(25, "Lock all phones", icon="system-lock-screen"),
+                item(23, "Show phone notifications", toggle_state=1 if config.phone_notifications_enabled() else 0),
             ])
             if caps.get("ai_available"):
-                rows.append(item(22, "AI Assistant on Phone", toggle_state=1 if caps.get("ai") else 0))
+                rows.append(item(22, "Assistant on the phone", toggle_state=1 if caps.get("ai") else 0))
         else:
-            rows.append(item(14, "Phone Screen (ADB)", icon="phone"))
+            rows.append(item(14, "Show the phone's screen", icon="phone"))
         rows.extend([
             sep(30),
-            item(31, "Restart Bridge", icon="view-refresh"),
-            item(32, "Stop Bridge", icon="application-exit"),
+            item(31, "Restart HyprLink", icon="view-refresh"),
+            item(32, "Switch HyprLink off", icon="application-exit"),
             sep(33),
-            item(34, f"HyprLink Desktop v{VERSION}", enabled=False),
+            item(34, f"Version {VERSION}", enabled=False),
         ])
         return rows
 
@@ -290,7 +290,7 @@ class HyprLinkTray:
                 _launch_gui()
             elif item_id == 3:
                 res = desk.setup_uinput_permission()
-                qc.notify("HyprLink", res.get("message") or "Virtual input setup finished")
+                qc.notify("HyprLink", res.get("message") or "Mouse and keyboard control is set up")
                 self._bump_layout()
             elif item_id == 4:
                 _launch_gui("--page=settings")
@@ -322,7 +322,7 @@ class HyprLinkTray:
                 else:
                     sec.lock_all_vaults()
                 sec.audit("tray", "VAULT_LOCKED")
-                qc.notify("HyprLink", "All active Vault sessions locked.")
+                qc.notify("HyprLink", "All phones are locked.")
             elif item_id == 22:
                 config.set_ai_enabled(not config.ai_enabled())
                 self._bump_layout()
