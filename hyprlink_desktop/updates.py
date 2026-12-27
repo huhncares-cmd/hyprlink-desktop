@@ -1,10 +1,14 @@
-"""Opt-out update check against the hyprlink-desktop release tags on GitHub.
+"""Opt-out update check against the GitHub releases of hyprlink-desktop and hyprlink-shell.
+
+Only published releases count: a tag or a commit without one is never offered. The shell (the
+Quickshell dotfiles) is only looked up when it is installed here, see `shell_version`.
 
 Privacy and safety:
-- At most one check per 24 h (shared cache, cross-process lock); offline stays silent.
-- Every check is two plain HTTPS GETs (GitHub tags API, then version.py of the newest tag on
-  raw.githubusercontent.com) with certificate verification, no redirects, a size cap and a
-  generic User-Agent. No identifiers or local data are sent. Settings can turn it off.
+- By itself at most one check per 24 h (shared cache, cross-process lock); offline stays silent.
+  Settings can turn that off; then only "Check now" asks GitHub.
+- A check is two plain HTTPS GETs (the newest release, then version.py of its tag on
+  raw.githubusercontent.com), one more with the shell, with certificate verification, no
+  redirects, a size cap and a generic User-Agent. No identifiers or local data are sent.
 - Nothing is downloaded or installed. The fetched version.py is parsed with `ast` for three
   literal constants and never executed; links are built from the validated tag only.
 
@@ -28,7 +32,8 @@ from . import config
 from .version import AUTH_PROTOCOL, MIN_APP_VERSION, VERSION
 
 REPO = "huhncares-cmd/hyprlink-desktop"
-TAGS_URL = f"https://api.github.com/repos/{REPO}/tags?per_page=100"
+SHELL_REPO = "huhncares-cmd/hyprlink-shell"
+LATEST_URL = "https://api.github.com/repos/{repo}/releases/latest"
 VERSION_FILE_URL = "https://raw.githubusercontent.com/" + REPO + "/{tag}/hyprlink_desktop/version.py"
 CHECK_INTERVAL = 24 * 3600
 RETRY_AFTER_ERROR = 3 * 3600
@@ -51,7 +56,22 @@ def newer(a: str, b: str) -> bool:
     return bool(va and vb and va > vb)
 
 
+def shell_version() -> str:
+    """Version of the hyprlink-shell dotfiles in use, '' without them.
+
+    `shell.qml` is a link into the checkout, so the file next to its target is found even when the
+    dotfiles were pulled but not linked again.
+    """
+    try:
+        folder = (config.XDG_CONFIG_HOME / "quickshell" / "shell.qml").resolve(strict=True).parent
+        raw = (folder / "hyprlink-shell.version").read_text(encoding="utf-8")[:32].strip()
+    except (OSError, ValueError, RuntimeError):
+        return ""
+    return raw if parse_version(raw) else ""
+
+
 def enabled() -> bool:
+    """Whether it checks by itself; "Check now" always works."""
     return bool(config.load_user_config().get("update_check", True))
 
 
@@ -98,19 +118,23 @@ def _get(url: str) -> bytes:
     return data
 
 
-def latest_stable_tag(tags_json: bytes) -> str:
-    """Highest `vX.Y.Z` tag; release candidates and anything else are ignored."""
-    tags = json.loads(tags_json.decode("utf-8"))
-    best, best_v = "", None
-    for entry in tags if isinstance(tags, list) else []:
-        name = str(entry.get("name") or "") if isinstance(entry, dict) else ""
-        m = _TAG_RE.match(name)
-        if not m:
-            continue
-        v = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        if best_v is None or v > best_v:
-            best, best_v = name, v
-    return best
+def release_tag(release_json: bytes) -> str:
+    """`vX.Y.Z` of a published, stable release; anything else is ''."""
+    release = json.loads(release_json.decode("utf-8"))
+    if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+        return ""
+    tag = str(release.get("tag_name") or "")
+    return tag if _TAG_RE.match(tag) else ""
+
+
+def _latest_release(repo: str) -> str:
+    """Tag of the newest release; '' while the repository has none."""
+    try:
+        return release_tag(_get(LATEST_URL.format(repo=repo)))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return ""
+        raise
 
 
 def parse_compat(version_py: str) -> dict:
@@ -139,17 +163,20 @@ def check_now() -> dict:
     cache = _load_cache()
     now = time.time()
     try:
-        tag = latest_stable_tag(_get(TAGS_URL))
-        if not tag:
-            raise ValueError("no release tags")
-        compat = parse_compat(_get(VERSION_FILE_URL.format(tag=tag)).decode("utf-8", "replace"))
-        latest = {
-            "version": tag[1:],
-            # Releases before the compat fields existed all spoke protocol 2.
-            "auth_protocol": int(compat.get("auth_protocol", 2)),
-            "min_app_version": str(compat.get("min_app_version", "")),
-        }
-        cache.update(checked_at=now, latest=latest, error="")
+        tag = _latest_release(REPO)
+        if tag:
+            compat = parse_compat(_get(VERSION_FILE_URL.format(tag=tag)).decode("utf-8", "replace"))
+            cache["latest"] = {
+                "version": tag[1:],
+                # Releases before the compat fields existed all spoke protocol 2.
+                "auth_protocol": int(compat.get("auth_protocol", 2)),
+                "min_app_version": str(compat.get("min_app_version", "")),
+            }
+        if shell_version():
+            shell_tag = _latest_release(SHELL_REPO)
+            if shell_tag:
+                cache["latest_shell"] = {"version": shell_tag[1:]}
+        cache.update(checked_at=now, error="")
     except (OSError, ValueError, urllib.error.URLError) as exc:
         # Offline or GitHub unreachable: keep the last good result, retry later, stay silent.
         cache.update(checked_at=now - CHECK_INTERVAL + RETRY_AFTER_ERROR, error=type(exc).__name__)
@@ -158,8 +185,11 @@ def check_now() -> dict:
 
 
 def maybe_check_async(*, force: bool = False) -> bool:
-    """Starts a background check if enabled and due; returns True if one was started."""
-    if not enabled():
+    """Starts a background check if it is wanted and due; returns True if one was started.
+
+    `force` is for "Check now": the user asked, so neither the switch nor the last check matter.
+    """
+    if not force and not enabled():
         return False
     if not force and time.time() - float(_load_cache().get("checked_at") or 0) < CHECK_INTERVAL:
         return False
@@ -186,51 +216,84 @@ def is_important(latest: dict) -> bool:
     return newer(str(latest.get("min_app_version") or ""), MIN_APP_VERSION)
 
 
-def changes_url(latest_version: str) -> str:
-    """GitHub comparison of the installed and the new tag (both validated version strings)."""
-    if not (parse_version(latest_version) and parse_version(VERSION)):
-        return f"https://github.com/{REPO}/tags"
-    return f"https://github.com/{REPO}/compare/v{VERSION}...v{latest_version}"
+def release_url(repo: str, version: str) -> str:
+    """Page of a release with its notes (only for a validated version string)."""
+    if not parse_version(version):
+        return f"https://github.com/{repo}/releases"
+    return f"https://github.com/{repo}/releases/tag/v{version}"
+
+
+def _shell_status(cache: dict) -> dict:
+    """The same for the dotfiles; they have no protocol, so an update is never important."""
+    current = shell_version()
+    latest = cache.get("latest_shell") if isinstance(cache.get("latest_shell"), dict) else {}
+    latest_v = str(latest.get("version") or "")
+    available = bool(current) and newer(latest_v, current)
+    snoozed = float(cache.get("shell_snoozed_until") or 0) > time.time() and cache.get("shell_snoozed_version") == latest_v
+    ignored = str(config.load_user_config().get("update_ignored_shell_version") or "") == latest_v
+    return {
+        "current": current,
+        "latest": latest_v if available else "",
+        "available": available,
+        "show_banner": enabled() and available and not snoozed and not ignored,
+        "url": release_url(SHELL_REPO, latest_v) if available else "",
+    }
 
 
 def status() -> dict:
-    """Banner state for the GUI and tray (reads the cache only; no network)."""
-    on = enabled()
+    """Banner state for the GUI and tray (reads the cache only; no network).
+
+    With the daily check off nothing shows up by itself; the settings page still names the result
+    of the last "Check now".
+    """
     cache = _load_cache()
     latest = cache.get("latest") if isinstance(cache.get("latest"), dict) else {}
     latest_v = str(latest.get("version") or "")
-    available = on and newer(latest_v, VERSION)
+    available = newer(latest_v, VERSION)
     important = available and is_important(latest)
     ignored = str(config.load_user_config().get("update_ignored_version") or "")
     snoozed = float(cache.get("snoozed_until") or 0) > time.time() and cache.get("snoozed_version") == latest_v
     hidden = snoozed or (not important and ignored == latest_v)
     return {
-        "enabled": on,
+        "enabled": enabled(),
         "current": VERSION,
         "latest": latest_v if available else "",
         "available": available,
         "important": important,
         "ignorable": available and not important,
-        "show_banner": available and not hidden,
+        "show_banner": enabled() and available and not hidden,
         "min_app_version": str(latest.get("min_app_version") or "") if available else "",
-        "url": changes_url(latest_v) if available else "",
+        "url": release_url(REPO, latest_v) if available else "",
+        "checking": _CHECK_LOCK.locked(),
         "checked_at": int(cache.get("checked_at") or 0),
+        "error": str(cache.get("error") or ""),
+        "shell": _shell_status(cache),
     }
 
 
-def snooze() -> dict:
+def snooze(*, shell: bool = False) -> dict:
     """'Later': hides the banner for 24 h (also for important updates)."""
     with qc.file_lock(_cache_path()):
         cache = _load_cache()
+        if shell:
+            version = str((cache.get("latest_shell") or {}).get("version") or "")
+            cache.update(shell_snoozed_until=time.time() + SNOOZE_SECONDS, shell_snoozed_version=version)
+            _save_cache(cache)
+            return status()
         latest_v = str((cache.get("latest") or {}).get("version") or "")
         cache.update(snoozed_until=time.time() + SNOOZE_SECONDS, snoozed_version=latest_v)
         _save_cache(cache)
     return status()
 
 
-def ignore() -> dict:
+def ignore(*, shell: bool = False) -> dict:
     """'Ignore this version': stored in the config until a newer version appears."""
     st = status()
+    if shell:
+        if not st["shell"]["available"]:
+            return {**st, "ok": False, "error": "No update to ignore."}
+        config.save_user_config({"update_ignored_shell_version": st["shell"]["latest"]})
+        return {**status(), "ok": True}
     if not st["available"]:
         return {**st, "ok": False, "error": "No update to ignore."}
     if st["important"]:

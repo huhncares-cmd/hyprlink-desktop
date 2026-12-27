@@ -489,14 +489,14 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "set_update_check": lambda b: (
         lambda v: (
             updates.maybe_check_async(force=True) if v else None,
-            {"ok": True, "update_check": v, "message": "Update check enabled" if v else "Update check disabled (no requests to GitHub)"},
+            {"ok": True, "update_check": v, "message": "Checks for updates once a day" if v else "No longer checks for updates by itself"},
         )[1]
     )(updates.set_enabled(bool(b.get("enabled")))),
     "update_check_now": lambda _: {"ok": updates.maybe_check_async(force=True) or True, "message": "Checking for updates…"},
-    "update_later": lambda _: {"ok": True, "update": updates.snooze(), "message": "Reminder postponed for 24 h"},
-    "update_ignore": lambda _: (
+    "update_later": lambda b: {"ok": True, "update": updates.snooze(shell=b.get("part") == "shell"), "message": "Reminder postponed for 24 h"},
+    "update_ignore": lambda b: (
         lambda r: {"ok": bool(r.get("ok")), "update": r, "message": "Version ignored" if r.get("ok") else r.get("error", "")}
-    )(updates.ignore()),
+    )(updates.ignore(shell=b.get("part") == "shell")),
     "lock_vault": _act_lock_vault,
     "clear_notifications": lambda _: (desk.clear_phone_notifications(), {"ok": True, "message": "Notifications cleared"})[1],
     "set_shared_dir": _act_set_shared_dir,
