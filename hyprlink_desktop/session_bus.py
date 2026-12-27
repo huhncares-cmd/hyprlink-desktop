@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 _NOTIFY_NAME = "org.freedesktop.Notifications"
 _NOTIFY_PATH = "/org/freedesktop/Notifications"
 _URGENCY = {"low": 0, "normal": 1, "critical": 2}
+REPLY = "reply"
+_INLINE_REPLY = "inline-reply"  # action and capability of KDE Plasma and swaync, not in the specification
 CALL_TIMEOUT_MS = 3000
 
 
@@ -83,6 +85,9 @@ def _notify_without_content() -> None:
 class Toast:
     """One desktop notification, optionally with buttons.
 
+    A button with the id REPLY becomes a text field where the server can draw one. `wait()` then
+    returns REPLY and the text is in `reply_text`; it is empty when only a button was clicked.
+
     `show()` and `wait()` must run in the same thread. `cancel()` may be called from any thread.
     """
 
@@ -104,6 +109,8 @@ class Toast:
         self.urgency = urgency
         self.actions = [(_text(k), _text(label)) for k, label in actions or []]
         self.hints = {k: _text(v) for k, v in (hints or {}).items()}
+        self.inline_reply = False
+        self.reply_text = ""
         self._lock = threading.Lock()
         self._conn = None
         self._context = None
@@ -111,12 +118,30 @@ class Toast:
         self._cancelled = False
         self._close_on_cancel = False
         self._finished = False
-        self._events: list[tuple[int, str]] = []
+        self._events: list[tuple[str, str]] = []  # button, typed text
 
     def _call(self, method: str, params=None):
         Gio, _ = _gi()
         return self._conn.call_sync(_NOTIFY_NAME, _NOTIFY_PATH, _NOTIFY_NAME, method, params, None,
                                     Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None)
+
+    def _offer_text_field(self, capabilities: list[str]) -> None:
+        """Turns the reply button into a text field inside the notification, where that works."""
+        label = dict(self.actions).get(REPLY)
+        # hyprlink-shell has a text field of its own behind the normal button.
+        if label is None or _INLINE_REPLY not in capabilities or "x-hyprlink-reply-key" in capabilities:
+            return
+        self.inline_reply = True
+        self.hints["x-kde-reply-placeholder-text"] = "Write a reply"
+        try:
+            always_drawn = self._call("GetServerInformation").unpack()[0] == "Plasma"
+        except _gi()[1].Error:
+            always_drawn = False
+        # swaync only draws the field when its config says so, and does not tell. The button stays
+        # there as well, otherwise there might be no way to reply.
+        replies = [(_INLINE_REPLY, label)] if always_drawn else [(_INLINE_REPLY, label), (REPLY, label)]
+        at = self.actions.index((REPLY, label))
+        self.actions[at:at + 1] = replies
 
     def show(self) -> bool:
         """Sends the notification. Without buttons nothing else needs to be done."""
@@ -135,8 +160,10 @@ class Toast:
             if self.actions:
                 self._conn.signal_subscribe(_NOTIFY_NAME, _NOTIFY_NAME, None, _NOTIFY_PATH, None,
                                             Gio.DBusSignalFlags.NONE, self._on_signal)
+            capabilities = self._call("GetCapabilities").unpack()[0]
+            self._offer_text_field(capabilities)
             body = self.body
-            if "body-markup" in self._call("GetCapabilities").unpack()[0]:
+            if "body-markup" in capabilities:
                 body = html.escape(body, quote=False)
             hints = {k: GLib.Variant("s", v) for k, v in self.hints.items()}
             hints["urgency"] = GLib.Variant("y", _URGENCY[self.urgency])
@@ -157,10 +184,15 @@ class Toast:
 
     def _on_signal(self, _conn, _sender, _path, _interface, signal, params, *_user) -> None:
         values = params.unpack()
-        if signal == "ActionInvoked":
-            self._events.append((values[0], str(values[1])))
+        # Some servers send these to everyone. What was replied to other programs is not kept.
+        if not values or values[0] != self._id:
+            return
+        if signal == "NotificationReplied":
+            self._events.append((REPLY, str(values[1])))
+        elif signal == "ActionInvoked":
+            self._events.append((REPLY if values[1] == _INLINE_REPLY else str(values[1]), ""))
         elif signal == "NotificationClosed":
-            self._events.append((values[0], ""))
+            self._events.append(("", ""))
 
     def wait(self, timeout: float) -> str:
         """The id of the chosen button, or "" if the notification was closed, timed out or was cancelled."""
@@ -171,11 +203,12 @@ class Toast:
         timer = GLib.timeout_source_new(int(timeout * 1000))
         timer.set_callback(lambda *_: expired.append(True) or False)
         timer.attach(self._context)
-        chosen: str | None = None
+        chosen = ""
         try:
-            while chosen is None and not expired and not self._cancelled:
+            while not self._events and not expired and not self._cancelled:
                 self._context.iteration(True)
-                chosen = next((action for nid, action in self._events if nid == self._id), None)
+            if self._events:
+                chosen, self.reply_text = self._events[0]
             if chosen or (self._cancelled and self._close_on_cancel):
                 try:
                     self._call("CloseNotification", GLib.Variant("(u)", (self._id,)))
@@ -184,7 +217,7 @@ class Toast:
         finally:
             timer.destroy()
             self._release()
-        return chosen or ""
+        return chosen
 
     def cancel(self, *, close: bool = False) -> None:
         """Stops waiting for a button; with `close` the notification also disappears."""

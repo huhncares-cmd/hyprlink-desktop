@@ -15,13 +15,16 @@ from pathlib import Path
 from .. import clipboard as clip
 from .. import common as qc
 from .. import config
-from ..session_bus import Toast
+from ..session_bus import REPLY, Toast
 from .phone import _queue_push, launch_scrcpy
 
 _NOTIF_LOCK = threading.Lock()
 _NOTIF_RECENT: dict[str, float] = {}
 _NOTIF_SEEN_EVENTS: dict[str, float] = {}
-_NOTIF_TOASTS: dict[str, Toast] = {}
+_NOTIF_TOASTS: list[dict] = []  # popups that still listen for a click, oldest first
+_NOTIF_TOASTS_MAX = 12
+_TOAST_WAIT_S = 90.0
+_TOAST_WAIT_REPLY_S = 600.0  # with a text field inside: nobody should type into a dead popup
 _NOTIF_SEM = threading.BoundedSemaphore(16)
 _NOTIF_EVENT_TTL_S = 12 * 3600.0
 _NOTIF_EVENT_MAX = 400
@@ -369,36 +372,48 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
         source = f"HyprLink · {device_name}" if device_name else "HyprLink"
         buttons = [("default", "Open on PC")]
         hints = {"x-hyprlink-key": ref}
-        if can_reply:
-            buttons.append(("reply", reply_title.lstrip("↩↪ ").strip() or "Reply"))
-            hints.update({"x-hyprlink-reply-key": ref, "x-hyprlink-reply-app": app_name})
-        buttons += [(f"act_{act['index']}", act["title"]) for act in actions]
+        # Most important first: GNOME shows only three buttons.
         if otp:
             buttons.append(("copy", f"Copy code {otp}"))
+        if can_reply:
+            buttons.append((REPLY, reply_title.lstrip("↩↪ ").strip() or "Reply"))
+            hints.update({"x-hyprlink-reply-key": ref, "x-hyprlink-reply-app": app_name})
+        buttons += [(f"act_{act['index']}", act["title"]) for act in actions]
         buttons.append(("dismiss", "Dismiss on phone"))
         toast = Toast(header[:120], body[:460], app_name=source, icon="phone", actions=buttons, hints=hints)
+        popup = {"ref": ref, "toast": toast, "newest": True}
         with _NOTIF_LOCK:
-            outdated = [t for t in (_NOTIF_TOASTS.pop(ref, None),) if t is not None]
-            while len(_NOTIF_TOASTS) >= 12:
-                outdated.append(_NOTIF_TOASTS.pop(next(iter(_NOTIF_TOASTS))))
-            _NOTIF_TOASTS[ref] = toast
-        for old in outdated:
-            old.cancel()
+            older = [p for p in _NOTIF_TOASTS if p["ref"] == ref]
+            for p in older:
+                p["newest"] = False
+            # The next message of a chat must not cut off the reply to the one before. The title has
+            # to be the same: some apps use one notification for everybody who writes.
+            same_chat = [p for p in older if p["toast"].summary == toast.summary][-2:]
+            outdated = [p for p in older if not any(p is s for s in same_chat)]
+            alive = [p for p in _NOTIF_TOASTS if not any(p is o for o in outdated)]
+            excess = max(0, len(alive) + 1 - _NOTIF_TOASTS_MAX)
+            outdated += alive[:excess]
+            _NOTIF_TOASTS[:] = [*alive[excess:], popup]
+        for p in outdated:
+            p["toast"].cancel()
         try:
-            chosen = toast.wait(90) if toast.show() else ""
+            chosen = toast.wait(_TOAST_WAIT_REPLY_S if toast.inline_reply else _TOAST_WAIT_S) if toast.show() else ""
         finally:
             with _NOTIF_LOCK:
-                if _NOTIF_TOASTS.get(ref) is toast:
-                    _NOTIF_TOASTS.pop(ref, None)
+                _NOTIF_TOASTS[:] = [p for p in _NOTIF_TOASTS if p is not popup]
 
+        # The phone only knows the newest notification of this key. "Approve" on an older popup
+        # would approve something the user has not seen there.
+        if not popup["newest"] and (chosen == "dismiss" or chosen.startswith("act_")):
+            return
         if chosen in ("default", "open"):
             opened_exact = queue_phone_open(key, pkg, device_id=device_id)
             launch_scrcpy(pkg, app_name, open_via_phone=opened_exact)
         elif chosen == "copy" and otp:
             clip.write_clipboard(otp, record_history=False)
-            qc.notify("2FA code copied", "Verification code copied to clipboard.")
-        elif chosen == "reply" and can_reply:
-            reply_text = _prompt_reply_text(app_name, header)
+            qc.notify("Code copied", "Paste it where you sign in.")
+        elif chosen == REPLY and can_reply:
+            reply_text = toast.reply_text.strip() or _prompt_reply_text(app_name, header)
             if reply_text:
                 queue_phone_reply(key, reply_text, device_id=device_id)
                 qc.notify("Reply sent", f"To {app_name}: {reply_text[:120]}")
@@ -409,7 +424,7 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
                 return
             label = next((a["title"] for a in actions if a["index"] == idx), "Action")
             queue_phone_action(key, idx, device_id=device_id)
-            qc.notify(app_name, f"Triggered: {label}")
+            qc.notify(app_name, f"Sent to the phone: {label}")
         elif chosen == "dismiss":
             queue_phone_dismiss(key, device_id=device_id)
 
