@@ -15,10 +15,10 @@ Window {
     minimumHeight: height
     maximumHeight: height
     flags: Qt.Dialog | Qt.WindowStaysOnTopHint
-    title: "HyprLink Reply"
+    title: "HyprLink"
     color: Theme.surface
 
-    property string appName: "Phone"
+    property string appName: I18n.tr("Phone")
     property string headerText: ""
 
     function submitReply() {
@@ -45,13 +45,14 @@ Window {
         for (let i = 0; i < args.length; i++) {
             const a = String(args[i]);
             if (a.startsWith("--context-file=")) loadContext(a.slice(15));
+            else if (a.startsWith("--language=")) I18n.language = a.slice(11);
             else if (a.startsWith("--theme=")) {
                 try {
                     Theme.apply(JSON.parse(a.slice(8)));
                 } catch (e) {}
             }
         }
-        win.title = "Reply (" + appName + ")";
+        win.title = I18n.tr("Reply ({app})", { app: appName });
         replyField.focusInput();
     }
 
@@ -69,7 +70,7 @@ Window {
             Layout.fillWidth: true
             Layout.leftMargin: 4
             spacing: 2
-            UiText { Layout.fillWidth: true; text: "Reply"; title: true; size: 24 }
+            UiText { Layout.fillWidth: true; text: I18n.tr("Reply"); title: true; size: 24 }
             UiText { Layout.fillWidth: true; text: win.headerText || win.appName; muted: true; size: 14; wrapMode: Text.WordWrap; maximumLineCount: 2 }
         }
         RowLayout {
@@ -79,7 +80,7 @@ Window {
                 id: replyField
                 Layout.fillWidth: true
                 implicitHeight: 52
-                placeholder: "Your reply"
+                placeholder: I18n.tr("Your reply")
                 onAccepted: win.submitReply()
                 onCancelled: Qt.quit()
             }

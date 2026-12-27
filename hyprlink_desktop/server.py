@@ -25,6 +25,8 @@ from pathlib import Path
 from . import common as qc
 from . import config
 from . import desktop as desk
+from . import i18n
+from .i18n import tr
 from . import policy as pol
 from . import routes as _routes
 from . import security as sec
@@ -119,13 +121,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             fd = os.open(path, flags)
         except OSError:
-            self.send_json(404, {"ok": False, "error": "File not found"})
+            self.send_json(404, {"ok": False, "error": tr("This file is no longer available")})
             return
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 # FIFOs, sockets and device nodes are never served (hang / endless stream / info leak).
-                self.send_json(404, {"ok": False, "error": "File not found"})
+                self.send_json(404, {"ok": False, "error": tr("This file is no longer available")})
                 return
             os.set_blocking(fd, True)
             self.send_response(200)
@@ -163,7 +165,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             length = -1
         if length < 0 or length > limit:
             self.close_connection = True
-            self.send_json(413, {"ok": False, "error": "Request body too large"})
+            self.send_json(413, {"ok": False, "error": tr("This is too large to send")})
             return None
         if length == 0:
             return {}
@@ -175,6 +177,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _dispatch(self, method: str) -> None:
         self._headers_sent = False
+        i18n.use_request(self.headers.get("Accept-Language"))
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
         entry = ROUTES.get((method, parsed.path))
@@ -206,7 +209,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "ok": False,
                     "feature_disabled": True,
                     "module": route_policy.module,
-                    "error": f"Module '{route_policy.module}' is disabled on desktop.",
+                    "error": tr("{name} is turned off in HyprLink on the PC", name=tr(config.MODULE_NAMES.get(route_policy.module, route_policy.module))),
                 },
             )
             return
@@ -251,7 +254,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             if not self._headers_sent:
                 logger.debug("Unhandled route error on %s %s: %s", method, parsed.path, exc)
-                self.send_json(500, {"ok": False, "error": "Internal server error."})
+                self.send_json(500, {"ok": False, "error": tr("Something went wrong on the PC")})
             else:
                 self.close_connection = True
             return

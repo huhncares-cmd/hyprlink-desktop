@@ -99,7 +99,7 @@ flowchart LR
 
 1. **Cryptographic QR Pairing (Zero Linux Passwords)**: Click **Show QR code** (or **Pair another phone**) in `hyprlink gui` (or run `hyprlink pair qr`) to display a short-lived, single-use QR code containing the desktop's LAN addresses, single-use pairing token, and EC P-256 TLS certificate SHA-256 fingerprint. The Android app strictly pins the certificate before its first request (zero blind TOFU), generates independent Android Keystore keys, and verifies a matching 6-digit confirmation code approved on the desktop.
 2. **Two-Key Architecture & Individual Revocation**: Regular device sessions use a non-biometric **Device Key**, while Vault-protected features require a separate biometric-bound **Vault Key** with time-limited sessions. Revoking one device immediately invalidates every session and Vault permission of that device without affecting other paired devices.
-3. **Granular Vault Policy & Strict Vault ("Lock Everything")**: Configure Vault protection per module in **Settings → What the phone may do**, or switch on **Fingerprint for everything** (Strict Vault) to require biometric Vault authentication for every HyprLink endpoint, stream, live push, clipboard sync, and notification route without exception.
+3. **Granular Vault Policy & Strict Vault ("Lock Everything")**: Configure Vault protection per module in **Settings → Phone permissions**, or turn on **Always require fingerprint** (Strict Vault) to require biometric Vault authentication for every HyprLink endpoint, stream, live push, clipboard sync, and notification route without exception.
 4. **AI Assistant Safeguards**: System commands, memory writes, screen context, and screenshot access are all disabled by default and desktop-authoritative. Every AI-generated shell command requires explicit hash-bound user confirmation before execution.
 
 For full details on the threat model, protocol, and authorization pipeline, see [docs/SECURITY.md](docs/SECURITY.md).
@@ -122,7 +122,11 @@ The package ships prebuilt, root-owned `wl-clip-*` Wayland clipboard helpers in 
 
 ### Updates & compatibility
 
-Once a day the desktop app asks GitHub for the newest release of `hyprlink-desktop` and shows **Update available** in the Overview and the tray (*View*, *Later*, *Ignore this version*). If the [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) dotfiles are in use, it looks for their newest release as well. Only published releases count, not tags or commits. The check sends no identifiers, follows no redirects, installs nothing, and can be turned off in **Settings → Check for updates automatically**; then only **Check now** makes a request. A release that changes the pairing protocol or raises the minimum app version is marked as important (update desktop and app together) and can only be postponed. Paired phones report their app version, so the desktop also warns when a phone's app is too old.
+Once a day the desktop app asks GitHub for the newest release of `hyprlink-desktop` and shows it in the Overview and the tray (*View*, *Later*, *Ignore this version*). If the [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) dotfiles are in use, it looks for their newest release as well. Only published releases count, not tags or commits. The check sends no identifiers, follows no redirects, installs nothing, and can be turned off in **Settings → Check for updates automatically**; then only **Check now** makes a request. A release that changes the pairing protocol or raises the minimum app version is marked as important (update desktop and app together) and can only be postponed. Paired phones report their app version, so the desktop also warns when a phone's app is too old.
+
+### Language
+
+The desktop app, the tray menu and the notifications speak English and German. They follow the language of your system (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`); **Settings → Language** overrides it. Messages for a phone are sent in the language of its app. The command line and the logs are always English. German texts are in [`locale/de.json`](hyprlink_desktop/locale/de.json), with the English text as the key.
 
 ### Android App
 
@@ -161,6 +165,7 @@ When `config.json` is a symlink (as created by `stow`), HyprLink treats it as re
   "runtime_dir": "$XDG_RUNTIME_DIR/quickshell-ai",
   "hyprland_mode": "auto",
   "tray_icon": false,
+  "language": "auto",
   "calendar_agent": "$HOME/.config/quickshell/calendar-agent.py",
   "palette_path": "$HOME/.config/quickshell/palette.json",
   "theme_toggle": ["python3", "$HOME/.config/quickshell/theme-sync.py", "toggle"],

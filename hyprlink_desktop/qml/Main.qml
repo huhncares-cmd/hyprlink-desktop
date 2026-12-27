@@ -18,10 +18,10 @@ Window {
     property string currentPage: "overview"
     readonly property bool narrow: width < 860
     readonly property var pages: [
-        { id: "overview", icon: "smartphone", label: "Overview" },
-        { id: "clipboard", icon: "content_paste", label: "Clipboard" },
-        { id: "assistant", icon: "chat_bubble", label: "Assistant" },
-        { id: "settings", icon: "settings", label: "Settings" }
+        { id: "overview", icon: "smartphone", label: I18n.tr("Overview") },
+        { id: "clipboard", icon: "content_paste", label: I18n.tr("Clipboard") },
+        { id: "assistant", icon: "chat_bubble", label: I18n.tr("Assistant") },
+        { id: "settings", icon: "settings", label: I18n.tr("Settings") }
     ].filter(p => p.id === "clipboard" ? !Api.settings.modules || Api.settings.modules.clipboard !== false
         : p.id === "assistant" ? Api.aiEnabled : true)
 
@@ -70,13 +70,13 @@ Window {
 
     FileDialog {
         id: sendFileDialog
-        title: "Send a file to the phone"
+        title: I18n.tr("Send file to phone")
         onAccepted: Api.runAction("send_file", { path: String(selectedFile) })
     }
 
     FolderDialog {
         id: sharedDirDialog
-        title: "Folder for received files"
+        title: I18n.tr("Folder for received files")
         currentFolder: Api.settings.shared_dir ? ("file://" + Api.settings.shared_dir) : ""
         onAccepted: Api.runAction("set_shared_dir", { path: String(selectedFolder) })
     }
@@ -104,7 +104,7 @@ Window {
         Behavior on color { ColorAnimation { duration: 140 } }
 
         GridLayout {
-            anchors { fill: parent; leftMargin: win.narrow ? 4 : 18; rightMargin: win.narrow ? 4 : 14; topMargin: win.narrow ? 9 : 0; bottomMargin: win.narrow ? 7 : 0 }
+            anchors { fill: parent; leftMargin: win.narrow ? 2 : 18; rightMargin: win.narrow ? 2 : 14; topMargin: win.narrow ? 9 : 0; bottomMargin: win.narrow ? 7 : 0 }
             columns: win.narrow ? 1 : 3
             columnSpacing: 14
             rowSpacing: 2
@@ -146,12 +146,12 @@ Window {
         spacing: 0
 
         Rectangle {
-            Layout.preferredWidth: win.narrow ? 96 : 212
+            Layout.preferredWidth: win.narrow ? 124 : 220
             Layout.fillHeight: true
             color: Theme.containerLow
 
             ColumnLayout {
-                anchors { fill: parent; leftMargin: win.narrow ? 10 : 14; rightMargin: win.narrow ? 10 : 14; topMargin: 24; bottomMargin: 14 }
+                anchors { fill: parent; leftMargin: win.narrow ? 8 : 14; rightMargin: win.narrow ? 8 : 14; topMargin: 24; bottomMargin: 14 }
                 spacing: 4
 
                 UiText {

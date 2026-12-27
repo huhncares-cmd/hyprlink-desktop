@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import common as qc
+from ..i18n import tr
 
 CONFIRM_TIMEOUT = 60.0
 EXECUTION_GRACE_TTL = 30.0
@@ -171,10 +172,10 @@ def submit_command_decision(approval_id: str, cmd_sha256: str, *, approved: bool
     clean_hash = (cmd_sha256 or "").strip().lower()
     pend = pending_confirmation(clean_id) if clean_id else None
     if not pend or not clean_id or not hmac.compare_digest(str(pend.get("id") or ""), clean_id):
-        return {"ok": False, "error": "No matching pending command confirmation."}
+        return {"ok": False, "error": tr("This request is no longer active")}
     expected_hash = str(pend.get("sha256") or "").lower()
     if not clean_hash or not hmac.compare_digest(expected_hash, clean_hash):
-        return {"ok": False, "error": "Command digest mismatch — confirmation rejected."}
+        return {"ok": False, "error": tr("The command has changed and was not run")}
     decision = {
         "id": clean_id,
         "sha256": expected_hash,
@@ -190,7 +191,7 @@ def submit_command_decision(approval_id: str, cmd_sha256: str, *, approved: bool
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(decision, fh, ensure_ascii=False)
     except FileExistsError:
-        return {"ok": False, "error": "A decision has already been recorded for this command."}
+        return {"ok": False, "error": tr("This request was already answered")}
     return {"ok": True, "id": clean_id, "approved": parsed_approved}
 
 

@@ -25,7 +25,7 @@ ColumnLayout {
     Button {
         Layout.fillWidth: true
         implicitHeight: 48
-        text: "New chat"
+        text: I18n.tr("New chat")
         icon: "add"
         primary: true
         onClicked: {
@@ -33,7 +33,7 @@ ColumnLayout {
             Api.aiSessionAction("new", "", "");
         }
     }
-    TextField { Layout.fillWidth: true; icon: "search"; placeholder: "Search"; onEdited: (value) => panel.query = value }
+    TextField { Layout.fillWidth: true; icon: "search"; placeholder: I18n.tr("Search"); onEdited: (value) => panel.query = value }
 
     Item {
         Layout.fillWidth: true
@@ -56,8 +56,8 @@ ColumnLayout {
                 last: index === list.count - 1
                 interactive: !editing
                 selected: modelData.id === Api.aiSession.id && !editing
-                title: editing ? "" : modelData.title || "New chat"
-                subtitle: editing ? "" : (modelData.count || 0) + (modelData.count === 1 ? " message" : " messages")
+                title: editing ? "" : Api.chatTitle(modelData.title)
+                subtitle: editing ? "" : modelData.count === 1 ? I18n.tr("1 message") : I18n.tr("{n} messages", { n: modelData.count || 0 })
                 onClicked: {
                     panel.opened();
                     Api.aiSessionAction("switch", modelData.id, "");
@@ -68,7 +68,7 @@ ColumnLayout {
                     icon: "edit"
                     size: 30
                     ink: chat.ink
-                    hint: "Rename"
+                    hint: I18n.tr("Rename")
                     onClicked: { panel.draft = chat.modelData.title || ""; panel.renaming = chat.modelData.id; }
                 }
                 IconButton {
@@ -77,7 +77,7 @@ ColumnLayout {
                     size: 30
                     ink: chat.ink
                     danger: true
-                    hint: "Delete"
+                    hint: I18n.tr("Delete")
                     onClicked: Api.aiSessionAction("delete", chat.modelData.id, "")
                 }
                 TextField {

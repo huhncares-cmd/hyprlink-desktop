@@ -9,6 +9,8 @@ from pathlib import Path
 
 from .. import common as qc
 from .. import config
+from .. import i18n
+from ..i18n import tr
 from .. import policy as pol
 from .. import security as sec
 
@@ -103,10 +105,11 @@ def lan_ips() -> list[str]:
     ]
 
 
-def run_agent(args: list[str], timeout: int = 180, *, stdin_data: str | None = None) -> dict:
+def run_agent(args: list[str], timeout: int = 180, *, stdin_data: str | None = None, lang: str = "") -> dict:
     cmd = config.ai_agent_cmd()
+    lang = lang or i18n.language()
     if not cmd or not config.ai_enabled():
-        return {"ok": False, "ai_disabled": True, "error": "AI assistant is disabled."}
+        return {"ok": False, "ai_disabled": True, "error": tr("The assistant is turned off on the PC")}
     try:
         out = subprocess.run(
             [*cmd, *args],
@@ -114,14 +117,15 @@ def run_agent(args: list[str], timeout: int = 180, *, stdin_data: str | None = N
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=qc.wayland_env(),
+            # Its status texts appear where the question was asked.
+            env={**qc.wayland_env(), "HYPRLINK_LANGUAGE": lang},
         ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"ok": False, "error": f"AI agent error: {exc}"}
+        return {"ok": False, "error": tr("The assistant failed: {error}", error=exc)}
     try:
         return json.loads(out)
     except ValueError:
-        return {"ok": False, "error": "AI agent returned no data"}
+        return {"ok": False, "error": tr("The assistant didn't respond")}
 
 
 def public_ai_state(state: dict) -> dict:
@@ -135,7 +139,7 @@ def public_ai_state(state: dict) -> dict:
 
 
 def ai_disabled_response():
-    return 503, {"ok": False, "ai_disabled": True, "error": "AI assistant is disabled on the desktop."}
+    return 503, {"ok": False, "ai_disabled": True, "error": tr("The assistant is turned off on the PC")}
 
 
 def register_all() -> None:

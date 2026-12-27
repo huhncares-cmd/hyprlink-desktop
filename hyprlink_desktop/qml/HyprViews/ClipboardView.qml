@@ -15,8 +15,8 @@ ColumnLayout {
         const n = Number(bytes || 0);
         if (!n || n <= 0) return "";
         if (n < 1024) return n + " B";
-        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
-        return (n / (1024 * 1024)).toFixed(1) + " MB";
+        if (n < 1024 * 1024) return I18n.decimal(n / 1024, 1) + " KB";
+        return I18n.decimal(n / (1024 * 1024), 1) + " MB";
     }
 
     readonly property var filtered: {
@@ -32,15 +32,15 @@ ColumnLayout {
         Layout.topMargin: 24
         Layout.minimumHeight: 40
         spacing: 8
-        UiText { Layout.fillWidth: true; text: "Clipboard"; title: true; size: 30 }
-        Button { text: "Send to phone"; icon: "content_paste_go"; primary: true; implicitHeight: 46; onClicked: Api.runAction("send_clipboard") }
+        UiText { Layout.fillWidth: true; text: I18n.tr("Clipboard"); title: true; size: 30 }
+        Button { text: I18n.tr("Send to phone"); icon: "content_paste_go"; primary: true; implicitHeight: 46; onClicked: Api.runAction("send_clipboard") }
     }
     TextField {
         Layout.fillWidth: true
         Layout.leftMargin: root.side
         Layout.rightMargin: root.side
         icon: "search"
-        placeholder: "Search what you copied on the PC and the phone"
+        placeholder: I18n.tr("Search clipboard history")
         onEdited: (value) => root.query = value
     }
 
@@ -70,8 +70,8 @@ ColumnLayout {
                 first: index === 0
                 last: index === list.count - 1
                 interactive: isImage
-                title: isImage || isFile ? String(modelData.filename || modelData.text || "File") : String(modelData.text || "").replace(/\s+/g, " ").trim()
-                subtitle: [isImage ? "Picture" : isFile ? "File" : "Text", size, modelData.time].filter(Boolean).join(", ")
+                title: isImage || isFile ? String(modelData.filename || modelData.text || I18n.tr("File")) : String(modelData.text || "").replace(/\s+/g, " ").trim()
+                subtitle: [isImage ? I18n.tr("Image") : isFile ? I18n.tr("File") : I18n.tr("Text"), size, modelData.time].filter(Boolean).join(", ")
                 leading: Loader {
                     active: entry.isImage || entry.isFile
                     visible: active
@@ -86,8 +86,8 @@ ColumnLayout {
                     lightbox.open();
                 }
 
-                IconButton { icon: "content_copy"; iconSize: 20; hint: "Copy"; onClicked: Api.runAction("copy_text", entry.payload) }
-                IconButton { icon: "mobile_screen_share"; hint: "Send to the phone"; onClicked: Api.runAction("send_clip_item", entry.payload) }
+                IconButton { icon: "content_copy"; iconSize: 20; hint: I18n.tr("Copy"); onClicked: Api.runAction("copy_text", entry.payload) }
+                IconButton { icon: "mobile_screen_share"; hint: I18n.tr("Send to phone"); onClicked: Api.runAction("send_clip_item", entry.payload) }
             }
         }
         ScrollHandle { view: list; x: parent.width - width - 4 }
@@ -96,7 +96,7 @@ ColumnLayout {
             anchors.centerIn: parent
             visible: list.count === 0
             muted: true
-            text: root.query ? "Nothing found" : "What you copy shows up here"
+            text: root.query ? I18n.tr("No results") : I18n.tr("Copied items appear here")
         }
     }
 
@@ -117,8 +117,8 @@ ColumnLayout {
             Layout.leftMargin: 6
             spacing: 8
             UiText { Layout.fillWidth: true; text: root.preview.details || ""; muted: true; size: 14 }
-            Button { text: "Copy"; icon: "content_copy"; onClicked: Api.runAction("copy_text", root.preview.payload) }
-            Button { text: "Send to phone"; icon: "mobile_screen_share"; primary: true; onClicked: Api.runAction("send_clip_item", root.preview.payload) }
+            Button { text: I18n.tr("Copy"); icon: "content_copy"; onClicked: Api.runAction("copy_text", root.preview.payload) }
+            Button { text: I18n.tr("Send to phone"); icon: "mobile_screen_share"; primary: true; onClicked: Api.runAction("send_clip_item", root.preview.payload) }
         }
     }
 }

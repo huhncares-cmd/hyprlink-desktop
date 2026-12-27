@@ -69,13 +69,13 @@ ColumnLayout {
             width: Math.min(360, parent.width - 40)
             visible: Api.aiHistory.length === 0
             spacing: 6
-            UiText { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: "What can I do?"; title: true; size: 24 }
+            UiText { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: I18n.tr("How can I help?"); title: true; size: 24 }
             UiText {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 muted: true
-                text: "Ask about this PC, your files or your code. You find the same chats on your phone."
+                text: I18n.tr("Ask about this PC, your files or your code. Your chats are also available on your phone.")
             }
         }
     }
@@ -91,7 +91,7 @@ ColumnLayout {
             size: 19
             RotationAnimation on rotation { running: Api.aiBusy; loops: Animation.Infinite; from: 360; to: 0; duration: 1400 }
         }
-        UiText { Layout.fillWidth: true; text: Api.liveStatus || "Thinking"; muted: true; size: 14 }
+        UiText { Layout.fillWidth: true; text: Api.liveStatus || I18n.tr("Thinking…"); muted: true; size: 14 }
     }
 
     // ---- command approval: nothing runs without it -----------------------------------
@@ -101,7 +101,7 @@ ColumnLayout {
         Layout.rightMargin: panel.side
         GroupBox {
             base: Theme.containerHigh
-            UiText { Layout.fillWidth: true; text: (panel.confirmation && panel.confirmation.description) || "The assistant wants to run a command"; strong: true; wrapMode: Text.WordWrap }
+            UiText { Layout.fillWidth: true; text: (panel.confirmation && panel.confirmation.description) || I18n.tr("The assistant wants to run a command"); strong: true; wrapMode: Text.WordWrap }
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: command.implicitHeight + 24
@@ -136,8 +136,8 @@ ColumnLayout {
                 UiText { anchors.centerIn: parent; text: choice.label; strong: true; color: choice.primary ? Theme.textOnPrimary : Theme.text }
                 MouseArea { id: choiceArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: choice.clicked() }
             }
-            Choice { label: "Reject"; onClicked: panel.decide(false) }
-            Choice { label: "Run"; primary: true; onClicked: panel.decide(true) }
+            Choice { label: I18n.tr("Deny"); onClicked: panel.decide(false) }
+            Choice { label: I18n.tr("Run"); primary: true; onClicked: panel.decide(true) }
         }
     }
 
@@ -153,7 +153,7 @@ ColumnLayout {
         Layout.rightMargin: panel.side
         Layout.bottomMargin: 20
         spacing: 8
-        TextBox { id: input; Layout.fillWidth: true; submits: true; placeholder: "Message"; onSubmitted: panel.send() }
+        TextBox { id: input; Layout.fillWidth: true; submits: true; placeholder: I18n.tr("Message"); onSubmitted: panel.send() }
         IconButton {
             Layout.alignment: Qt.AlignBottom
             icon: Api.aiBusy ? "hourglass_empty" : "send"

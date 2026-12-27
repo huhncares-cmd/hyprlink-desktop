@@ -10,6 +10,7 @@ from . import ai_storage as store
 from . import common as qc
 from .ai import approval as ai_approval
 from .ai.oauth import get_oauth_status, oauth_path, refresh_oauth_token, run_oauth_pkce_login
+from .i18n import tr
 from .ai.parsing import (
     Turn,
     extract_reasoning_text,
@@ -80,8 +81,8 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
 
     ctx, image = "", None
     if cfg["screen_context"]:
-        turn.step("status", "Gathering desktop context", "Monitors, active window" + (", screenshot" if cfg["attach_screenshot"] else ""))
-        turn.emit("Capturing screen…")
+        turn.step("status", tr("Looked at your screen and windows") if cfg["attach_screenshot"] else tr("Looked at your windows"))
+        turn.emit(tr("Looking at your screen…"))
         ctx, image = gather_desktop_context(cfg["attach_screenshot"])
         user_entry["has_screen"] = bool(image)
         save_history(history)
@@ -91,13 +92,13 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
     try:
         if provider == "gemini_api":
             if not cfg["api_keys"]["gemini_api"]:
-                raise ValueError("No Gemini API key configured (open AI Settings).")
+                raise ValueError(tr("No Gemini API key saved. Add one in the assistant settings on the PC."))
             return run_gemini(turn, cfg["api_keys"]["gemini_api"], history, prompt, image, tools)
 
         if provider == "openai_oauth":
             oauth = get_oauth_status()
             if not oauth.get("connected"):
-                return turn.finish("Not connected to OpenAI yet. Sign in under AI Settings or select another provider with an API key.", ok=False)
+                return turn.finish(tr("You are not signed in to OpenAI. Sign in or select another provider in the assistant settings on the PC."), ok=False)
             if not oauth.get("api_key"):
                 return run_codex_oauth(turn, oauth, prompt, image, tools, history=history)
             url, key = "https://api.openai.com/v1/chat/completions", oauth["api_key"]
@@ -105,7 +106,7 @@ def send_chat_message(user_text: str, session_id: str = "") -> dict:
             base = "https://api.openai.com/v1" if provider == "openai_api" else cfg["base_url"].rstrip("/")
             key = cfg["api_keys"][provider]
             if not key and not store.is_local_provider_url(base):
-                raise ValueError(f"No API key configured for '{provider}' (open AI Settings).")
+                raise ValueError(tr("No API key saved. Add one in the assistant settings on the PC."))
             url = f"{base}/chat/completions"
         headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})}
         # Memory notes are untrusted data: keep them out of the privileged system role and send

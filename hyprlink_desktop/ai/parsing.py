@@ -10,6 +10,7 @@ from pathlib import Path
 from .. import common as qc
 from ..ai_storage import active_session_id, save_history, save_memory_entry
 from . import approval as ai_approval
+from ..i18n import tr
 from .tools import execute_system_command
 
 SEP = "\n\n---\n\n"
@@ -232,7 +233,7 @@ class Turn:
         text, thinking = split_thinking(raw)
         text, title = strip_title(text)
         self.title = self.title or title
-        self.add_thinking(thinking, f"{self.model} · Thinking")
+        self.add_thinking(thinking, tr("Reasoning"))
         calls: list[tuple[str, dict]] = []
         if parse_tools:
             text = self._memory_directives(text)
@@ -264,14 +265,14 @@ class Turn:
     def _record_blocked_memory(self, title: str) -> None:
         self.actions.append(
             {
-                "description": f"Blocked memory write: {title}",
+                "description": tr("Note not saved: {title}", title=title),
                 "command": f"save_memory {title}",
-                "output": "AI memory writes are disabled in Desktop AI Settings.",
+                "output": tr("The assistant may not save notes. Allow it with the Memory button."),
                 "status": "blocked",
             }
         )
-        self.step("memory", f"Blocked memory write: {title}", "Enable 'Memory Writes' in Desktop AI Settings to allow.")
-        self.emit("Blocked unauthorized memory write")
+        self.step("memory", tr("Note not saved: {title}", title=title), tr("The assistant may not save notes. Allow it with the Memory button."))
+        self.emit(tr("Note not saved"))
 
     def save_memory(self, title: str, content: str) -> dict:
         if not self.allow_memory_writes:
@@ -284,39 +285,39 @@ class Turn:
         # CRLF from Windows-edited notes would otherwise trip the CR guard of the approval overlay.
         bounded_content = ai_approval.normalize_newlines(content)[:32768]
         if target.exists() or target.is_symlink():
-            cmd_desc = f"Overwrite memory ~/ai-memory/{fname}"
+            cmd_desc = tr("Replace the note {name}", name=fname)
             cmd_preview = f"save_memory --overwrite {fname}\n{bounded_content}"
 
             def _on_pending(pend: dict | None) -> None:
                 self.pending_confirmation = pend
-                self.emit(f"Confirm overwrite: {fname}" if pend else f"Resuming: {fname}")
+                self.emit(tr("Waiting for your approval…") if pend else tr("Continuing…"))
 
             proof, outcome = ai_approval.request_command_approval(cmd_preview, cmd_desc, on_update=_on_pending)
             if proof is None or not ai_approval.consume_proof(cmd_preview, proof):
                 msg = f"Overwrite of ~/ai-memory/{fname} {outcome} by user."
                 self.actions.append(
                     {
-                        "description": f"Skipped overwrite: ~/ai-memory/{fname}",
+                        "description": tr("Note not replaced: {name}", name=fname),
                         "command": f"save_memory {fname}",
                         "output": msg,
                         "status": "rejected" if outcome in ("rejected", "blocked_unsafe") else "timeout",
                     }
                 )
-                self.step("memory", f"Overwrite {outcome}: {fname}", msg)
-                self.emit(f"Memory overwrite {outcome}")
+                self.step("memory", tr("Note not replaced: {name}", name=fname))
+                self.emit(tr("Note not replaced: {name}", name=fname))
                 return {"ok": False, "blocked": True, "error": msg}
 
         saved = save_memory_entry(title, bounded_content)
         self.actions.append(
             {
-                "description": f"Saved: ~/ai-memory/{saved['filename']}",
+                "description": tr("Note saved: {name}", name=saved["filename"]),
                 "command": f"save_memory {saved['filename']}",
                 "output": saved["content"][:400],
                 "status": "saved",
             }
         )
-        self.step("memory", f"Saved ~/ai-memory/{saved['filename']}", saved["content"][:200])
-        self.emit(f"Saved: {saved['filename']}")
+        self.step("memory", tr("Note saved: {name}", name=saved["filename"]), saved["content"][:200])
+        self.emit(tr("Note saved: {name}", name=saved["filename"]))
         return saved
 
     def run_command(self, description: str, command: str) -> tuple[str, int]:
@@ -325,45 +326,45 @@ class Turn:
             action = {
                 "description": desc,
                 "command": command,
-                "output": "System commands are disabled in Desktop AI Settings.",
+                "output": tr("The assistant may not run commands. Allow it with the Terminal button."),
                 "status": "blocked",
             }
             self.actions.append(action)
-            self.step("command", f"Blocked: {desc}", "System commands are disabled.")
-            self.emit("Command blocked (system actions disabled)")
+            self.step("command", tr("Blocked: {name}", name=desc))
+            self.emit(tr("Blocked: {name}", name=desc))
             return "System commands are disabled on the desktop.", 126
 
         action = {"description": desc, "command": command, "output": "", "status": "awaiting_confirmation"}
         self.actions.append(action)
-        self.step("confirm", f"Confirm: {desc}", f"$ {command}")
+        self.step("confirm", tr("Asked for approval: {name}", name=desc), f"$ {command}")
 
         def _on_pending(pend: dict | None) -> None:
             self.pending_confirmation = pend
-            self.emit(f"Waiting for confirmation: {desc}" if pend else f"Resuming: {desc}")
+            self.emit(tr("Waiting for your approval…") if pend else tr("Continuing…"))
 
         proof, outcome = ai_approval.request_command_approval(command, desc, on_update=_on_pending)
         if proof is None:
             if outcome == "blocked_unsafe":
                 msg = "Command blocked: contains unsafe escape, control, or Bidi characters."
-                status = "blocked"
+                shown, status = tr("Blocked, because the command contains hidden characters"), "blocked"
             elif outcome == "rejected":
                 msg = "Command rejected by user."
-                status = "rejected"
+                shown, status = tr("You denied this command"), "rejected"
             else:
                 msg = "Command confirmation timed out (not executed)."
-                status = "timeout"
-            action.update(output=msg, status=status)
-            self.step("command", f"Not executed ({action['status']}): {desc}", msg)
-            self.emit(f"{desc} – {action['status']}")
+                shown, status = tr("Not run, there was no answer in time"), "timeout"
+            action.update(output=shown, status=status)
+            self.step("command", tr("Not run: {name}", name=desc), shown)
+            self.emit(tr("Not run: {name}", name=desc))
             return msg, 126
 
         action["status"] = "running"
-        self.step("command", f"Running: {desc}", f"$ {command}")
-        self.emit(f"Running: {desc}")
+        self.step("command", tr("Running: {name}", name=desc), f"$ {command}")
+        self.emit(tr("Running: {name}", name=desc))
         output, code = execute_system_command(command, approval=proof)
         action.update(output=output[:600], status="ok" if code == 0 else f"exit {code}")
-        self.step("command", f"Done: {desc} ({action['status']})", output[:220])
-        self.emit(f"{desc} – {action['status']}")
+        self.step("command", tr("Done: {name}", name=desc) if code == 0 else tr("Failed with code {n}: {name}", n=code, name=desc), output[:220])
+        self.emit(tr("Done: {name}", name=desc) if code == 0 else tr("Failed with code {n}: {name}", n=code, name=desc))
         return output, code
 
     def finish(self, text: str | None = None, ok: bool = True) -> dict:

@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 from .. import common as qc
+from ..i18n import tr
 from .oauth import refresh_oauth_token
 from .parsing import Turn, extract_reasoning_text, split_thinking
 from .tools import codex_tools, gemini_tools, system_prompt, tools_spec
@@ -72,7 +73,7 @@ def http_post_json(url: str, headers: dict, payload: dict, timeout: int = 45) ->
         with exc:
             return int(exc.code), exc.read(_MAX_ERR_BYTES).decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        raise RuntimeError(f"Network error: {exc}") from exc
+        raise RuntimeError(tr("Network error: {error}", error=exc)) from exc
 
 
 # Backwards-compatible export name
@@ -95,7 +96,7 @@ def stream_chat_completion(url: str, headers: dict, payload: dict, turn: Turn) -
         with exc:
             return int(exc.code), exc.read(_MAX_ERR_BYTES).decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        raise RuntimeError(f"Network error: {exc}") from exc
+        raise RuntimeError(tr("Network error: {error}", error=exc)) from exc
 
     with resp_cm as resp:
         for raw in resp:
@@ -141,7 +142,7 @@ def stream_chat_completion(url: str, headers: dict, payload: dict, turn: Turn) -
                 last_emit = time.time()
                 visible, inline_think = split_thinking("".join(content))
                 thinking = "\n\n".join(p for p in ("".join(reasoning).strip(), inline_think) if p)
-                turn.emit(f"{turn.model} writing…" if visible else f"{turn.model} thinking…", visible, thinking)
+                turn.emit(tr("Writing…") if visible else tr("Thinking…"), visible, thinking)
 
     if not saw_sse and other:
         try:
@@ -205,17 +206,17 @@ def _execute_tool(turn: Turn, name: str, args: dict) -> str:
 def run_openai_compatible(turn: Turn, url: str, headers: dict, messages: list, tools: bool) -> dict:
     for round_no in range(5):
         final_round = round_no == 4
-        turn.step("status", f"{turn.model} · Request" if round_no == 0 else f"{turn.model} · Evaluating results")
-        turn.emit(f"Sending to {turn.model}…" if round_no == 0 else f"{turn.model} evaluating results…")
+        turn.step("status", tr("Sent to {model}", model=turn.model) if round_no == 0 else tr("{model} read the results", model=turn.model))
+        turn.emit(tr("Waiting for {model}…", model=turn.model) if round_no == 0 else tr("{model} is reading the results…", model=turn.model))
         resp = chat_completion(url, headers, turn.model, messages, tools and not final_round, turn)
         used_native = bool(resp.get("_used_native_tools"))
         msg = (resp.get("choices") or [{}])[0].get("message") or {}
-        turn.add_thinking(extract_reasoning_text(msg), f"{turn.model} · Reasoning")
+        turn.add_thinking(extract_reasoning_text(msg), tr("Reasoning"))
         calls = msg.get("tool_calls") or []
         raw_content = msg.get("content") or ""
 
         if calls and not final_round:
-            turn.add_text_with_tools(raw_content, "Intermediate result", parse_tools=False, keep_text_if_tools=False)
+            turn.add_text_with_tools(raw_content, tr("Interim answer"), parse_tools=False, keep_text_if_tools=False)
             messages.append(msg)
             for call in calls:
                 fn = call.get("function") or {}
@@ -230,7 +231,7 @@ def run_openai_compatible(turn: Turn, url: str, headers: dict, messages: list, t
         allow_fallback_parse = tools and not used_native and not final_round
         _, text_calls = turn.add_text_with_tools(
             raw_content,
-            "Response",
+            tr("Answer"),
             parse_tools=allow_fallback_parse,
             keep_text_if_tools=not allow_fallback_parse,
         )
@@ -287,8 +288,8 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
                 payload["tools"] = gtools
         resp, last_err = None, ""
         for model in candidates:
-            turn.step("status", f"{model} · Round {round_no + 1}")
-            turn.emit(f"Sending to {model}…")
+            turn.step("status", tr("Sent to {model}", model=model) if round_no == 0 else tr("{model} read the results", model=model))
+            turn.emit(tr("Waiting for {model}…", model=model) if round_no == 0 else tr("{model} is reading the results…", model=model))
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             try:
                 code, body = http_post_json(url, gem_headers, payload, timeout=45)
@@ -315,21 +316,21 @@ def run_gemini(turn: Turn, api_key: str, history: list, prompt: str, image: str 
                 break
         if not resp:
             if turn.actions:
-                return turn.finish((turn.text + "\n\n" if turn.text else "") + "Commands executed (summary skipped due to API error).")
+                return turn.finish((turn.text + "\n\n" if turn.text else "") + tr("The commands were run, but the model did not send a summary."))
             if search and "HTTP 429" in last_err:
-                raise RuntimeError("Google Search grounding quota exhausted (HTTP 429): https://ai.dev/rate-limit")
-            raise RuntimeError(last_err or "Gemini API did not respond")
+                raise RuntimeError(tr("The Google Search limit is used up: https://ai.dev/rate-limit"))
+            raise RuntimeError(last_err or tr("Gemini didn't respond"))
 
         cand = (resp.get("candidates") or [{}])[0]
         content = cand.get("content") or {}
         parts = content.get("parts") or []
-        turn.add_thinking("\n".join(p.get("text", "") for p in parts if p.get("thought")), f"{candidates[0]} · Thinking")
+        turn.add_thinking("\n".join(p.get("text", "") for p in parts if p.get("thought")), tr("Reasoning"))
         calls = [p["functionCall"] for p in parts if "functionCall" in p]
         raw_text = "\n".join(p.get("text", "") for p in parts if p.get("text") and not p.get("thought"))
         allow_fallback_parse = search and tools and not calls and not final_round
         _, text_calls = turn.add_text_with_tools(
             raw_text,
-            f"Round {round_no + 1}",
+            tr("Interim answer"),
             parse_tools=allow_fallback_parse,
             keep_text_if_tools=not allow_fallback_parse,
         )
@@ -471,7 +472,7 @@ def call_codex(
                             last_emit = time.time()
                             visible, inline_think = split_thinking("".join(deltas))
                             thinking = "\n\n".join(p for p in ("".join(reasoning_parts).strip(), inline_think) if p)
-                            turn.emit(f"Codex ({cand}) writing…" if visible else f"Codex ({cand}) thinking…", visible, thinking)
+                            turn.emit(tr("Writing…") if visible else tr("Thinking…"), visible, thinking)
             except urllib.error.HTTPError as exc:
                 with exc:
                     err_text = exc.read(_MAX_ERR_BYTES).decode("utf-8", errors="replace")
@@ -479,7 +480,7 @@ def call_codex(
                     raise PermissionError(err_text[:300]) from exc
                 raw_other.append(err_text)
             except (urllib.error.URLError, OSError, TimeoutError) as exc:
-                last_err = RuntimeError(f"Network error: {exc}")
+                last_err = RuntimeError(tr("Network error: {error}", error=exc))
                 continue
 
             if deltas or final_text or func_calls:
@@ -506,7 +507,7 @@ def call_codex(
                 break
     if last_err:
         raise last_err
-    return {"text": "(No response from Codex endpoint)", "reasoning": "", "tool_calls": [], "used_native_tools": False}
+    return {"text": tr("The model didn't send an answer."), "reasoning": "", "tool_calls": [], "used_native_tools": False}
 
 
 def run_codex_oauth(
@@ -532,22 +533,22 @@ def run_codex_oauth(
 
     for round_no in range(5):
         final_round = round_no == 4
-        turn.step("status", f"Codex ({turn.model}) · Round {round_no + 1}")
-        turn.emit(f"Codex ({turn.model}) · Round {round_no + 1}…")
+        turn.step("status", tr("Sent to {model}", model=turn.model) if round_no == 0 else tr("{model} read the results", model=turn.model))
+        turn.emit(tr("Waiting for {model}…", model=turn.model) if round_no == 0 else tr("{model} is reading the results…", model=turn.model))
         try:
             res = call_codex(token, oauth.get("account_id", ""), turn.model, input_items, turn, tools=tools and not final_round)
         except PermissionError:
             token = refresh_oauth_token(oauth.get("refresh_token") or "") or ""
             if not token:
-                raise RuntimeError("OpenAI sign-in expired – please sign in again in Settings.")
+                raise RuntimeError(tr("Your OpenAI sign-in has expired. Sign in again on the PC."))
             res = call_codex(token, oauth.get("account_id", ""), turn.model, input_items, turn, tools=tools and not final_round)
 
-        turn.add_thinking(res.get("reasoning") or "", f"Codex ({turn.model}) · Thinking")
+        turn.add_thinking(res.get("reasoning") or "", tr("Reasoning"))
         native_calls = res.get("tool_calls") or []
         raw_text = res.get("text") or ""
 
         if native_calls and not final_round:
-            turn.add_text_with_tools(raw_text, f"Round {round_no + 1}", parse_tools=False, keep_text_if_tools=False)
+            turn.add_text_with_tools(raw_text, tr("Interim answer"), parse_tools=False, keep_text_if_tools=False)
             for fc in native_calls[:5]:
                 call_id = fc.get("call_id") or fc.get("id") or f"call_{round_no}"
                 fname = str(fc.get("name") or "")
@@ -563,7 +564,7 @@ def run_codex_oauth(
         allow_fallback_parse = tools and not res.get("used_native_tools") and not final_round
         _, text_calls = turn.add_text_with_tools(
             raw_text,
-            f"Round {round_no + 1}",
+            tr("Interim answer"),
             parse_tools=allow_fallback_parse,
             keep_text_if_tools=not allow_fallback_parse,
         )

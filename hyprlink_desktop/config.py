@@ -341,6 +341,24 @@ DEFAULT_MODULES: dict[str, bool] = {
     "ai": False,
 }
 
+# What people see instead of the id, translated with i18n.tr().
+MODULE_NAMES: dict[str, str] = {
+    "trackpad": "Trackpad",
+    "keyboard": "Keyboard",
+    "macropad": "Macros",
+    "workspaces": "Workspaces",
+    "media": "Sound and display",
+    "clipboard": "Clipboard",
+    "files": "Files",
+    "terminal": "Terminal",
+    "screen": "Live view",
+    "windows": "Windows and system",
+    "quick_actions": "Quick actions",
+    "scrcpy": "Phone screen",
+    "notifications": "Notifications",
+    "ai": "Assistant",
+}
+
 DEFAULT_VAULT_MODULES: dict[str, bool] = {
     "trackpad": False,
     "keyboard": False,
@@ -535,7 +553,9 @@ def set_bind_host(host: str) -> tuple[bool, str]:
     try:
         ipaddress.ip_address(clean)
     except ValueError:
-        return False, "Enter a valid IPv4 or IPv6 address (e.g. 0.0.0.0, 127.0.0.1, or a Tailscale IP)"
+        from .i18n import tr  # i18n reads this module
+
+        return False, tr("Enter a valid IP address, for example 192.168.1.20")
     save_user_config({"host": clean})
     return True, clean
 

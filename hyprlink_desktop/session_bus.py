@@ -14,6 +14,7 @@ import subprocess
 import threading
 
 from . import common as qc
+from .i18n import tr_pc
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ class Toast:
         if label is None or _INLINE_REPLY not in capabilities or "x-hyprlink-reply-key" in capabilities:
             return
         self.inline_reply = True
-        self.hints["x-kde-reply-placeholder-text"] = "Write a reply"
+        self.hints["x-kde-reply-placeholder-text"] = tr_pc("Your reply")
         try:
             always_drawn = self._call("GetServerInformation").unpack()[0] == "Plasma"
         except _gi()[1].Error:

@@ -7,8 +7,8 @@ import HyprUi
 Page {
     id: panel
     signal closed()
-    title: "Assistant settings"
-    actions: Button { text: "Back to chat"; icon: "arrow_back"; onClicked: panel.closed() }
+    title: I18n.tr("Assistant settings")
+    actions: Button { text: I18n.tr("Back to chat"); icon: "arrow_back"; onClicked: panel.closed() }
 
     readonly property string provider: Api.aiConfig.provider || "openai_oauth"
     readonly property var savedKeys: Api.aiConfig.api_keys_set || ({})
@@ -20,13 +20,13 @@ Page {
         if (customKey.text.trim()) keys.custom = customKey.text.trim();
         const patch = { base_url: customUrl.text.trim() };
         if (Object.keys(keys).length > 0) patch.api_keys = keys;
-        Api.saveAiConfig(patch, "Saved");
+        Api.saveAiConfig(patch, I18n.tr("Saved"));
         openaiKey.text = "";
         geminiKey.text = "";
         customKey.text = "";
     }
 
-    Heading { title: "Provider" }
+    Heading { title: I18n.tr("Provider") }
     Segmented {
         segmentHeight: 48
         base: Theme.container
@@ -35,7 +35,7 @@ Page {
             { value: "openai_oauth", label: "ChatGPT" },
             { value: "openai_api", label: "OpenAI" },
             { value: "gemini_api", label: "Gemini" },
-            { value: "custom", label: "Your own" }
+            { value: "custom", label: I18n.tr("Custom") }
         ]
         onPicked: (value) => Api.saveAiConfig({ provider: value }, "")
     }
@@ -44,7 +44,7 @@ Page {
         property bool saved: false
         Layout.fillWidth: true
         password: true
-        placeholder: saved ? "Saved. Enter a new key to replace it." : "API key"
+        placeholder: saved ? I18n.tr("Saved. Enter a new key to replace it.") : I18n.tr("API key")
         onAccepted: panel.saveKeys()
     }
 
@@ -52,11 +52,11 @@ Page {
         Layout.topMargin: 6
         ListItem {
             visible: panel.provider === "openai_oauth"
-            title: Api.aiOauth.connected ? "Signed in" : "Sign in with your ChatGPT account"
-            subtitle: Api.aiOauth.connected ? (Api.aiOauth.email || "OpenAI") + (Api.aiOauth.plan ? ", " + Api.aiOauth.plan : "") : "Opens your browser. HyprLink never sees your password."
+            title: Api.aiOauth.connected ? I18n.tr("Signed in") : I18n.tr("Sign in with ChatGPT")
+            subtitle: Api.aiOauth.connected ? (Api.aiOauth.email || "OpenAI") + (Api.aiOauth.plan ? ", " + Api.aiOauth.plan : "") : I18n.tr("Opens your browser. HyprLink never sees your password.")
             subtitleLines: 2
             Button {
-                text: Api.oauthBusy ? "Waiting for the browser" : Api.aiOauth.connected ? "Sign in again" : "Sign in"
+                text: Api.oauthBusy ? I18n.tr("Waiting for the browser…") : Api.aiOauth.connected ? I18n.tr("Sign in again") : I18n.tr("Sign in")
                 primary: !Api.aiOauth.connected
                 busy: Api.oauthBusy
                 onClicked: Api.startOpenAiOAuth()
@@ -72,22 +72,22 @@ Page {
         }
         GroupBox {
             visible: panel.provider === "custom"
-            UiText { Layout.fillWidth: true; text: "Any server that speaks the OpenAI API, for example Ollama, LM Studio or OpenRouter."; muted: true; size: 14; wrapMode: Text.WordWrap }
+            UiText { Layout.fillWidth: true; text: I18n.tr("Works with any OpenAI-compatible server, such as Ollama, LM Studio or OpenRouter."); muted: true; size: 14; wrapMode: Text.WordWrap }
             TextField { id: customUrl; Layout.fillWidth: true; mono: true; text: Api.aiConfig.base_url || "https://api.openai.com/v1"; placeholder: "http://localhost:11434/v1"; onAccepted: panel.saveKeys() }
-            KeyField { id: customKey; saved: Boolean(panel.savedKeys.custom); placeholder: saved ? "Saved. Enter a new key to replace it." : "API key, if the server needs one" }
+            KeyField { id: customKey; saved: Boolean(panel.savedKeys.custom); placeholder: saved ? I18n.tr("Saved. Enter a new key to replace it.") : I18n.tr("API key (optional)") }
         }
         ListItem {
             visible: panel.provider !== "openai_oauth"
-            title: "Keys stay on this PC"
-            subtitle: "Only your user account can read the file they are saved in."
+            title: I18n.tr("Keys are stored on this PC")
+            subtitle: I18n.tr("Only your user account can read them")
             subtitleLines: 2
-            Button { text: "Save"; primary: true; onClicked: panel.saveKeys() }
+            Button { text: I18n.tr("Save"); primary: true; onClicked: panel.saveKeys() }
         }
     }
 
     Heading {
-        title: "Model"
-        IconButton { icon: "refresh"; size: 34; hint: "Load the list again"; onClicked: Api.refreshAiModels() }
+        title: I18n.tr("Model")
+        IconButton { icon: "refresh"; size: 34; hint: I18n.tr("Refresh list"); onClicked: Api.refreshAiModels() }
     }
     Group {
         Repeater {
@@ -103,7 +103,7 @@ Page {
         }
         GroupBox {
             visible: (Api.aiModels[panel.provider] || []).length === 0
-            UiText { Layout.fillWidth: true; text: "No models yet. Sign in or save a key, then load the list."; muted: true; size: 14; wrapMode: Text.WordWrap }
+            UiText { Layout.fillWidth: true; text: I18n.tr("No models yet. Sign in or save an API key, then refresh the list."); muted: true; size: 14; wrapMode: Text.WordWrap }
         }
     }
 }

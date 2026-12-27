@@ -17,6 +17,7 @@ from .. import desktop as desk
 from .. import policy as pol
 from .. import security as sec
 from . import MEDIA_ACTION_ALIASES, Request, chat_busy, route
+from ..i18n import tr
 
 
 @route("GET", "/api/v1/theme", access="device", capability="theme.read")
@@ -62,7 +63,7 @@ def media_wait(r: Request):
         is_authorized=lambda: pol.is_stream_authorized(r.auth, r.policy),
     )
     if res.get("revoked"):
-        return 401, {"ok": False, "error": "Session or Vault authorization revoked."}
+        return 401, {"ok": False, "error": tr("This phone is no longer signed in")}
     return res
 
 
@@ -216,7 +217,7 @@ def window_action(r: Request):
     action = str(r.b("action") or "")
     if action == "kill_process":
         if not r.auth.vault_unlocked:
-            return 403, {"ok": False, "requires_2fa": True, "requires_vault": True, "error": "Vault is locked."}
+            return 403, {"ok": False, "requires_2fa": True, "requires_vault": True, "error": tr("Locked. Unlock with your fingerprint first.")}
         try:
             pid = int(r.b("pid") or 0)
         except (TypeError, ValueError):
@@ -232,7 +233,7 @@ def window_action(r: Request):
                 return 400, {"ok": False, "error": "Invalid PID"}
             if is_protected_process(pid):
                 sec.audit(r.ip, "KILL_PROCESS_BLOCKED", str(pid))
-                return 403, {"ok": False, "error": "This process is protected and cannot be terminated remotely."}
+                return 403, {"ok": False, "error": tr("This program can't be quit from the phone")}
             sig = signal.SIGKILL if r.b("force") else signal.SIGTERM
             if pidfd >= 0:
                 signal.pidfd_send_signal(pidfd, sig)
@@ -251,7 +252,7 @@ def window_action(r: Request):
         except (TypeError, ValueError):
             return 400, {"ok": False, "error": "Invalid workspace"}
         if not desk.window_action(action, str(r.b("address") or ""), ws):
-            return 400, {"ok": False, "error": f"Window action failed: {action}"}
+            return 400, {"ok": False, "error": tr("Couldn't change the window")}
     time.sleep(0.1)
     return {"ok": True, "action": action, "windows": desk.hypr_windows(), "processes": desk.top_processes(include_args=r.auth.vault_unlocked)}
 
@@ -269,7 +270,7 @@ def screenshot(r: Request):
         scale, quality = 1.0, 75
     data = desk.screenshot_jpeg(scale, quality, r.q("output")[:32] or None)
     if not data:
-        return 500, {"ok": False, "error": "Screenshot failed"}
+        return 500, {"ok": False, "error": tr("Couldn't capture the screen")}
     r.h.send_bytes(200, data, "image/jpeg")
 
 
@@ -355,7 +356,7 @@ def audio_stream(r: Request):
 
     proc = desk.start_desktop_audio_stream(rate=rate, channels=channels)
     if not proc or not proc.stdout:
-        return 503, {"ok": False, "error": "PipeWire audio capture unavailable"}
+        return 503, {"ok": False, "error": tr("PC audio is not available")}
 
     h = r.h
     h.close_connection = True

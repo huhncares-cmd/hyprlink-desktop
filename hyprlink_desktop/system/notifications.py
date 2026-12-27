@@ -15,6 +15,8 @@ from pathlib import Path
 from .. import clipboard as clip
 from .. import common as qc
 from .. import config
+from .. import i18n
+from ..i18n import tr_pc
 from ..session_bus import REPLY, Toast
 from .phone import _queue_push, launch_scrcpy
 
@@ -218,6 +220,7 @@ def _prompt_reply_text(app_name: str, header: str) -> str:
             str(reply_qml),
             "--",
             f"--context-file={context_file}",
+            f"--language={i18n.pc_language()}",
             f"--theme={json.dumps(theme_mod.resolve_theme(), separators=(',', ':'))}",
         ]
         try:
@@ -235,13 +238,13 @@ def _prompt_reply_text(app_name: str, header: str) -> str:
             context_file.unlink(missing_ok=True)
     # These dialogs only take their text as arguments, so they show the app name but not the sender.
     if shutil.which("rofi"):
-        res = qc.run(["rofi", "-dmenu", "-p", f"Reply ({app_name})", "-lines", "0"], input="", timeout=120)
+        res = qc.run(["rofi", "-dmenu", "-p", tr_pc("Reply ({app})", app=app_name), "-lines", "0"], input="", timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     if shutil.which("kdialog"):
-        res = qc.run(["kdialog", "--title", f"Reply ({app_name})", "--inputbox", "Reply"], timeout=120)
+        res = qc.run(["kdialog", "--title", tr_pc("Reply ({app})", app=app_name), "--inputbox", tr_pc("Reply")], timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     if shutil.which("zenity"):
-        res = qc.run(["zenity", "--entry", "--no-markup", f"--title=Reply ({app_name})", "--text=Reply"], timeout=120)
+        res = qc.run(["zenity", "--entry", "--no-markup", "--title=" + tr_pc("Reply ({app})", app=app_name), "--text=" + tr_pc("Reply")], timeout=120)
         return res.stdout.strip() if res and res.returncode == 0 else ""
     return ""
 
@@ -264,7 +267,7 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
     title = _clean_text(payload.get("title"), 160)
     text = _clean_text(payload.get("text"), 600)
     can_reply = bool(payload.get("can_reply", False))
-    reply_title = _clean_text(payload.get("reply_title") or "Reply", 40) or "Reply"
+    reply_title = _clean_text(payload.get("reply_title"), 40) or tr_pc("Reply")
     otp = _clean_otp(payload.get("otp")) or extract_otp(title, text)
     raw_actions = payload.get("actions") if isinstance(payload.get("actions"), list) else []
     actions: list[dict] = []
@@ -366,20 +369,20 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
         header = f"{app_name}: {title}" if title and title.lower() != app_name.lower() else (title or app_name)
         body = text or title
         if otp:
-            body = f"{body}\n2FA Code: {otp}"
+            body = f"{body}\n{tr_pc('Code: {code}', code=otp)}"
 
         # The app name is the small top line in most notification daemons (and in Quickshell).
         source = f"HyprLink · {device_name}" if device_name else "HyprLink"
-        buttons = [("default", "Open on PC")]
+        buttons = [("default", tr_pc("Open on PC"))]
         hints = {"x-hyprlink-key": ref}
         # Most important first: GNOME shows only three buttons.
         if otp:
-            buttons.append(("copy", f"Copy code {otp}"))
+            buttons.append(("copy", tr_pc("Copy code {code}", code=otp)))
         if can_reply:
-            buttons.append((REPLY, reply_title.lstrip("↩↪ ").strip() or "Reply"))
+            buttons.append((REPLY, reply_title.lstrip("↩↪ ").strip() or tr_pc("Reply")))
             hints.update({"x-hyprlink-reply-key": ref, "x-hyprlink-reply-app": app_name})
         buttons += [(f"act_{act['index']}", act["title"]) for act in actions]
-        buttons.append(("dismiss", "Dismiss on phone"))
+        buttons.append(("dismiss", tr_pc("Dismiss on phone")))
         toast = Toast(header[:120], body[:460], app_name=source, icon="phone", actions=buttons, hints=hints)
         popup = {"ref": ref, "toast": toast, "newest": True}
         with _NOTIF_LOCK:
@@ -411,20 +414,20 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
             launch_scrcpy(pkg, app_name, open_via_phone=opened_exact)
         elif chosen == "copy" and otp:
             clip.write_clipboard(otp, record_history=False)
-            qc.notify("Code copied", "Paste it where you sign in.")
+            qc.notify(tr_pc("Code copied"), tr_pc("You can now paste it"))
         elif chosen == REPLY and can_reply:
             reply_text = toast.reply_text.strip() or _prompt_reply_text(app_name, header)
             if reply_text:
                 queue_phone_reply(key, reply_text, device_id=device_id)
-                qc.notify("Reply sent", f"To {app_name}: {reply_text[:120]}")
+                qc.notify(tr_pc("Reply sent"), tr_pc("To {app}: {text}", app=app_name, text=reply_text[:120]))
         elif chosen.startswith("act_"):
             try:
                 idx = int(chosen[4:])
             except ValueError:
                 return
-            label = next((a["title"] for a in actions if a["index"] == idx), "Action")
+            label = next((a["title"] for a in actions if a["index"] == idx), tr_pc("Action"))
             queue_phone_action(key, idx, device_id=device_id)
-            qc.notify(app_name, f"Sent to the phone: {label}")
+            qc.notify(app_name, tr_pc("Sent to phone: {action}", action=label))
         elif chosen == "dismiss":
             queue_phone_dismiss(key, device_id=device_id)
 

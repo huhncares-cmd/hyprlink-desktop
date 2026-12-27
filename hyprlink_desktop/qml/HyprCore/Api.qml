@@ -22,14 +22,14 @@ QtObject {
         android_repo_url: "https://github.com/huhncares-cmd/hyprlink",
         python_version: "", hostname: "", config_path: "", data_dir: ""
     })
-    property var phone: ({ connected: false, name: "Smartphone", ip: "", battery: -1, charging: false, connection_type: "Checking…", adb_connected: false, adb_installed: true, scrcpy_installed: true, uinput_ready: true })
+    property var phone: ({ connected: false, name: "Smartphone", ip: "", battery: -1, charging: false, connection_type: "", adb_connected: false, adb_installed: true, scrcpy_installed: true, uinput_ready: true })
     property var notifications: []
     property var pendingPairs: []
     property var pairingSession: null
     property var devices: []
     property var clipboard: []
     property var settings: ({
-        tray_icon: true, theme_sync: true, phone_notifications: true, allow_local_only_notifications: false, ai_enabled: false,
+        tray_icon: true, theme_sync: true, phone_notifications: true, allow_local_only_notifications: false, ai_enabled: false, language: "auto", language_active: "en",
         strict_vault: false, vault_modules: ({}), vault_ttl: 1800,
         discovery: true, update_check: true, bind_host: "0.0.0.0", bind_exposure: "all", bind_candidates: [],
         modules: ({}), hyprland_mode: "auto", shared_dir: "", data_dir: "", config_path: "",
@@ -91,6 +91,7 @@ QtObject {
             else if (a.startsWith("--icon=")) iconPath = a.slice(7);
             else if (a.startsWith("--page=")) initialPage = a.slice(7);
             else if (a.startsWith("--version=")) appVersion = a.slice(10);
+            else if (a.startsWith("--language=")) I18n.language = a.slice(11);
             else if (a === "--send-file") openSendFileOnStart = true;
         }
         if (tokenFile && !token) {
@@ -103,6 +104,11 @@ QtObject {
         toastText = String(msg);
         toastError = Boolean(isErr);
         toastSeq += 1;
+    }
+
+    // A chat is called "New Chat" in the files until it has a title.
+    function chatTitle(title) {
+        return title && title !== "New Chat" ? title : I18n.tr("New chat");
     }
 
     function clipboardMediaUrl(mediaId) {
@@ -124,7 +130,7 @@ QtObject {
             try {
                 data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
             } catch (e) {
-                data = { ok: false, error: "Invalid JSON response" };
+                data = { ok: false, error: I18n.tr("Unexpected response") };
             }
             if (cb) cb(xhr.status, data);
         };
@@ -158,6 +164,7 @@ QtObject {
             _update("devices", data.devices || []);
             _update("clipboard", data.clipboard || []);
             _update("settings", data.settings || settings);
+            I18n.language = settings.language_active || I18n.language;
             _update("update", data.update || update);
             _update("appCompat", data.app_compat || []);
             if (settings.ai_enabled !== undefined) {
@@ -210,7 +217,7 @@ QtObject {
             if ((wasBusy && !aiBusy) || (wasOauth && !oauthBusy)) {
                 refreshAi(false);
                 if (wasOauth && !oauthBusy && data.oauth_result) {
-                    showToast(data.oauth_result.ok ? "Signed in to OpenAI" : (data.oauth_result.error || "Sign-in failed"), !data.oauth_result.ok);
+                    showToast(data.oauth_result.ok ? I18n.tr("Signed in to OpenAI") : (data.oauth_result.error || I18n.tr("Sign-in failed")), !data.oauth_result.ok);
                 }
             }
         });
@@ -253,14 +260,14 @@ QtObject {
         next.push({ role: "user", text: clean, timestamp: Qt.formatTime(new Date(), "hh:mm"), actions: [], steps: [] });
         aiHistory = next;
         aiBusy = true;
-        liveStatus = "Sending…";
+        liveStatus = I18n.tr("Sending…");
         aiHistoryUpdated();
 
         request("POST", "/api/ai/send", { text: clean, session_id: aiSession.id || "" }, function(code, data) {
             if (code !== 200 || !data || !data.ok) {
                 aiBusy = false;
                 liveStatus = "";
-                showToast((data && data.error) || "Failed to send message", true);
+                showToast((data && data.error) || I18n.tr("Couldn't send the message"), true);
                 refreshAi(false);
             }
         });
@@ -270,8 +277,8 @@ QtObject {
         request("POST", "/api/ai/session", { action: action, id: id || "", title: title || "" }, function(code, data) {
             if (code === 200 && data && data.ok) {
                 _applyAiPayload(data);
-                if (action === "delete") showToast("Chat deleted", false);
-                else if (action === "rename") showToast("Chat renamed", false);
+                if (action === "delete") showToast(I18n.tr("Chat deleted"), false);
+                else if (action === "rename") showToast(I18n.tr("Chat renamed"), false);
             }
         });
     }
@@ -280,9 +287,9 @@ QtObject {
         request("POST", "/api/ai/confirm", { id: id, sha256: sha256, approved: Boolean(approved) }, function(code, data) {
             if (code === 200 && data && data.ok) {
                 pendingConfirmation = null;
-                showToast(approved ? "Command approved" : "Command rejected", false);
+                showToast(approved ? I18n.tr("Command approved") : I18n.tr("Command denied"), false);
             } else {
-                showToast((data && data.error) || "Confirmation failed", true);
+                showToast((data && data.error) || I18n.tr("Couldn't confirm the command"), true);
             }
         });
     }
@@ -293,28 +300,28 @@ QtObject {
                 _applyAiPayload(data);
                 if (toastMsg) showToast(toastMsg, false);
             } else {
-                showToast((data && data.error) || "Failed to save AI settings", true);
+                showToast((data && data.error) || I18n.tr("Couldn't save the settings"), true);
             }
         });
     }
 
     function refreshAiModels() {
-        showToast("Refreshing models…", false);
+        showToast(I18n.tr("Refreshing list…"), false);
         request("POST", "/api/ai/models", {}, function(code, data) {
             if (code === 200 && data && data.ok) {
                 _applyAiPayload(data);
-                showToast("Models updated", false);
+                showToast(I18n.tr("List updated"), false);
             }
         });
     }
 
     function startOpenAiOAuth() {
         oauthBusy = true;
-        showToast("Opening OpenAI sign-in in browser…", false);
+        showToast(I18n.tr("Opening your browser…"), false);
         request("POST", "/api/ai/oauth", {}, function(code, data) {
             if (code !== 200 || !data || !data.ok) {
                 oauthBusy = false;
-                showToast((data && data.error) || "Could not start OpenAI sign-in", true);
+                showToast((data && data.error) || I18n.tr("Couldn't start the sign-in"), true);
             }
         });
     }
@@ -323,9 +330,9 @@ QtObject {
         request("POST", "/api/ai/memory", { action: "save", title: title, content: content, filename: filename || "" }, function(code, data) {
             if (code === 200 && data && data.ok) {
                 _applyAiPayload(data);
-                showToast("Memory saved", false);
+                showToast(I18n.tr("Note saved"), false);
             } else {
-                showToast((data && data.error) || "Could not save memory", true);
+                showToast((data && data.error) || I18n.tr("Couldn't save the note"), true);
             }
         });
     }
@@ -334,7 +341,7 @@ QtObject {
         request("POST", "/api/ai/memory", { action: "delete", filename: filename }, function(code, data) {
             if (code === 200 && data && data.ok) {
                 _applyAiPayload(data);
-                showToast("Memory deleted", false);
+                showToast(I18n.tr("Note deleted"), false);
             }
         });
     }
