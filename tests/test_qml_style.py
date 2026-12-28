@@ -18,7 +18,7 @@ def _members(path: Path) -> set[str]:
 
 class QmlStyleTests(unittest.TestCase):
     def test_every_name_of_the_singletons_exists(self):
-        for singleton in ("Theme", "Api"):
+        for singleton in ("Theme", "Api", "I18n"):
             known = _members(QML / "HyprCore" / f"{singleton}.qml")
             known |= {f"on{name[0].upper()}{name[1:]}" for name in known}
             for path in FILES:

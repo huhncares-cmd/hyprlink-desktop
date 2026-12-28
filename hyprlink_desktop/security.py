@@ -19,6 +19,7 @@ from . import common as qc
 from . import config
 from . import qr
 from . import sessions
+from .i18n import tr
 
 CURRENT_USER = getpass.getuser()
 
@@ -413,7 +414,7 @@ def submit_qr_pairing(
     """Consumes a single-use QR pair_token and registers a pending desktop-approval request."""
     clean_tok = (pair_token or "").strip()
     if len(clean_tok) < 20:
-        raise ValueError("Invalid pairing token.")
+        raise ValueError(tr("This QR code is not valid"))
     _, dev_der = _load_public_key(device_public_key_b64)
     _, vlt_der = _load_public_key(vault_public_key_b64)
     if dev_der == vlt_der:
@@ -429,7 +430,7 @@ def submit_qr_pairing(
                 matched_sid = sid
                 break
         if matched_sid is None:
-            raise PermissionError("Pairing token is invalid, expired, or already used.")
+            raise PermissionError(tr("This QR code has expired or was already used. Create a new one on the PC."))
 
         # Immediately consume the single-use pairing token (prevents replay & races)
         sess_map[matched_sid]["used"] = True
@@ -486,7 +487,7 @@ def decide_pair_request(request_id: str, approve: bool) -> dict:
         requests = _pair_requests()
         req = requests.get(request_id or "")
         if not req or req.get("status") != "pending":
-            return {"ok": False, "error": "Pairing request expired or unknown."}
+            return {"ok": False, "error": tr("The pairing request has expired")}
         if approve:
             device_id = secrets.token_hex(8)
             devices = _devices()

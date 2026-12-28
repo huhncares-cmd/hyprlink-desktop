@@ -29,6 +29,7 @@ from pathlib import Path
 
 from . import common as qc
 from . import config
+from .i18n import tr
 from .version import AUTH_PROTOCOL, MIN_APP_VERSION, VERSION
 
 REPO = "huhncares-cmd/hyprlink-desktop"
@@ -291,13 +292,13 @@ def ignore(*, shell: bool = False) -> dict:
     st = status()
     if shell:
         if not st["shell"]["available"]:
-            return {**st, "ok": False, "error": "No update to ignore."}
+            return {**st, "ok": False, "error": tr("No update available")}
         config.save_user_config({"update_ignored_shell_version": st["shell"]["latest"]})
         return {**status(), "ok": True}
     if not st["available"]:
-        return {**st, "ok": False, "error": "No update to ignore."}
+        return {**st, "ok": False, "error": tr("No update available")}
     if st["important"]:
-        return {**st, "ok": False, "error": "This update changes pairing/protocol and cannot be ignored, only postponed."}
+        return {**st, "ok": False, "error": tr("This update is required for pairing and can't be ignored")}
     config.save_user_config({"update_ignored_version": st["latest"]})
     return {**status(), "ok": True}
 
@@ -319,7 +320,7 @@ def app_compat_warnings(app_versions: dict, device_names: dict[str, str]) -> lis
         if parse_version(ver) and newer(MIN_APP_VERSION, ver):
             out.append({
                 "device_id": device_id,
-                "name": device_names.get(device_id) or "Phone",
+                "name": device_names.get(device_id) or tr("Phone"),
                 "app_version": ver,
                 "min_app_version": MIN_APP_VERSION,
             })

@@ -13,6 +13,7 @@ from .. import policy as pol
 from .. import security as sec
 from .. import terminal as term
 from . import Request, route
+from ..i18n import tr, tr_pc
 
 
 @route("GET", "/api/v1/calendar", access="module", module="quick_actions", capability="calendar.read")
@@ -79,7 +80,7 @@ def clipboard(r: Request):
 def clipboard_media(r: Request):
     found = desk.clipboard_media_meta(r.q("id"))
     if not found:
-        return 404, {"ok": False, "error": "Clipboard media no longer available"}
+        return 404, {"ok": False, "error": tr("This item is no longer available")}
     path, mime, name, kind = found
     if kind == "file":
         deny = pol.check_module_and_vault(r.auth, r.policy, r.h.headers, r.body, dynamic_module="files")
@@ -116,7 +117,7 @@ def clipboard_set(r: Request):
         if not res.get("ok"):
             return 400, res
         if r.b("notify", False):
-            qc.notify("Clipboard from phone", str(res["item"].get("filename") or "Image/File"))
+            qc.notify(tr_pc("Copied from phone"), str(res["item"].get("filename") or tr_pc("File")))
         return {
             "ok": True,
             "item": {k: v for k, v in res["item"].items() if k != "path"},
@@ -124,10 +125,10 @@ def clipboard_set(r: Request):
         }
     text = str(r.b("text") or "")
     if not text:
-        return 400, {"ok": False, "error": "Clipboard is empty"}
+        return 400, {"ok": False, "error": tr("The clipboard is empty")}
     desk.write_clipboard(text, source="phone")
     if r.b("notify", False) and text.strip():
-        qc.notify("Clipboard from phone", text[:180])
+        qc.notify(tr_pc("Copied from phone"), text[:180])
     return {
         "ok": True,
         "text": text,
@@ -146,7 +147,7 @@ def share(r: Request):
             return 400, {"ok": False, "error": "Invalid base64 file payload"}
         dest = desk.save_incoming_file(str(r.b("filename") or ""), raw_bytes)
         result.update(saved_file=str(dest), filename=dest.name)
-        qc.notify("File from phone", f"{dest.name} → {dest.parent}")
+        qc.notify(tr_pc("File received from phone"), f"{dest.name} → {dest.parent}")
         if open_after:
             desk.xdg_open(str(dest))
     text = str(r.b("text") or "").strip()
@@ -158,7 +159,7 @@ def share(r: Request):
             if desk.xdg_open(url):
                 result["opened"] = url
         subject = str(r.b("subject") or "")
-        qc.notify("Shared from phone" + (f": {subject}" if subject else ""), text[:220])
+        qc.notify(tr_pc("Received from phone") + (f": {subject}" if subject else ""), text[:220])
     return result
 
 
@@ -166,7 +167,7 @@ def share(r: Request):
 def push_file(r: Request):
     path = desk.pushed_file(r.q("id"))
     if not path:
-        return 404, {"ok": False, "error": "File is no longer available"}
+        return 404, {"ok": False, "error": tr("This file is no longer available")}
     r.h.send_file(path)
 
 
@@ -230,7 +231,7 @@ def phone_copy_code(r: Request):
     ref = str(r.b("key") or "")
     code = next((str(n.get("otp") or "") for n in desk.phone_notifications() if n.get("ref") == ref), "")
     if not code:
-        return {"ok": False, "error": "This code is no longer available"}
+        return {"ok": False, "error": tr("This code is no longer available")}
     desk.write_clipboard(code, record_history=False)
     return {"ok": True}
 
@@ -247,7 +248,7 @@ def phone_actions_wait(r: Request):
         device_id="" if r.auth.is_local else r.auth.device_id,
     )
     if cmds is None:
-        return 401, {"ok": False, "error": "Session or Vault authorization revoked."}
+        return 401, {"ok": False, "error": tr("This phone is no longer signed in")}
     return {"ok": True, "commands": cmds}
 
 
@@ -279,7 +280,7 @@ def term_open(r: Request):
 def term_stream(r: Request):
     sess = term.get(r.q("id"), device_id=r.auth.device_id)
     if not sess:
-        return 404, {"ok": False, "error": "Terminal closed."}
+        return 404, {"ok": False, "error": tr("The terminal was closed")}
     try:
         offset = max(0, int(r.q("offset", "0")))
     except ValueError:
@@ -313,7 +314,7 @@ def term_stream(r: Request):
 def term_input(r: Request):
     sess = _term(r)
     if not sess:
-        return 404, {"ok": False, "error": "Terminal closed."}
+        return 404, {"ok": False, "error": tr("The terminal was closed")}
     sess.write(str(r.b("data") or ""))
     return {"ok": True}
 
@@ -322,7 +323,7 @@ def term_input(r: Request):
 def term_resize(r: Request):
     sess = _term(r)
     if not sess:
-        return 404, {"ok": False, "error": "Terminal closed."}
+        return 404, {"ok": False, "error": tr("The terminal was closed")}
     try:
         cols = int(r.b("cols") or 80)
         rows = int(r.b("rows") or 24)
@@ -349,7 +350,7 @@ def files(r: Request):
 def file_download(r: Request):
     path = desk.safe_user_path(r.q("path"))
     if not path or not path.is_file():
-        return 404, {"ok": False, "error": "File not found or blocked"}
+        return 404, {"ok": False, "error": tr("This file doesn't exist or is blocked")}
     r.h.send_file(path)
 
 
@@ -363,7 +364,7 @@ def file_upload(r: Request):
     else:
         data = str(r.b("text") or "").encode()
     dest = desk.save_incoming_file(str(r.b("filename") or ""), data)
-    qc.notify("File from phone", f"{dest.name} ({len(data):,} B) → {dest.parent}")
+    qc.notify(tr_pc("File received from phone"), f"{dest.name} ({len(data):,} B) → {dest.parent}")
     if r.b("open_on_desktop") or r.b("open"):
         desk.xdg_open(str(dest))
     return {"ok": True, "filename": dest.name, "path": str(dest), "size": len(data)}
@@ -375,8 +376,8 @@ def file_open(r: Request):
     if not target.startswith(("https://", "http://")):
         path = desk.safe_user_path(target)
         if not path or not path.exists():
-            return 403, {"ok": False, "error": "Only URLs or existing files inside ~ are allowed"}
+            return 403, {"ok": False, "error": tr("Only links and files in your home folder can be opened")}
         target = str(path)
     if not desk.xdg_open(target):
-        return 403, {"ok": False, "error": "Opening executable or launcher files is blocked"}
+        return 403, {"ok": False, "error": tr("Programs can't be opened from the phone")}
     return {"ok": True, "opened": target}

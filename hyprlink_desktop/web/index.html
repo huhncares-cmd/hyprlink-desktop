@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{en}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HyprLink Desktop</title>
+<title>HyprLink</title>
 <style>
   :root { --bg:#101216; --surface:#191d24; --line:#2b3240; --text:#f2f4f8; --muted:#858e9e; --accent:#7aa2f7; }
   * { box-sizing: border-box; }
@@ -13,17 +13,16 @@
   p { margin:0 0 14px; color:var(--muted); font-size:14px; }
   ol { margin:0; padding-left:20px; color:var(--text); font-size:14px; }
   li { margin-bottom:8px; }
-  code { font:12px ui-monospace, monospace; background:var(--bg); padding:2px 6px; border-radius:6px; color:var(--accent); }
 </style>
 </head>
 <body>
 <main>
-  <h1>HyprLink Desktop</h1>
-  <p>This bridge uses cryptographic QR device pairing. Linux password login over the network is disabled.</p>
+  <h1>{{HyprLink is running on this PC}}</h1>
+  <p>{{Control it with the HyprLink app for Android, not in the browser.}}</p>
   <ol>
-    <li>Open <code>HyprLink</code> on your desktop and click <strong>Pair Phone (QR)</strong>.</li>
-    <li>Open the HyprLink Android app and scan the QR code.</li>
-    <li>Confirm the matching 6-digit verification code on both devices.</li>
+    <li>{{Open HyprLink on the PC and select Show QR code.}}</li>
+    <li>{{Scan the QR code with HyprLink on your phone.}}</li>
+    <li>{{Allow the pairing on the PC if both devices show the same code.}}</li>
   </ol>
 </main>
 </body>

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import common as qc
 from . import config
+from .i18n import tr
 
 _CLIP_LOCK = threading.Lock()
 _WLR_BUILD_LOCK = threading.Lock()
@@ -648,7 +649,7 @@ def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source:
     """Sets an image or file into the Wayland clipboard via wlr-data-control (stored privately in clip-media)."""
     global _CLIP_LAST_SIG, _CLIP_SEQ, _CLIP_SOURCE, _CLIP_ITEM, _CLIP_WRITER_PROC
     if not data or len(data) > CLIP_MEDIA_MAX:
-        return {"ok": False, "error": "File is empty or exceeds 20 MB limit"}
+        return {"ok": False, "error": tr("The file is empty or larger than 20 MB")}
     mime = sanitize_mime(mime)
     is_image = mime in _INLINE_IMAGE_MIMES
     if is_image:

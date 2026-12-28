@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 from .. import common as qc
+from ..i18n import tr
 
 logger = logging.getLogger(__name__)
 _OPENER = urllib.request.build_opener(qc.NoRedirectHandler())
@@ -177,7 +178,7 @@ def run_oauth_pkce_login() -> dict:
             "codex_cli_simplified_flow": "true",
         }
     )
-    result = {"ok": False, "error": "Timed out or cancelled"}
+    result = {"ok": False, "error": tr("The sign-in was cancelled or took too long")}
     handled_callback = {"done": False}
 
     class Callback(http.server.BaseHTTPRequestHandler):
@@ -215,11 +216,11 @@ def run_oauth_pkce_login() -> dict:
             got_state = (qs.get("state") or [""])[0]
             if not got_state or not hmac.compare_digest(got_state, state):
                 # Do NOT abort the pending login flow on stray/CSRF requests with bad state
-                self._send_html(400, "Invalid OAuth state — ignoring request.")
+                self._send_html(400, tr("This sign-in link is not valid"))
                 return
             handled_callback["done"] = True
             if not qs.get("code"):
-                result["error"] = (qs.get("error_description") or qs.get("error") or ["Sign-in failed"])[0]
+                result["error"] = (qs.get("error_description") or qs.get("error") or [tr("Sign-in failed")])[0]
             else:
                 try:
                     tokens = _token_request(
@@ -237,7 +238,7 @@ def run_oauth_pkce_login() -> dict:
                     result.update(ok=True, error="")
                 except Exception as exc:
                     result["error"] = str(exc)
-            msg = "Signed in – you can close this tab." if result["ok"] else f"Error: {result['error']}"
+            msg = tr("Signed in. You can close this tab.") if result["ok"] else tr("Sign-in failed: {error}", error=result["error"])
             self._send_html(200 if result["ok"] else 400, msg)
 
     try:

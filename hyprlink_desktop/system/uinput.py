@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from .. import common as qc
+from ..i18n import tr, tr_pc
 
 
 class UInput:
@@ -214,7 +215,7 @@ def uinput_status() -> dict:
 def setup_uinput_permission() -> dict:
     """Installs a systemd uaccess rule for /dev/uinput (uses graphical polkit if running, else opens a terminal)."""
     if uinput_status()["ready"]:
-        return {"ok": True, "uinput_ready": True, "message": "Mouse and keyboard control is already allowed"}
+        return {"ok": True, "uinput_ready": True, "message": tr("Mouse and keyboard control is allowed")}
 
     root_script = (
         f"printf '%s\\n' '{UINPUT_UDEV_RULE}' > /etc/udev/rules.d/70-hyprlink-uinput.rules && "
@@ -242,15 +243,15 @@ def setup_uinput_permission() -> dict:
                 return {
                     "ok": ready,
                     "uinput_ready": ready,
-                    "message": "Mouse and keyboard control is allowed" if ready else "Almost done, this takes a moment",
+                    "message": tr("Mouse and keyboard control is allowed") if ready else tr("Almost done, this takes a moment"),
                 }
             if proc.returncode == 126:
-                return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": "Cancelled, nothing was changed"}
+                return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": tr("Cancelled. Nothing was changed.")}
         except (OSError, subprocess.SubprocessError):
             pass
 
     banner = (
-        'printf "\\nHyprLink · Enable Virtual Mouse & Keyboard (/dev/uinput)\\n'
+        'printf "\\nHyprLink: allow mouse and keyboard control (/dev/uinput)\\n'
         '--------------------------------------------------------\\n'
         'Command to run:\\n\\n  %s\\n\\n" '
         + shlex.quote(UINPUT_SETUP_CMD)
@@ -261,12 +262,12 @@ def setup_uinput_permission() -> dict:
     )
     term_cmd = None
     for term, args in (
-        ("kitty", ["--title", "HyprLink · Enable Virtual Input", "sh", "-c", banner]),
-        ("foot", ["-T", "HyprLink · Enable Virtual Input", "sh", "-c", banner]),
-        ("alacritty", ["-t", "HyprLink · Enable Virtual Input", "-e", "sh", "-c", banner]),
+        ("kitty", ["--title", tr_pc("HyprLink: mouse and keyboard control"), "sh", "-c", banner]),
+        ("foot", ["-T", tr_pc("HyprLink: mouse and keyboard control"), "sh", "-c", banner]),
+        ("alacritty", ["-t", tr_pc("HyprLink: mouse and keyboard control"), "-e", "sh", "-c", banner]),
         ("wezterm", ["start", "--", "sh", "-c", banner]),
         ("ghostty", ["-e", "sh", "-c", banner]),
-        ("xterm", ["-T", "HyprLink · Enable Virtual Input", "-e", "sh", "-c", banner]),
+        ("xterm", ["-T", tr_pc("HyprLink: mouse and keyboard control"), "-e", "sh", "-c", banner]),
     ):
         if shutil.which(term):
             term_cmd = [term, *args]
@@ -275,14 +276,14 @@ def setup_uinput_permission() -> dict:
         return {
             "ok": False,
             "uinput_ready": False,
-            "message": "No window for the password could be opened. Copy the command and run it in a terminal.",
+            "message": tr("Couldn't open a password prompt. Run this in a terminal: {command}", command=UINPUT_SETUP_CMD),
         }
     try:
         subprocess.run(term_cmd, timeout=180, env=qc.wayland_env())
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": f"The set-up failed: {exc}"}
+        return {"ok": False, "uinput_ready": uinput_status()["ready"], "message": tr("Setup failed: {error}", error=exc)}
     time.sleep(0.3)
     ready = uinput_status()["ready"]
     if ready:
-        return {"ok": True, "uinput_ready": True, "message": "Mouse and keyboard control is allowed"}
-    return {"ok": False, "uinput_ready": False, "message": "Not allowed, nothing was changed"}
+        return {"ok": True, "uinput_ready": True, "message": tr("Mouse and keyboard control is allowed")}
+    return {"ok": False, "uinput_ready": False, "message": tr("Not allowed. Nothing was changed.")}

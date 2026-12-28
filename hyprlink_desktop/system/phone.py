@@ -17,6 +17,7 @@ from .. import common as qc
 from .. import config
 from .. import security as sec
 from .. import session_bus
+from ..i18n import tr, tr_pc
 from .uinput import UINPUT_SETUP_CMD, uinput_status
 
 logger = logging.getLogger(__name__)
@@ -355,10 +356,10 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
             qc.run(ui_cmd, timeout=5)
         if request_id:
             toast = session_bus.Toast(
-                f"{safe_name} wants to pair",
-                f"Code {safe_code} — approve only if the phone shows the same code.",
+                tr_pc("{name} wants to pair", name=safe_name),
+                tr_pc("Code {code}. Only allow this if your phone shows the same code.", code=safe_code),
                 icon="phone", urgency="critical",
-                actions=[("approve", "Approve"), ("deny", "Deny")],
+                actions=[("approve", tr_pc("Allow")), ("deny", tr_pc("Deny"))],
             )
             with _PAIR_NOTIF_LOCK:
                 _PAIR_TOASTS[request_id] = toast
@@ -372,15 +373,15 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_APPROVED", request_id)
-                    qc.notify("Phone paired", f"{safe_name} can now use this PC.")
+                    qc.notify(tr_pc("Phone paired"), tr_pc("{name} can now use this PC", name=safe_name))
             elif chosen == "deny":
                 res = sec.decide_pair_request(request_id, approve=False)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_DENIED", request_id)
         else:
             session_bus.Toast(
-                f"{safe_name} wants to pair",
-                f"Code {safe_code} — approve with `hyprlink pair approve`.",
+                tr_pc("{name} wants to pair", name=safe_name),
+                tr_pc("Code {code}. Allow it with: hyprlink pair approve", code=safe_code),
                 icon="phone", urgency="critical",
             ).show()
 
@@ -415,24 +416,24 @@ def adb_pairing_services() -> list[dict]:
 def pair_wireless_adb(host_port: str, code: str) -> dict:
     """Pairs an Android phone over Wireless ADB (`adb pair <ip:port> <code>`) and connects immediately."""
     if not shutil.which("adb"):
-        return {"ok": False, "error": "adb is not installed (install android-tools)", "action_message": "adb is not installed"}
+        return {"ok": False, "error": tr("Install android-tools to connect the phone screen"), "action_message": tr("Install android-tools to connect the phone screen")}
     addr = (host_port or "").strip()
     pin = re.sub(r"\s+", "", str(code or ""))
     if not re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", addr):
-        return {"ok": False, "error": "Enter IP:Port (e.g. 192.168.1.42:37123)", "action_message": "Invalid IP:Port"}
+        return {"ok": False, "error": tr("Enter the address shown on your phone, for example 192.168.1.42:37123"), "action_message": tr("Enter the address shown on your phone, for example 192.168.1.42:37123")}
     if not re.match(r"^\d{6}$", pin):
-        return {"ok": False, "error": "Enter the 6-digit pairing code shown on your phone", "action_message": "Invalid 6-digit code"}
+        return {"ok": False, "error": tr("Enter the 6-digit code shown on your phone"), "action_message": tr("Enter the 6-digit code shown on your phone")}
     qc.run(["adb", "start-server"], timeout=3.0)
     res = qc.run(["adb", "pair", addr, pin], timeout=12.0)
     out = ((res.stdout or "") + " " + (res.stderr or "")).strip() if res else ""
     if not res or res.returncode != 0 or "successfully paired" not in out.lower():
-        msg = out[:160] or "ADB pairing failed — check code and IP:Port"
+        msg = out[:160] or tr("Pairing failed. Check the address and the code.")
         return {"ok": False, "error": msg, "action_message": msg}
     ip_only = addr.split(":", 1)[0]
     serial = _connect_wireless_adb_sync(ip_only)
     if serial:
-        return {**phone_status("Wireless ADB paired & connected!"), "ok": True, "adb_paired": True}
-    return {**phone_status("Wireless ADB paired! Make sure Wireless Debugging stays on."), "ok": True, "adb_paired": True}
+        return {**phone_status(tr("Phone screen is ready")), "ok": True, "adb_paired": True}
+    return {**phone_status(tr("Paired. Keep Wireless debugging turned on.")), "ok": True, "adb_paired": True}
 
 
 def clear_phone_state() -> None:
@@ -484,25 +485,25 @@ def phone_status(message: str = "") -> dict:
 def phone_send_clipboard() -> dict:
     clip_text = clip.read_clipboard()
     if not clip_text.strip():
-        return phone_status("Clipboard is empty")
+        return phone_status(tr("The clipboard is empty"))
     device_id = _target_device()
     if device_id:
         _queue_push(f"pending_clipboard@{device_id}", clip_text)
     kde_push(text=clip_text)
-    return phone_status("Clipboard sent")
+    return phone_status(tr("Clipboard sent"))
 
 
 def phone_share_file(path: str = "") -> dict:
     chosen = path.strip()
     if not chosen:
-        for picker in (["zenity", "--file-selection", "--title=Send file to phone"], ["kdialog", "--getopenfilename", str(qc.HOME)]):
+        for picker in (["zenity", "--file-selection", "--title=" + tr_pc("Send file to phone")], ["kdialog", "--getopenfilename", str(qc.HOME)]):
             if shutil.which(picker[0]):
                 res = qc.run(picker, timeout=300)
                 chosen = res.stdout.strip() if res and res.returncode == 0 else ""
                 break
     src = Path(chosen).expanduser().resolve() if chosen else None
     if not src or not src.is_file():
-        return phone_status("No file selected")
+        return phone_status(tr("No file selected"))
     file_id = secrets.token_urlsafe(12)
     device_id = _target_device()
     with _PHONE_LOCK:
@@ -516,22 +517,22 @@ def phone_share_file(path: str = "") -> dict:
     adb = _adb_device()
     if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "push", str(src), f"/sdcard/Download/HyprLink/{src.name}"], timeout=60)
-    return phone_status(f'Sending "{src.name}"')
+    return phone_status(tr("Sending {name}…", name=src.name))
 
 
 def phone_ping() -> dict:
     device_id = _target_device()
     if device_id:
         _queue_push(f"pending_ping@{device_id}", int(time.time()))
-    kde_push(ping="Find My Phone — ping from desktop")
+    kde_push(ping=tr_pc("Your PC is looking for this phone"))
     adb = _adb_device()
     if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
         qc.run([
             "adb", "-s", adb["serial"], "shell", "cmd", "notification", "post",
-            "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", "Ping from desktop",
+            "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", tr_pc("Your PC is looking for this phone"),
         ])
-    return phone_status("Ping sent")
+    return phone_status(tr("Ringing your phone…"))
 
 
 def _ensure_adb_serial() -> str:
@@ -601,23 +602,23 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
     if pkg and not _ANDROID_PKG_RE.fullmatch(pkg):
         return {"ok": False, "error": "Invalid Android package name"}
     if not shutil.which("scrcpy"):
-        qc.notify("scrcpy is missing", "Install the program scrcpy to see the phone's screen here.")
-        return {"ok": False, "error": "scrcpy is not installed"}
+        qc.notify(tr_pc("scrcpy is not installed"), tr_pc("Install scrcpy to see your phone screen on this PC."))
+        return {"ok": False, "error": tr("scrcpy is not installed")}
 
     if _desktop_locked():
-        return {"ok": False, "error": "Desktop is locked", "action_message": "Unlock the desktop to mirror the phone"}
+        return {"ok": False, "error": tr("Unlock the PC first"), "action_message": tr("Unlock the PC first")}
 
     serial = _ensure_adb_serial()
     if not serial:
-        qc.notify("The phone's screen is not set up yet", "Open HyprLink and choose Set up next to Phone screen.")
+        qc.notify(tr_pc("Phone screen is not set up"), tr_pc("Open HyprLink and select Set up next to Phone screen."))
         return {
             "ok": False,
             "adb_missing": True,
-            "error": "The phone's screen is not set up yet. Open HyprLink on the PC and choose Set up next to Phone screen.",
-            "action_message": "Set up the phone's screen in HyprLink first",
+            "error": tr("Phone screen is not set up. Open HyprLink on the PC and select Set up next to Phone screen."),
+            "action_message": tr("Set up the phone screen in HyprLink first"),
         }
 
-    label = (app_name or pkg or "Phone").strip()
+    label = (app_name or pkg or tr_pc("Phone")).strip()
     title = f"HyprLink · {label}"
     # Modes: "app" = scrcpy starts the app itself; "wake" = the phone already opened it; "" = plain mirror.
     mode = "app" if pkg and not open_via_phone else ("wake" if open_via_phone else "")
@@ -627,4 +628,4 @@ def launch_scrcpy(package: str = "", app_name: str = "", *, open_via_phone: bool
         start_new_session=True,
     )
 
-    return phone_status(f"Opening {label} via scrcpy")
+    return phone_status(tr("Opening {name}…", name=label))

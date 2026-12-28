@@ -6,7 +6,7 @@ import HyprUi
 // Pairs Android's wireless debugging, which the phone's screen needs.
 Dialog {
     id: dialog
-    title: "Show the phone's screen"
+    title: I18n.tr("Set up phone screen")
     cardWidth: 500
 
     function start() {
@@ -36,7 +36,7 @@ Dialog {
         wrapMode: Text.WordWrap
         muted: true
         size: 14
-        text: "On the phone, open Developer options, Wireless debugging, and choose “Pair device with pairing code”. Or connect it once by USB and tap “Always allow”."
+        text: I18n.tr("On your phone, go to Developer options > Wireless debugging and select “Pair device with pairing code”. Or connect it by USB once and always allow this computer.")
     }
     Flow {
         Layout.fillWidth: true
@@ -57,14 +57,14 @@ Dialog {
         Layout.fillWidth: true
         spacing: 8
         TextField { id: address; Layout.fillWidth: true; mono: true; placeholder: "192.168.1.42:37123" }
-        TextField { id: code; Layout.preferredWidth: 140; mono: true; placeholder: "Code"; onAccepted: dialog.pair() }
+        TextField { id: code; Layout.preferredWidth: 140; mono: true; placeholder: I18n.tr("Code"); onAccepted: dialog.pair() }
     }
     RowLayout {
         Layout.fillWidth: true
         Layout.topMargin: 4
         spacing: 8
-        Button { text: Api.adbDiscovering ? "Searching" : "Search again"; busy: Api.adbDiscovering; icon: "refresh"; onClicked: dialog.scan() }
+        Button { text: Api.adbDiscovering ? I18n.tr("Searching…") : I18n.tr("Search again"); busy: Api.adbDiscovering; icon: "refresh"; onClicked: dialog.scan() }
         Item { Layout.fillWidth: true }
-        Button { text: "Pair"; primary: true; enabled: address.text.trim() !== "" && code.text.trim().length >= 6; onClicked: dialog.pair() }
+        Button { text: I18n.tr("Pair"); primary: true; enabled: address.text.trim() !== "" && code.text.trim().length >= 6; onClicked: dialog.pair() }
     }
 }

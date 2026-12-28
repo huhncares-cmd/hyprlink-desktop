@@ -29,6 +29,8 @@ from . import ai_storage
 from . import common as qc
 from . import config
 from . import desktop as desk
+from . import i18n
+from .i18n import tr
 from . import security as sec
 from . import server as server_mod
 from . import theme as theme_mod
@@ -154,6 +156,8 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         "devices": devices,
         "clipboard": desk.clipboard_history()[:40],
         "settings": {
+            "language": i18n.choice(),
+            "language_active": i18n.pc_language(),
             "tray_icon": config.tray_icon_enabled(),
             "theme_sync": config.theme_sync_enabled(),
             "phone_notifications": config.phone_notifications_enabled(),
@@ -239,23 +243,23 @@ def _strip_file_url(raw: str) -> str:
 
 def _act_daemon_start(_body: dict) -> dict:
     res = server_mod.start_daemon(force=True)
-    return {"ok": True, "message": "HyprLink is on" if res.get("running") else "HyprLink could not start"}
+    return {"ok": True, "message": tr("HyprLink is on") if res.get("running") else tr("HyprLink couldn't start")}
 
 
 def _act_daemon_stop(_body: dict) -> dict:
     server_mod.stop_daemon(disable=False)
-    return {"ok": True, "message": "HyprLink is off"}
+    return {"ok": True, "message": tr("HyprLink is off")}
 
 
 def _act_daemon_restart(_body: dict) -> dict:
     server_mod.stop_daemon(disable=False)
     res = server_mod.start_daemon(force=True)
-    return {"ok": True, "message": "HyprLink restarted" if res.get("running") else "HyprLink could not restart"}
+    return {"ok": True, "message": tr("HyprLink restarted") if res.get("running") else tr("HyprLink couldn't restart")}
 
 
 def _act_send_file(body: dict) -> dict:
     res = desk.phone_share_file(_strip_file_url(str(body.get("path") or "")))
-    return {"ok": True, "message": res.get("action_message") or "File queued"}
+    return {"ok": True, "message": res.get("action_message") or tr("File is being sent")}
 
 
 def _act_scrcpy(body: dict) -> dict:
@@ -265,7 +269,7 @@ def _act_scrcpy(body: dict) -> dict:
     return {
         "ok": bool(res.get("ok", True)),
         "adb_missing": bool(res.get("adb_missing")),
-        "message": res.get("action_message") or res.get("error") or f"Opening {app_name or pkg or 'phone'}",
+        "message": res.get("action_message") or res.get("error") or tr("Opening {name}…", name=app_name or pkg or tr("Phone")),
     }
 
 
@@ -274,12 +278,12 @@ def _act_copy_text(body: dict) -> dict:
     if media_id:
         info = desk.clipboard_media_file(media_id)
         if not info:
-            return {"ok": False, "message": "Media no longer cached"}
+            return {"ok": False, "message": tr("This item is no longer available")}
         p, mime, fname = info
         res = desk.write_clipboard_media(p.read_bytes(), mime, fname, source="desktop")
-        return {"ok": bool(res.get("ok")), "message": f"Copied {fname}" if res.get("ok") else str(res.get("error") or "Copy failed")}
+        return {"ok": bool(res.get("ok")), "message": tr("{name} copied", name=fname) if res.get("ok") else str(res.get("error") or tr("Couldn't copy"))}
     desk.write_clipboard(str(body.get("text") or ""))
-    return {"ok": True, "message": "Copied to clipboard"}
+    return {"ok": True, "message": tr("Copied")}
 
 
 def _act_send_clip_item(body: dict) -> dict:
@@ -287,22 +291,22 @@ def _act_send_clip_item(body: dict) -> dict:
     if media_id:
         info = desk.clipboard_media_file(media_id)
         if not info:
-            return {"ok": False, "message": "Media no longer cached"}
+            return {"ok": False, "message": tr("This item is no longer available")}
         p, _, fname = info
         res = desk.phone_share_file(str(p))
-        return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or f"Sent {fname} to phone"}
+        return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or tr("{name} sent to phone", name=fname)}
     txt = str(body.get("text") or "")
     if txt:
         desk.write_clipboard(txt)
         desk.phone_send_clipboard()
-    return {"ok": True, "message": "Sent to phone"}
+    return {"ok": True, "message": tr("Sent to phone")}
 
 
 def _act_copy_code(body: dict) -> dict:
     """Copies a one-time code from a notification without leaving it in the clipboard history."""
     res = server_mod.local_api_post("/api/v1/phone/copy-code", {"key": str(body.get("ref") or "")})
     ok = isinstance(res, dict) and bool(res.get("ok"))
-    return {"ok": ok, "message": "Code copied" if ok else "This code is no longer available"}
+    return {"ok": ok, "message": tr("Code copied") if ok else tr("This code is no longer available")}
 
 
 def _act_notification(body: dict, *, reply: bool) -> dict:
@@ -310,7 +314,7 @@ def _act_notification(body: dict, *, reply: bool) -> dict:
     ref = str(body.get("ref") or "")
     text = str(body.get("text") or "").strip()
     if not ref or (reply and not text):
-        return {"ok": False, "message": "Nothing to send"}
+        return {"ok": False, "message": tr("Nothing to send")}
     res = server_mod.local_api_post(f"/api/v1/phone/{'reply' if reply else 'dismiss'}", {"key": ref, **({"text": text} if reply else {})})
     ok = isinstance(res, dict) and bool(res.get("ok"))
     if not ok and not reply:
@@ -318,7 +322,7 @@ def _act_notification(body: dict, *, reply: bool) -> dict:
         dev, key = desk.split_notification_ref(ref)
         desk.forget_phone_notification(key, device_id=dev)
         return {"ok": True, "message": ""}
-    return {"ok": ok, "message": ("Reply sent" if ok else "The reply could not be sent") if reply else ""}
+    return {"ok": ok, "message": (tr("Reply sent") if ok else tr("Couldn't send the reply")) if reply else ""}
 
 
 def _act_pair_decision(body: dict, *, approve: bool) -> dict:
@@ -327,7 +331,7 @@ def _act_pair_decision(body: dict, *, approve: bool) -> dict:
     desk.dismiss_pair_notification(rid)
     if res.get("ok"):
         sec.audit("desktop-gui", "PAIR_APPROVED" if approve else "PAIR_DENIED", rid)
-    msg = ("Phone paired" if res.get("ok") else str(res.get("error") or "Failed")) if approve else "Pairing denied"
+    msg = (tr("Phone paired") if res.get("ok") else str(res.get("error") or tr("Pairing failed"))) if approve else tr("Pairing denied")
     return {"ok": bool(res.get("ok")), "message": msg}
 
 
@@ -337,20 +341,20 @@ def _act_set_module(body: dict) -> dict:
     if mod not in config.DEFAULT_MODULES:
         return {"ok": False, "message": f"Unknown module: {mod}"}
     config.set_module_enabled(mod, enabled)
-    return {"ok": True, "modules": config.modules(), "message": f"{mod.replace('_', ' ').title()} {'enabled' if enabled else 'disabled'}"}
+    return {"ok": True, "modules": config.modules(), "message": tr("{name} turned on" if enabled else "{name} turned off", name=tr(config.MODULE_NAMES.get(mod, mod)))}
 
 
 def _act_set_shared_dir(body: dict) -> dict:
     raw_dir = _strip_file_url(str(body.get("path") or ""))
     if not raw_dir:
-        return {"ok": False, "message": "No folder selected"}
+        return {"ok": False, "message": tr("No folder selected")}
     target = Path(raw_dir).expanduser().resolve()
     try:
         target.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return {"ok": False, "message": f"This folder cannot be used: {exc}"}
+        return {"ok": False, "message": tr("This folder can't be used: {error}", error=exc)}
     config.save_user_config({"shared_dir": str(target)})
-    return {"ok": True, "message": f"Received files now go to {target}"}
+    return {"ok": True, "message": tr("Received files are saved in {folder}", folder=target)}
 
 
 def _act_set_hyprland_mode(body: dict) -> dict:
@@ -359,20 +363,20 @@ def _act_set_hyprland_mode(body: dict) -> dict:
         return {"ok": False, "message": "Invalid mode"}
     config.save_user_config({"hyprland_mode": mode})
     qc._HYPR_LUA_DETECTED = None
-    return {"ok": True, "message": "Saved"}
+    return {"ok": True, "message": tr("Saved")}
 
 
 def _act_open_shared_dir(_body: dict) -> dict:
     d = config.shared_dir()
     d.mkdir(parents=True, exist_ok=True)
     subprocess.Popen(["xdg-open", str(d)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=qc.wayland_env())
-    return {"ok": True, "message": f"Opened {d}"}
+    return {"ok": True, "message": tr("{folder} opened", folder=d)}
 
 
 def _act_device_revoke(body: dict) -> dict:
     did = str(body.get("id") or "").strip()
     if not did:
-        return {"ok": False, "message": "Device not found"}
+        return {"ok": False, "message": tr("Phone not found")}
     res = server_mod.local_api_post("/api/v1/vault/revoke", {"device_id": did})
     if isinstance(res, dict) and res.get("ok"):
         removed = int(res.get("removed") or 0)
@@ -385,14 +389,14 @@ def _act_device_revoke(body: dict) -> dict:
 
             phone_mod.clear_phone_state()
             desk.clear_phone_notifications()
-    return {"ok": bool(removed), "message": "Phone removed" if removed else "Phone not found"}
+    return {"ok": bool(removed), "message": tr("Phone removed") if removed else tr("Phone not found")}
 
 
 def _act_set_bind_host(body: dict) -> dict:
     ok, detail = config.set_bind_host(str(body.get("host") or ""))
     if not ok:
         return {"ok": False, "message": detail}
-    return {"ok": True, "bind_host": detail, "message": "Saved. Restart HyprLink to use it."}
+    return {"ok": True, "bind_host": detail, "message": tr("Saved. Restart HyprLink to apply the change.")}
 
 
 def _act_set_module_vault(body: dict) -> dict:
@@ -401,11 +405,11 @@ def _act_set_module_vault(body: dict) -> dict:
     if mod not in config.DEFAULT_VAULT_MODULES:
         return {"ok": False, "message": f"Unknown module: {mod}"}
     vmods = config.set_module_vault(mod, required)
-    label = mod.replace("_", " ").title()
+    label = tr(config.MODULE_NAMES.get(mod, mod))
     return {
         "ok": True,
         "vault_modules": vmods,
-        "message": f"{label}: Vault {'required' if required else 'not required'}",
+        "message": tr("{name}: fingerprint required" if required else "{name}: no fingerprint required", name=label),
     }
 
 
@@ -414,29 +418,29 @@ def _act_lock_vault(_body: dict) -> dict:
     if not (isinstance(res, dict) and res.get("ok")):
         sec.lock_all_vaults()
     sec.audit("desktop-gui", "VAULT_LOCKED")
-    return {"ok": True, "message": "All phones are locked"}
+    return {"ok": True, "message": tr("All phones are locked")}
 
 
 def _act_pair_start(_body: dict) -> dict:
     sess = sec.create_pairing_session()
-    return {"ok": True, "pairing_session": sess, "message": "Scan the QR code with HyprLink on the phone"}
+    return {"ok": True, "pairing_session": sess, "message": tr("Scan the QR code with HyprLink on your phone")}
 
 
 def _act_pair_cancel(_body: dict) -> dict:
     sec.cancel_pairing_session()
-    return {"ok": True, "message": "Pairing stopped"}
+    return {"ok": True, "message": tr("Pairing cancelled")}
 
 
 def _act_set_vault_ttl(body: dict) -> dict:
     ttl = config.set_vault_session_ttl(int(body.get("seconds") or config.DEFAULT_VAULT_TTL))
-    return {"ok": True, "vault_ttl": ttl, "message": f"The phone asks again after {ttl // 60} min"}
+    return {"ok": True, "vault_ttl": ttl, "message": tr("Locks again after {n} min", n=ttl // 60)}
 
 
 _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "daemon_start": _act_daemon_start,
     "daemon_stop": _act_daemon_stop,
     "daemon_restart": _act_daemon_restart,
-    "send_clipboard": lambda _: {"ok": True, "message": desk.phone_send_clipboard().get("action_message") or "Clipboard sent"},
+    "send_clipboard": lambda _: {"ok": True, "message": desk.phone_send_clipboard().get("action_message") or tr("Clipboard sent")},
     "send_file": _act_send_file,
     "scrcpy": _act_scrcpy,
     "scrcpy_app": _act_scrcpy,
@@ -446,7 +450,7 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "adb_pair": lambda b: (
         lambda r: {"ok": bool(r.get("ok")), "adb_paired": bool(r.get("adb_paired")), "message": r.get("action_message") or r.get("error") or ""}
     )(desk.pair_wireless_adb(str(b.get("host_port") or ""), str(b.get("code") or ""))),
-    "ring_phone": lambda _: {"ok": True, "message": desk.phone_ping().get("action_message") or "Ringing phone…"},
+    "ring_phone": lambda _: {"ok": True, "message": desk.phone_ping().get("action_message") or tr("Ringing your phone…")},
     "open_shared_dir": _act_open_shared_dir,
     "copy_text": _act_copy_text,
     "send_clip_item": _act_send_clip_item,
@@ -458,43 +462,44 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "pair_approve": lambda b: _act_pair_decision(b, approve=True),
     "pair_deny": lambda b: _act_pair_decision(b, approve=False),
     "device_revoke": _act_device_revoke,
-    "set_tray": lambda b: (config.save_user_config({"tray_icon": bool(b.get("enabled"))}), {"ok": True, "message": "Saved. Restart HyprLink to use it."})[1],
+    "set_tray": lambda b: (config.save_user_config({"tray_icon": bool(b.get("enabled"))}), {"ok": True, "message": tr("Saved. Restart HyprLink to apply the change.")})[1],
     "set_theme_sync": lambda b: (
-        lambda v: (config.save_user_config({"theme_sync": v}), {"ok": True, "message": "Uses the colours of your desktop" if v else "Uses its own colours"})[1]
+        lambda v: (config.save_user_config({"theme_sync": v}), {"ok": True, "message": tr("HyprLink uses your desktop colours") if v else tr("HyprLink uses its own colours")})[1]
     )(bool(b.get("enabled"))),
     "set_phone_notifications": lambda b: (
-        lambda v: (config.set_module_enabled("notifications", v), {"ok": True, "message": "Phone notifications show up here" if v else "Phone notifications are muted"})[1]
+        lambda v: (config.set_module_enabled("notifications", v), {"ok": True, "message": tr("Phone notifications appear on this PC") if v else tr("Phone notifications are muted")})[1]
     )(bool(b.get("enabled"))),
     "set_allow_local_only_notifications": lambda b: (
-        lambda v: {"ok": True, "allow_local_only_notifications": v, "message": "Private notifications show up here" if v else "Private notifications stay on the phone"}
+        lambda v: {"ok": True, "allow_local_only_notifications": v, "message": tr("Private notifications appear on this PC") if v else tr("Private notifications stay on the phone")}
     )(config.set_allow_local_only_notifications(bool(b.get("enabled")))),
     "set_module": _act_set_module,
     "set_module_vault": _act_set_module_vault,
-    "reset_modules": lambda _: (config.reset_modules(), config.reset_vault_modules(), {"ok": True, "modules": config.modules(), "vault_modules": config.vault_modules(), "message": "Back to the defaults"})[2],
+    "reset_modules": lambda _: (config.reset_modules(), config.reset_vault_modules(), {"ok": True, "modules": config.modules(), "vault_modules": config.vault_modules(), "message": tr("Defaults restored")})[2],
     "set_strict_vault": lambda b: (
-        lambda v: {"ok": True, "strict_vault": v, "message": "Everything needs the fingerprint" if v else "Only locked parts need the fingerprint"}
+        lambda v: {"ok": True, "strict_vault": v, "message": tr("Every feature requires your fingerprint") if v else tr("Only locked features require your fingerprint")}
     )(config.set_strict_vault(bool(b.get("enabled")))),
     "set_vault_ttl": _act_set_vault_ttl,
     "set_discovery": lambda b: (
-        lambda v: {"ok": True, "discovery": v, "message": "Phones can find this PC" if v else "Phones need the address of this PC"}
+        lambda v: {"ok": True, "discovery": v, "message": tr("Phones can find this PC") if v else tr("Phones need this PC's address to connect")}
     )(config.set_discovery_enabled(bool(b.get("enabled")))),
     "set_bind_host": _act_set_bind_host,
     "set_update_check": lambda b: (
         lambda v: (
             updates.maybe_check_async(force=True) if v else None,
-            {"ok": True, "update_check": v, "message": "Checks for updates once a day" if v else "No longer checks for updates by itself"},
+            {"ok": True, "update_check": v, "message": tr("HyprLink checks for updates once a day") if v else tr("Automatic update checks are off")},
         )[1]
     )(updates.set_enabled(bool(b.get("enabled")))),
-    "update_check_now": lambda _: {"ok": updates.maybe_check_async(force=True) or True, "message": "Checking for updates…"},
-    "update_later": lambda b: {"ok": True, "update": updates.snooze(shell=b.get("part") == "shell"), "message": "Reminds you again tomorrow"},
+    "update_check_now": lambda _: {"ok": updates.maybe_check_async(force=True) or True, "message": tr("Checking for updates…")},
+    "update_later": lambda b: {"ok": True, "update": updates.snooze(shell=b.get("part") == "shell"), "message": tr("You will be reminded tomorrow")},
     "update_ignore": lambda b: (
-        lambda r: {"ok": bool(r.get("ok")), "update": r, "message": "Version ignored" if r.get("ok") else r.get("error", "")}
+        lambda r: {"ok": bool(r.get("ok")), "update": r, "message": tr("Version ignored") if r.get("ok") else r.get("error", "")}
     )(updates.ignore(shell=b.get("part") == "shell")),
+    "set_language": lambda b: {"ok": True, "language": i18n.set_choice(str(b.get("language") or "")), "message": tr("Saved")},
     "lock_vault": _act_lock_vault,
-    "clear_notifications": lambda _: (desk.clear_phone_notifications(), {"ok": True, "message": "Notifications cleared"})[1],
+    "clear_notifications": lambda _: (desk.clear_phone_notifications(), {"ok": True, "message": tr("Notifications cleared")})[1],
     "set_shared_dir": _act_set_shared_dir,
     "set_ai_enabled": lambda b: (
-        lambda v: (config.set_ai_enabled(v), {"ok": True, "message": "The assistant is on" if v else "The assistant is off"})[1]
+        lambda v: (config.set_ai_enabled(v), {"ok": True, "message": tr("The assistant is on") if v else tr("The assistant is off")})[1]
     )(bool(b.get("enabled"))),
     "set_hyprland_mode": _act_set_hyprland_mode,
 }
@@ -671,7 +676,7 @@ def _gui_ai_send(h: "_GuiBridgeHandler", _qs: dict, body: dict):
     bs = h.server.bs
     with bs.lock:
         if bs.ai_busy:
-            return 409, {"ok": False, "error": "Assistant is already responding"}
+            return 409, {"ok": False, "error": tr("The assistant is still responding")}
         bs.ai_busy = True
         bs.last_ai_error = ""
 
@@ -808,6 +813,7 @@ def run_gui(open_send_file: bool = False, initial_page: str = "") -> int:
         f"--token-file={token_file}",
         f"--icon={ICON_PATH}",
         f"--version={VERSION}",
+        f"--language={i18n.pc_language()}",
     ]
     if initial_page in ("overview", "clipboard", "assistant", "settings"):
         argv.append(f"--page={initial_page}")

@@ -7,8 +7,8 @@ import HyprUi
 Page {
     id: panel
     signal closed()
-    title: "Memory"
-    actions: Button { text: "Back to chat"; icon: "arrow_back"; onClicked: panel.closed() }
+    title: I18n.tr("Memory")
+    actions: Button { text: I18n.tr("Back to chat"); icon: "arrow_back"; onClicked: panel.closed() }
 
     UiText {
         Layout.fillWidth: true
@@ -16,15 +16,15 @@ Page {
         Layout.bottomMargin: 6
         wrapMode: Text.WordWrap
         muted: true
-        text: "The assistant reads these notes in every chat. They are plain files in ~/ai-memory."
+        text: I18n.tr("The assistant uses these notes in every chat. They are stored in ~/ai-memory.")
     }
     Group {
         GroupBox {
-            TextField { id: noteTitle; Layout.fillWidth: true; placeholder: "Title of a new note" }
-            TextBox { id: noteBody; Layout.fillWidth: true; minHeight: 96; placeholder: "What should the assistant remember?" }
+            TextField { id: noteTitle; Layout.fillWidth: true; placeholder: I18n.tr("Title") }
+            TextBox { id: noteBody; Layout.fillWidth: true; minHeight: 96; placeholder: I18n.tr("What should the assistant keep in mind?") }
             Button {
                 Layout.alignment: Qt.AlignRight
-                text: "Save note"
+                text: I18n.tr("Save note")
                 icon: "save"
                 primary: true
                 enabled: noteTitle.text.trim() !== "" && noteBody.text.trim() !== ""
@@ -43,7 +43,7 @@ Page {
                 title: modelData.title || modelData.filename
                 subtitle: String(modelData.content || "").replace(/\s+/g, " ").trim()
                 subtitleLines: 3
-                IconButton { icon: "delete_outline"; danger: true; hint: "Delete " + note.modelData.filename; onClicked: Api.deleteMemory(note.modelData.filename) }
+                IconButton { icon: "delete_outline"; danger: true; hint: I18n.tr("Delete {name}", { name: note.modelData.filename }); onClicked: Api.deleteMemory(note.modelData.filename) }
             }
         }
     }

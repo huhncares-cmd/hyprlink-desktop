@@ -11,7 +11,7 @@ Item {
     readonly property string modelLabel: {
         const id = Api.aiConfig.model || "";
         const known = (Api.aiModels[Api.aiConfig.provider] || []).find(m => m.id === id);
-        return known ? known.label || id : id || "Model";
+        return known ? known.label || id : id || I18n.tr("Model");
     }
 
     // ---- switched off ---------------------------------------------------------------
@@ -20,19 +20,19 @@ Item {
         anchors.centerIn: parent
         width: Math.min(420, parent.width - 60)
         spacing: 14
-        UiText { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: "Assistant"; title: true; size: 30 }
+        UiText { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: I18n.tr("Assistant"); title: true; size: 30 }
         UiText {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             muted: true
-            text: "Chat with ChatGPT, Gemini or a model on your own computer, here and on your phone. It is off until you switch it on, and it asks before it runs a command."
+            text: I18n.tr("Chat with ChatGPT, Gemini or a model on your own computer, here and on your phone. The assistant always asks before it runs a command.")
         }
         Button {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 8
             implicitHeight: 52
-            text: "Switch on"
+            text: I18n.tr("Turn on")
             primary: true
             onClicked: Api.runAction("set_ai_enabled", { enabled: true })
         }
@@ -67,12 +67,12 @@ Item {
                 Layout.topMargin: 24
                 Layout.minimumHeight: 48
                 spacing: 6
-                IconButton { visible: !root.wide; icon: "arrow_back"; hint: "All chats"; onClicked: root.panel = "chats" }
-                UiText { Layout.fillWidth: true; text: Api.aiSession.title && Api.aiSession.title !== "New Chat" ? Api.aiSession.title : "New chat"; title: true; size: 24 }
+                IconButton { visible: !root.wide; icon: "arrow_back"; hint: I18n.tr("All chats"); onClicked: root.panel = "chats" }
+                UiText { Layout.fillWidth: true; text: Api.chatTitle(Api.aiSession.title); title: true; size: 24 }
                 Button { text: root.modelLabel; onClicked: root.panel = "setup" }
-                IconButton { icon: "psychology"; iconSize: 24; hint: "Memory"; onClicked: root.panel = "memory" }
-                IconButton { icon: "tune"; hint: "Provider, model and keys"; onClicked: root.panel = "setup" }
-                IconButton { visible: Api.aiHistory.length > 0; icon: "delete_sweep"; danger: true; hint: "Empty this chat"; onClicked: Api.aiSessionAction("clear", "", "") }
+                IconButton { icon: "psychology"; iconSize: 24; hint: I18n.tr("Memory"); onClicked: root.panel = "memory" }
+                IconButton { icon: "tune"; hint: I18n.tr("Assistant settings"); onClicked: root.panel = "setup" }
+                IconButton { visible: Api.aiHistory.length > 0; icon: "delete_sweep"; danger: true; hint: I18n.tr("Clear chat"); onClicked: Api.aiSessionAction("clear", "", "") }
             }
             AssistantChat { Layout.fillWidth: true; Layout.fillHeight: true }
         }

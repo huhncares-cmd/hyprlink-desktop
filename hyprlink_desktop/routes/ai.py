@@ -9,6 +9,8 @@ import time
 
 from .. import config
 from .. import desktop as desk
+from .. import i18n
+from ..i18n import tr
 from .. import policy as pol
 from ..ai import approval as ai_approval
 from ..ai_storage import is_valid_session_id
@@ -39,11 +41,13 @@ def chat(r: Request):
     args = ["--send-stdin"] + ([f"--session={session_id}"] if session_id else [])
     notify_kde = bool(r.b("kde_notify", False)) and pol.feature_allowed(r.auth, "quick_actions")
 
+    lang = i18n.language()  # work() may run in a thread that does not know the request
+
     def work() -> dict:
         with CHAT_LOCK:
             set_chat_busy(True)
             try:
-                res = run_agent(args, timeout=240, stdin_data=prompt)
+                res = run_agent(args, timeout=240, stdin_data=prompt, lang=lang)
             finally:
                 set_chat_busy(False)
         if notify_kde and res.get("history"):
@@ -52,7 +56,7 @@ def chat(r: Request):
 
     if r.b("async", False):
         if chat_busy():
-            return 409, {"ok": False, "error": "Assistant is busy with another request."}
+            return 409, {"ok": False, "error": tr("The assistant is still responding")}
         threading.Thread(target=work, daemon=True).start()
         return 202, {"ok": True, "accepted": True}
     res = public_ai_state(work())
@@ -143,7 +147,7 @@ def ai_config(r: Request):
     if not safe_patch:
         return 403, {
             "ok": False,
-            "error": "AI security permissions can only be changed in the Desktop app.",
+            "error": tr("You can only change this in HyprLink on the PC"),
         }
     return public_ai_state(run_agent(["--save-config-stdin"], stdin_data=json.dumps(safe_patch)))
 

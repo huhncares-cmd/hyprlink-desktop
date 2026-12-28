@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 
 from .. import common as qc
@@ -12,6 +13,7 @@ from .. import policy as pol
 from .. import security as sec
 from .. import sessions
 from .. import terminal as term
+from ..i18n import tr
 from ..version import APP_NAME, AUTH_PROTOCOL, MIN_APP_VERSION, SERVICE_ID, VERSION
 from . import LIMITER, WEB_INDEX, Request, chat_busy, lan_ips, public_ai_state, route, run_agent
 
@@ -20,7 +22,7 @@ _AI_PRIVATE_KEYS = ("history", "sessions", "memories", "session", "oauth")
 
 @route("GET", "/", access="public", capability="web.info", strict_exempt=True)
 def web_app(r: Request):
-    html = WEB_INDEX.read_text(encoding="utf-8")
+    html = re.sub(r"\{\{(.+?)\}\}", lambda m: tr(m[1]), WEB_INDEX.read_text(encoding="utf-8"))
     r.h.send_bytes(
         200,
         html.encode(),
@@ -47,7 +49,7 @@ def health(r: Request):
 @route("POST", "/api/v1/pair/complete", access="public", capability="pair.complete", strict_exempt=True)
 def pair_complete(r: Request):
     if LIMITER.blocked("pair_complete", ip=r.ip):
-        return 429, {"ok": False, "error": "Too many pairing attempts — please try again later."}
+        return 429, {"ok": False, "error": tr("Too many failed attempts. Try again later.")}
     try:
         req = sec.submit_qr_pairing(
             pair_token=str(r.b("pair_token") or ""),
@@ -64,7 +66,7 @@ def pair_complete(r: Request):
         return 403, {"ok": False, "error": str(exc)}
     except (ValueError, TypeError) as exc:
         LIMITER.fail("pair_complete", ip=r.ip)
-        return 400, {"ok": False, "error": f"Invalid pairing request: {exc}"}
+        return 400, {"ok": False, "error": tr("Pairing failed: {error}", error=exc)}
     sec.audit(r.ip, "PAIR_REQUESTED", str(r.b("name") or ""))
     desk.announce_pair_request(str(r.b("name") or "Smartphone"), req["code"], req["request_id"])
     return {"ok": True, **req}
@@ -73,7 +75,7 @@ def pair_complete(r: Request):
 @route("GET", "/api/v1/pair/status", access="public", capability="pair.status", strict_exempt=True)
 def pair_status(r: Request):
     if LIMITER.blocked("pair_status", ip=r.ip):
-        return 429, {"ok": False, "error": "Too many pairing status requests — please slow down."}
+        return 429, {"ok": False, "error": tr("Too many requests. Try again in a moment.")}
     LIMITER.fail("pair_status", ip=r.ip)  # counts every poll, not only failures
     rid = r.q("id")[:48]
     psec = (r.h.headers.get("X-Pair-Secret") or r.q("secret"))[:96]
@@ -89,15 +91,15 @@ def pair_status(r: Request):
 @route("POST", "/api/v1/auth/challenge", access="public", capability="auth.device.challenge", strict_exempt=True)
 def auth_device_challenge(r: Request):
     if LIMITER.blocked("challenge", ip=r.ip):
-        return 429, {"ok": False, "error": "Too many challenge requests — please slow down."}
+        return 429, {"ok": False, "error": tr("Too many requests. Try again in a moment.")}
     device_id = str(r.b("device_id") or "").strip()
     scoped_dev = f"{r.ip}:{device_id}" if device_id else ""
     if LIMITER.blocked("device_auth", ip=r.ip, device_id=scoped_dev):
-        return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
+        return 429, {"ok": False, "error": tr("Too many failed attempts. Try again later.")}
     LIMITER.fail("challenge", ip=r.ip)
     ch = sec.new_challenge(device_id, purpose="device")
     if not ch:
-        return 401, {"ok": False, "device_unknown": True, "error": "This device is not paired."}
+        return 401, {"ok": False, "device_unknown": True, "error": tr("This phone is not paired")}
     return {"ok": True, **ch}
 
 
@@ -106,7 +108,7 @@ def auth_device_verify(r: Request):
     device_id = str(r.b("device_id") or "").strip()
     scoped_dev = f"{r.ip}:{device_id}" if device_id else ""
     if LIMITER.blocked("device_auth", ip=r.ip, device_id=scoped_dev):
-        return 429, {"ok": False, "error": "Too many failed attempts — please try again later."}
+        return 429, {"ok": False, "error": tr("Too many failed attempts. Try again later.")}
     ok = sec.verify_challenge(
         device_id,
         str(r.b("challenge_id") or ""),
@@ -119,7 +121,7 @@ def auth_device_verify(r: Request):
         return 401, {
             "ok": False,
             "device_unknown": ok is None,
-            "error": "This device is not paired." if ok is None else "Signature invalid or expired.",
+            "error": tr("This phone is not paired") if ok is None else tr("The sign-in has expired. Try again."),
         }
     LIMITER.reset("device_auth", ip=r.ip, device_id=scoped_dev)
     token, _ = sessions.create_device_session(device_id)
@@ -189,16 +191,16 @@ def me(r: Request):
 def vault_challenge(r: Request):
     device_id = r.auth.device_id if not r.auth.is_local else str(r.b("device_id") or "")
     if LIMITER.blocked("challenge", ip=r.ip):
-        return 429, {"ok": False, "error": "Too many challenge requests — please slow down."}
+        return 429, {"ok": False, "error": tr("Too many requests. Try again in a moment.")}
     if LIMITER.blocked("vault_unlock", ip=r.ip, device_id=device_id):
-        return 429, {"ok": False, "error": "Too many failed Vault attempts — please try again later."}
+        return 429, {"ok": False, "error": tr("Too many failed attempts. Try again later.")}
     req_dev = str(r.b("device_id") or "").strip()
     if req_dev and not r.auth.is_local and req_dev != r.auth.device_id:
         return 403, {"ok": False, "error": "Device ID mismatch."}
     LIMITER.fail("challenge", ip=r.ip)
     challenge = sec.new_challenge(device_id, purpose="vault")
     if not challenge:
-        return 401, {"ok": False, "device_unknown": True, "error": "This device is not paired."}
+        return 401, {"ok": False, "device_unknown": True, "error": tr("This phone is not paired")}
     return {"ok": True, **challenge}
 
 
@@ -208,7 +210,7 @@ def _do_vault_unlock(r: Request):
     if req_dev and not r.auth.is_local and req_dev != r.auth.device_id:
         return 403, {"ok": False, "error": "Device ID mismatch."}
     if LIMITER.blocked("vault_unlock", ip=r.ip, device_id=device_id):
-        return 429, {"ok": False, "error": "Too many failed Vault attempts — please try again later."}
+        return 429, {"ok": False, "error": tr("Too many failed attempts. Try again later.")}
     ok = sec.verify_challenge(
         device_id,
         str(r.b("challenge_id") or ""),
@@ -221,7 +223,7 @@ def _do_vault_unlock(r: Request):
         return 401, {
             "ok": False,
             "device_unknown": ok is None,
-            "error": "This device is not paired." if ok is None else "Vault signature invalid or expired.",
+            "error": tr("This phone is not paired") if ok is None else tr("The fingerprint check has expired. Try again."),
         }
     LIMITER.reset("vault_unlock", ip=r.ip, device_id=device_id)
     vtok, rec = sessions.create_vault_session(device_id)

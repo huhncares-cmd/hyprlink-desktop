@@ -12,6 +12,7 @@ ColumnLayout {
     property color ink: Theme.textOnSecondaryContainer
     property color labelColor: Theme.textDim
     property int shapeWidth: 64
+    readonly property real labelWidth: name.implicitWidth
     signal clicked()
 
     Layout.fillWidth: true
@@ -43,6 +44,7 @@ ColumnLayout {
         }
     }
     UiText {
+        id: name
         Layout.fillWidth: true
         horizontalAlignment: Text.AlignHCenter
         text: tile.label

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from . import config
 from . import security as sec
 from . import sessions
+from .i18n import tr
 
 _LOOPBACK_IPS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
@@ -151,9 +152,9 @@ def authenticate_request(headers, ip: str, *, limiter: sec.RateLimiter | None = 
 
     if limiter is not None:
         if limiter.blocked("invalid_token", ip=ip):
-            return None, (429, {"ok": False, "error": "Too many failed attempts — please try again later."})
+            return None, (429, {"ok": False, "error": tr("Too many failed attempts. Try again later.")})
         limiter.fail("invalid_token", ip=ip)
-    return None, (401, {"ok": False, "error": "Not signed in or device revoked."})
+    return None, (401, {"ok": False, "error": tr("This phone is no longer signed in")})
 
 
 def resolve_vault_state(
@@ -195,7 +196,7 @@ def check_module_and_vault(
             "ok": False,
             "feature_disabled": True,
             "module": target_mod,
-            "error": f"Module '{target_mod}' is disabled on desktop.",
+            "error": tr("{name} is turned off in HyprLink on the PC", name=tr(config.MODULE_NAMES.get(target_mod, target_mod))),
         }
     resolve_vault_state(auth, headers, body)
     if requires_vault(policy, dynamic_module=dynamic_module) and not auth.vault_unlocked:
@@ -206,7 +207,7 @@ def check_module_and_vault(
             "shell_locked": True,
             "strict_vault": config.strict_vault_enabled(),
             "module": target_mod or "",
-            "error": "Vault is locked (Strict Vault)." if config.strict_vault_enabled() else "Vault is locked.",
+            "error": tr("Locked. Unlock with your fingerprint first."),
         }
     return None
 

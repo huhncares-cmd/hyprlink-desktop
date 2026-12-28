@@ -18,7 +18,7 @@ HyprLink is designed to be a powerful LAN desktop companion for Hyprland without
 
 Linux password authentication has been completely removed from network login and pairing.
 
-1. On the desktop (`HyprLink GUI → Overview → Pair Phone` or `hyprlink pair qr`), the daemon creates a short-lived (**180 s**), **single-use** 256-bit `pair_token` and encodes it with the desktop's LAN URLs and TLS certificate SHA-256 fingerprint into a QR code (`hyprlink://pair?v=2&...`).
+1. On the desktop (`HyprLink GUI → Overview → Show QR code` or `hyprlink pair qr`), the daemon creates a short-lived (**180 s**), **single-use** 256-bit `pair_token` and encodes it with the desktop's LAN URLs and TLS certificate SHA-256 fingerprint into a QR code (`hyprlink://pair?v=2&...`).
 2. The Android app scans the QR code using 100% FLOSS native CameraX + Apache-2.0 ZXing (zero Google Play / MLKit blobs) and immediately pins the desktop certificate fingerprint.
 3. Android generates **two independent EC P-256 key pairs** inside `AndroidKeyStore`:
    - **Device Key** (`hyprlink_device_key_v2`, non-biometric): authenticates the device for regular API sessions and silent reconnects.

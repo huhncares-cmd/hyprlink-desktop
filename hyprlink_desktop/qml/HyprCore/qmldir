@@ -1,4 +1,5 @@
 module HyprCore
 singleton Theme 1.0 Theme.qml
 singleton Api 1.0 Api.qml
+singleton I18n 1.0 I18n.qml
 Markdown 1.0 Markdown.js

@@ -12,6 +12,15 @@ ColumnLayout {
     property string liveStatus: ""
     signal copyRequested(string text)
 
+    function statusText(status) {
+        const known = {
+            running: I18n.tr("Running"), awaiting_confirmation: I18n.tr("Waiting for approval"),
+            blocked: I18n.tr("Blocked"), rejected: I18n.tr("Denied"), timeout: I18n.tr("Timed out")
+        };
+        if (status.startsWith("exit ")) return I18n.tr("Exit code {n}", { n: status.slice(5) });
+        return known[status] || I18n.tr("Failed");
+    }
+
     readonly property bool isUser: message.role === "user"
     readonly property bool streaming: !!message.streaming
     readonly property var steps: message.steps || []
@@ -91,9 +100,9 @@ ColumnLayout {
                 text: {
                     if (view.streaming && view.liveStatus) return view.liveStatus;
                     const parts = [];
-                    if (view.actions.length) parts.push(view.actions.length + (view.actions.length === 1 ? " command" : " commands"));
-                    if (view.steps.length) parts.push(view.steps.length + (view.steps.length === 1 ? " step" : " steps"));
-                    if (view.thinking) parts.push("reasoning");
+                    if (view.actions.length) parts.push(view.actions.length === 1 ? I18n.tr("1 command") : I18n.tr("{n} commands", { n: view.actions.length }));
+                    if (view.steps.length) parts.push(view.steps.length === 1 ? I18n.tr("1 step") : I18n.tr("{n} steps", { n: view.steps.length }));
+                    if (view.thinking) parts.push(I18n.tr("reasoning"));
                     const line = parts.join(", ");
                     return line.charAt(0).toUpperCase() + line.slice(1);
                 }
@@ -137,10 +146,10 @@ ColumnLayout {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 6
-                    UiText { Layout.fillWidth: true; text: act.modelData.description || "Command"; size: 13; strong: true }
+                    UiText { Layout.fillWidth: true; text: act.modelData.description || I18n.tr("Command"); size: 13; strong: true }
                     UiText {
                         visible: !act.done
-                        text: act.modelData.status === "running" ? "running" : String(act.modelData.status || "failed")
+                        text: view.statusText(String(act.modelData.status || ""))
                         size: 13
                         color: act.modelData.status === "running" ? Theme.textDim : Theme.error
                     }
