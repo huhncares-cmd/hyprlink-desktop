@@ -1,6 +1,6 @@
 pkgbase = hyprlink-desktop
 	pkgdesc = TLS-pinned bridge, CLI and Qt6 app linking Hyprland to the HyprLink Android app
-	pkgver = 3.2.0
+	pkgver = 3.3.0
 	pkgrel = 1
 	url = https://github.com/huhncares-cmd/hyprlink-desktop
 	install = hyprlink-desktop.install
@@ -36,7 +36,7 @@ pkgbase = hyprlink-desktop
 	optdepends = python-pillow: resize desktop screen captures for the built-in AI assistant
 	optdepends = brightnessctl: fallback display brightness control
 	optdepends = avahi: mDNS discovery for one-click Wireless ADB pairing
-	source = hyprlink-desktop-3.2.0.tar.gz::https://github.com/huhncares-cmd/hyprlink-desktop/archive/refs/tags/v3.2.0.tar.gz
+	source = hyprlink-desktop-3.3.0.tar.gz::https://github.com/huhncares-cmd/hyprlink-desktop/archive/refs/tags/v3.3.0.tar.gz
 	sha256sums = 1b04fb451d64f169e3a05c23d2abcb220eaf8563ec477f6fa7118225dcb192aa
 
 pkgname = hyprlink-desktop
