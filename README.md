@@ -124,6 +124,8 @@ The package ships prebuilt, root-owned `wl-clip-*` Wayland clipboard helpers in 
 
 Once a day the desktop app asks GitHub for the newest release of `hyprlink-desktop` and shows it in the Overview and the tray (*View*, *Later*, *Ignore this version*). If the [`hyprlink-shell`](https://github.com/huhncares-cmd/hyprlink-shell) dotfiles are in use, it looks for their newest release as well. Only published releases count, not tags or commits. The check sends no identifiers, follows no redirects, installs nothing, and can be turned off in **Settings → Check for updates automatically**; then only **Check now** makes a request. A release that changes the pairing protocol or raises the minimum app version is marked as important (update desktop and app together) and can only be postponed. Paired phones report their app version, so the desktop also warns when a phone's app is too old.
 
+App, desktop and shell do not have to be updated together: a release only adds to the interface, so released apps from 2.3.0 on keep working. `tests/test_compat.py` holds what they rely on and fails if any of it disappears or changes. If a break cannot be avoided, `AUTH_PROTOCOL` and `MIN_APP_VERSION` go up, and app and desktop say so at every start until both fit again.
+
 ### Language
 
 The desktop app, the tray menu and the notifications speak English and German. They follow the language of your system (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`); **Settings → Language** overrides it. Messages for a phone are sent in the language of its app. The command line and the logs are always English. German texts are in [`locale/de.json`](hyprlink_desktop/locale/de.json), with the English text as the key.
