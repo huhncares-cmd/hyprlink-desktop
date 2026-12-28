@@ -519,7 +519,7 @@ def read_clipboard_item() -> dict:
             media_id = hashlib.sha256(sig.encode()).hexdigest()[:16]
             ext = first_file.suffix.lower()
             guessed_mime = {
-                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
                 ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown",
                 ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".zip": "application/zip",
             }.get(ext, "application/octet-stream")
