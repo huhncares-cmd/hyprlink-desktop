@@ -39,7 +39,9 @@ def health(r: Request):
         "service": SERVICE_ID,
         "app": APP_NAME,
         "version": VERSION,
+        # The app asks before it signs in: with a changed protocol it could not find out otherwise.
         "auth_protocol": AUTH_PROTOCOL,
+        "min_app_version": MIN_APP_VERSION,
     }
 
 

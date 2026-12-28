@@ -26,11 +26,12 @@ from . import common as qc
 from . import config
 from . import desktop as desk
 from . import i18n
-from .i18n import tr
+from .i18n import tr, tr_pc
 from . import policy as pol
 from . import routes as _routes
 from . import security as sec
 from . import terminal as term
+from . import updates
 from .routes import LIMITER, PKG_DIR, ROUTES, Request, lan_ips, run_agent
 from .version import APP_NAME, AUTH_PROTOCOL, SERVICE_ID, VERSION
 
@@ -553,6 +554,16 @@ def _clipboard_watch_tick() -> bool:
         return False
 
 
+def warn_outdated_phones() -> None:
+    """Every start says so if a paired phone has an app this version does not work with any more."""
+    names = {d["device_id"]: d["name"] for d in sec.list_devices()}
+    for warning in updates.app_compat_warnings(desk.phone_app_versions(), names):
+        qc.notify(
+            tr_pc("The app on {name} is outdated", name=warning["name"]),
+            tr_pc("Version {version} is installed, this PC requires {min} or newer.", version=warning["app_version"], min=warning["min_app_version"]),
+        )
+
+
 def serve(*, port_override: int | None = None, host_override: str | None = None) -> None:
     cfg = sec.load_config()
     port = int(port_override if port_override is not None else cfg.get("port", sec.DEFAULT_PORT))
@@ -568,6 +579,7 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
 
     threading.Thread(target=watch_clipboard, daemon=True).start()
     threading.Thread(target=_serve_udp_discovery, args=(port, host), daemon=True).start()
+    warn_outdated_phones()
     tray_obj = None
     if config.tray_icon_enabled():
         try:

@@ -15,6 +15,19 @@ def _cp(cmd, rc=0, out=""):
     return subprocess.CompletedProcess(cmd, rc, stdout=out, stderr="")
 
 
+class CopiedFileTests(IsolatedEnvTestCase):
+    def test_pictures_copied_in_the_file_manager_have_a_preview(self):
+        for name, kind in (("a.png", "image"), ("b.jpeg", "image"), ("c.webp", "image"), ("d.gif", "image"), ("e.pdf", "file")):
+            path = clipboard.qc.HOME / name
+            path.write_bytes(b"x")
+            offer = b"MIME:text/uri-list\nfile://" + str(path).encode() + b"\r\n"
+            with mock.patch.object(clipboard, "_clip_reader", return_value="/fake/reader"), \
+                    mock.patch.object(clipboard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, offer, b"")):
+                self.assertEqual(clipboard.read_clipboard_item()["kind"], kind, name)
+            _path, mime, filename, served = clipboard.clipboard_media_meta(clipboard.clipboard_history()[0]["media_id"])
+            self.assertEqual((filename, served, mime.startswith("image/")), (name, kind, kind == "image"))
+
+
 class ClipboardFallbackHookTests(IsolatedEnvTestCase):
     HOOK = ["qs", "ipc", "call", "shell", "getClipboard"]
 
