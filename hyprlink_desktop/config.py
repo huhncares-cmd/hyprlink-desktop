@@ -61,7 +61,7 @@ def config_overlay_path() -> Path:
     return path.with_name(f"{path.stem}.local{path.suffix or '.json'}")
 
 
-def _read_json_dict(path: Path) -> dict:
+def read_json_dict(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
@@ -70,10 +70,10 @@ def _read_json_dict(path: Path) -> dict:
 
 
 def load_user_config() -> dict:
-    cfg = _read_json_dict(config_file_path())
+    cfg = read_json_dict(config_file_path())
     overlay = config_overlay_path()
     if not overlay.is_symlink():
-        cfg.update(_read_json_dict(overlay))
+        cfg.update(read_json_dict(overlay))
     return cfg
 
 
@@ -135,7 +135,7 @@ def update_user_config(mutate) -> dict:
         if not patch:
             return cfg
         target = _write_target()
-        stored = _read_json_dict(target) if target.exists() and not target.is_symlink() else {}
+        stored = read_json_dict(target) if target.exists() and not target.is_symlink() else {}
         stored.update(patch)
         _write_json_atomic(target, stored)
         cfg.update(patch)

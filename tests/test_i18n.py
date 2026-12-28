@@ -88,6 +88,23 @@ class LanguageTests(IsolatedEnvTestCase):
         self.assertEqual(gui._handle_action({"action": "set_language", "language": "xx"})["language"], "auto")
         self.assertEqual(i18n.tr("Settings"), "Settings")
 
+    def test_without_a_choice_it_follows_the_shell(self):
+        settings, shell = self.tmp / "hyprlink-shell" / "settings.json", self.tmp / "quickshell"
+        settings.parent.mkdir()
+        settings.write_text('{"language": "de"}')
+        with mock.patch.object(config, "XDG_CONFIG_HOME", self.tmp):
+            self.assertEqual(i18n.pc_language(), "en")  # left over from a shell that is gone
+            shell.mkdir()
+            (shell / "shell.qml").touch()
+            (shell / "hyprlink-shell.version").write_text("3.2.0")
+            self.assertEqual((i18n.pc_language(), i18n.choice()), ("de", "auto"))
+            for text in ('{"language": "auto"}', '{"language": ["de"]}', "[]", "broken"):
+                settings.write_text(text)
+                self.assertEqual(i18n.pc_language(), "en", text)
+            settings.write_text('{"language": "de"}')
+            i18n.set_choice("en")
+            self.assertEqual(i18n.pc_language(), "en")
+
     def test_a_phone_is_answered_in_its_language_but_the_pc_keeps_its_own(self):
         i18n.use_request("de-DE,de;q=0.9,en;q=0.5")
         self.assertEqual((i18n.tr("Deny"), i18n.tr_pc("Deny")), ("Ablehnen", "Deny"))

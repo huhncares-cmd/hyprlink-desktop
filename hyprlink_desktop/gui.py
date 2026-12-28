@@ -158,6 +158,7 @@ def _collect_state(full: bool = False, bs: _BridgeState | None = None) -> dict:
         "settings": {
             "language": i18n.choice(),
             "language_active": i18n.pc_language(),
+            "language_of_shell": bool(i18n.shell_language()),
             "tray_icon": config.tray_icon_enabled(),
             "theme_sync": config.theme_sync_enabled(),
             "phone_notifications": config.phone_notifications_enabled(),

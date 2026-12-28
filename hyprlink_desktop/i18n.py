@@ -1,4 +1,7 @@
-"""The language of HyprLink: the one of the system, or the one chosen in the settings.
+"""The language of HyprLink: the one chosen in its settings, otherwise the one of the desktop.
+
+hyprlink-shell has a language setting as well; without a choice of its own HyprLink follows that
+one, and without the shell or a choice there the language of the system.
 
 The English text is the key, `locale/de.json` holds the German one; the QML pages read the same
 file (qml/HyprCore/I18n.qml). Texts without a translation appear in English. The command line, log
@@ -45,8 +48,17 @@ def system_language() -> str:
     return _supported(raw) or "en"
 
 
+def shell_language() -> str:
+    """The language chosen in the settings of hyprlink-shell, '' without the shell or a choice there."""
+    from . import config, updates
+
+    settings = config.read_json_dict(config.XDG_CONFIG_HOME / "hyprlink-shell" / "settings.json")
+    chosen = settings.get("language")
+    return chosen if chosen in LANGUAGES and updates.shell_version() else ""
+
+
 def choice() -> str:
-    """The setting: 'auto' (follow the system) or a language."""
+    """The setting: 'auto' (follow the desktop) or a language."""
     from . import config
 
     raw = str(config.load_user_config().get("language") or "auto").strip().lower()
@@ -63,7 +75,7 @@ def set_choice(value: str) -> str:
 
 def pc_language() -> str:
     picked = choice()
-    return system_language() if picked == "auto" else picked
+    return shell_language() or system_language() if picked == "auto" else picked
 
 
 def language() -> str:

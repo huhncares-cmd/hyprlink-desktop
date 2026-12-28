@@ -282,7 +282,7 @@ Page {
         ListItem {
             icon: "language"
             title: I18n.tr("Language")
-            subtitle: root.settings.language === "auto" ? I18n.tr("Follows the system language") : ""
+            subtitle: root.settings.language !== "auto" ? "" : root.settings.language_of_shell ? I18n.tr("Follows the settings of the shell") : I18n.tr("Follows the system language")
             Segmented {
                 Layout.fillWidth: false
                 Layout.preferredWidth: 264
@@ -290,7 +290,7 @@ Page {
                 base: Theme.containerHigh
                 current: root.settings.language || "auto"
                 // Languages keep their own names, so everybody finds theirs.
-                options: [{ value: "auto", label: I18n.tr("System") }, { value: "en", label: "English" }, { value: "de", label: "Deutsch" }]
+                options: [{ value: "auto", label: I18n.tr("Automatic") }, { value: "en", label: "English" }, { value: "de", label: "Deutsch" }]
                 onPicked: (value) => Api.runAction("set_language", { language: value })
             }
         }

@@ -128,7 +128,7 @@ App, desktop and shell do not have to be updated together: a release only adds t
 
 ### Language
 
-The desktop app, the tray menu and the notifications speak English and German. They follow the language of your system (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`); **Settings → Language** overrides it. Messages for a phone are sent in the language of its app. The command line and the logs are always English. German texts are in [`locale/de.json`](hyprlink_desktop/locale/de.json), with the English text as the key.
+The desktop app, the tray menu and the notifications speak English and German. They follow the language set in hyprlink-shell, and without it the one of your system (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`); **Settings → Language** overrides both. Messages for a phone are sent in the language of its app. The command line and the logs are always English. German texts are in [`locale/de.json`](hyprlink_desktop/locale/de.json), with the English text as the key.
 
 ### Android App
 
