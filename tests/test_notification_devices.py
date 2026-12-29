@@ -157,7 +157,7 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
         for mine, other in ((self.dev_a, self.dev_b), (self.dev_b, self.dev_a)):
             self._call("GET", "/api/v1/live", token=mine["token"])
             with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="private text"), \
-                    mock.patch.object(phone_mod, "kde_push"), mock.patch.object(qc, "run", return_value=None):
+                    mock.patch.object(qc, "run", return_value=None):
                 phone_mod.phone_send_clipboard()
                 phone_mod.phone_share_file(str(shared))
                 phone_mod.phone_ping()
@@ -171,7 +171,7 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
         from hyprlink_desktop.system import phone as phone_mod
 
         sec.revoke_devices()
-        with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="old secret"), mock.patch.object(phone_mod, "kde_push"):
+        with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="old secret"):
             phone_mod.phone_send_clipboard()
         later = pair_test_device("Phone C", "10.0.0.33")
         self.assertEqual(phone_mod.take_pending_pushes(device_id=later["device_id"]), {})

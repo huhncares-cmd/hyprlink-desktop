@@ -64,13 +64,12 @@ def load_config() -> dict:
             "enabled": True,
             "host": "0.0.0.0",
             "port": DEFAULT_PORT,
-            "default_kde_device": "",
         }
         for key, value in defaults.items():
             if key not in cfg:
                 cfg[key] = value
                 changed = True
-        for dead in ("api_token", "pin", "auth_mode", "username", "hmac_secret", "vault_secret"):
+        for dead in ("api_token", "pin", "auth_mode", "username", "hmac_secret", "vault_secret", "default_kde_device"):
             if cfg.pop(dead, None) is not None:
                 changed = True
         ucfg = config.load_user_config()

@@ -110,8 +110,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ai-enable", action="store_true", help="enable desktop AI assistant integration")
     p.add_argument("--ai-disable", action="store_true", help="disable desktop AI assistant integration")
     p.add_argument("--ai-toggle", action="store_true", help="toggle desktop AI assistant integration")
-    p.add_argument("--kde-pair", nargs="?", const="", help="send the web app link to a KDE Connect device")
-    p.add_argument("--kde-ask", help="ask the assistant and push the answer via KDE Connect")
     p.add_argument("--clipboard-list", action="store_true")
     p.add_argument("--clipboard-select")
     p.add_argument("--clipboard-pin")
@@ -160,12 +158,6 @@ def _handle_daemon_cmd(a: argparse.Namespace) -> bool:
     elif a.ai_enable or a.ai_disable or a.ai_toggle:
         new_val = True if a.ai_enable else False if a.ai_disable else (not config.ai_enabled())
         _out(_phone_bundle(config.set_ai_enabled(new_val)))
-    elif a.kde_pair is not None:
-        info = srv.start_daemon()
-        _out({**info, "kde_push": desk.kde_push(a.kde_pair, url=info["base_url"], ping="HyprLink ready")})
-    elif a.kde_ask:
-        reply = (srv.run_agent(["--send-stdin"], timeout=240, stdin_data=a.kde_ask).get("history") or [{}])[-1].get("text", "")
-        _out({"ok": True, "reply": reply, "kde_push": desk.kde_push(text=reply[:1800], ping="Reply from assistant")})
     else:
         return False
     return True

@@ -1,4 +1,4 @@
-"""Phone presence, Wireless ADB, scrcpy mirroring, file push, pairing notifications, and KDE Connect fallback."""
+"""Phone presence, Wireless ADB, scrcpy mirroring, file push, and pairing notifications."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import threading
 import time
-import urllib.parse
 from pathlib import Path
 
 from .. import clipboard as clip
@@ -25,61 +24,6 @@ _PHONE_LOCK = threading.Lock()
 _ADB_CONNECT_LOCK = threading.Lock()
 _ADB_CONNECT_LAST = 0.0
 _ANDROID_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
-
-
-def kde_devices() -> list[dict]:
-    res = qc.run(["kdeconnect-cli", "-a"], timeout=1.5)
-    devices = []
-    for line in (res.stdout.splitlines() if res else []):
-        m = re.match(r"^- (.+?): (\S+) \((.*)\)$", line.strip())
-        if m:
-            status = m.group(3).lower()
-            devices.append({
-                "id": m.group(2),
-                "name": m.group(1),
-                "paired": "paired" in status,
-                "reachable": "reachable" in status,
-                "status": m.group(3),
-            })
-    return devices
-
-
-def kde_push(device_id: str = "", text: str = "", url: str = "", ping: str = "") -> dict:
-    if not shutil.which("kdeconnect-cli"):
-        return {"ok": False, "error": "kdeconnect-cli not installed"}
-    known = kde_devices()
-    if device_id:
-        clean_dev = device_id.strip()
-        if clean_dev.startswith("-") or not any(d["id"] == clean_dev for d in known):
-            return {"ok": False, "error": "Unknown or invalid KDE Connect device ID"}
-        dev = clean_dev
-    else:
-        reachable = [d["id"] for d in known if d["reachable"] and d["paired"]]
-        if len(reachable) > 1:
-            return {"ok": False, "error": "Several KDE Connect devices are reachable — choose one"}
-        dev = reachable[0] if reachable else ""
-    if not dev:
-        return {"ok": False, "error": "No reachable KDE Connect device"}
-    clean_url = (url or "").strip()
-    if clean_url:
-        parsed = urllib.parse.urlparse(clean_url)
-        if clean_url.startswith("-") or parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return {"ok": False, "error": "Only http:// and https:// URLs may be pushed via KDE Connect"}
-    # The same D-Bus calls kdeconnect-cli makes, without putting the text into its arguments.
-    errors = []
-    for plugin, method, signature, value in (
-        ("share", "shareUrls", "(as)", [clean_url] if clean_url else None),
-        ("share", "shareText", "(s)", text),
-        ("ping", "sendPing", "(s)", ping),
-    ):
-        if value:
-            error = session_bus.call(
-                "org.kde.kdeconnect", f"/modules/kdeconnect/devices/{dev}/{plugin}",
-                f"org.kde.kdeconnect.device.{plugin}", method, signature, (value,),
-            )
-            if error:
-                errors.append(error)
-    return {"ok": not errors, "device_id": dev, "errors": errors}
 
 
 def _phone_path() -> Path:
@@ -449,8 +393,7 @@ def phone_status(message: str = "") -> dict:
     app_recent = has_paired and (time.time() - st.get("last_seen", 0) < 45)
     has_app_bat = app_recent and st.get("battery") is not None and int(st.get("battery", -1)) >= 0
     adb = _adb_device(include_battery=not has_app_bat)
-    kde = next((d for d in kde_devices() if d["reachable"]), None) if has_paired else None
-    modes = [m for m, on in (("HyprLink", app_recent), ("ADB", bool(adb)), ("KDE Connect", bool(kde))) if on]
+    modes = [m for m, on in (("HyprLink", app_recent), ("ADB", bool(adb))) if on]
     battery = st.get("battery", -1) if has_app_bat else (adb.get("battery") if adb.get("battery") is not None else (-1 if not has_paired else st.get("battery", -1)))
     charging = bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False) if has_paired else False))
     if has_paired and not has_app_bat and adb.get("battery") is not None:
@@ -464,7 +407,7 @@ def phone_status(message: str = "") -> dict:
         "ok": True,
         "paired": has_paired,
         "connected": bool(modes),
-        "name": (st.get("name") or adb.get("name") or (kde["name"] if kde else "")) if (has_paired or adb) else "",
+        "name": (st.get("name") or adb.get("name") or "") if (has_paired or adb) else "",
         "ip": (st.get("ip") or adb.get("ip", "")) if (has_paired or adb) else "",
         "battery": battery if (battery is not None and (has_paired or adb)) else -1,
         "charging": charging if (has_paired or adb) else False,
@@ -489,7 +432,6 @@ def phone_send_clipboard() -> dict:
     device_id = _target_device()
     if device_id:
         _queue_push(f"pending_clipboard@{device_id}", clip_text)
-    kde_push(text=clip_text)
     return phone_status(tr("Clipboard sent"))
 
 
@@ -524,7 +466,6 @@ def phone_ping() -> dict:
     device_id = _target_device()
     if device_id:
         _queue_push(f"pending_ping@{device_id}", int(time.time()))
-    kde_push(ping=tr_pc("Your PC is looking for this phone"))
     adb = _adb_device()
     if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "shell", "input", "keyevent", "KEYCODE_WAKEUP"])

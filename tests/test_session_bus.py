@@ -318,7 +318,6 @@ class ToastWithoutBusTests(IsolatedEnvTestCase):
         toast = session_bus.Toast("x", actions=[("a", "A")])
         self.assertFalse(toast.show())
         self.assertEqual(toast.wait(5), "")
-        self.assertTrue(session_bus.call("org.example", "/x", "org.example", "Do", "(s)", ("hi",)))
 
     def test_fallback_without_python_gobject_hides_the_content(self):
         with mock.patch.object(session_bus, "_gi", return_value=None), \

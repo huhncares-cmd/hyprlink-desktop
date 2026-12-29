@@ -330,7 +330,6 @@ def status(r: Request):
         user={"username": sec.CURRENT_USER, "hostname": socket.gethostname()},
         device_id=r.auth.device_id,
         vault_unlocked=r.auth.vault_unlocked,
-        kde_devices=desk.kde_devices() if pol.feature_allowed(r.auth, "quick_actions") else [],
         theme=desk.theme_palette(),
         media=desk.media_state() if pol.feature_allowed(r.auth, "media") else {},
         lan_ips=lan_ips(),

@@ -31,7 +31,6 @@ pkgbase = hyprlink-desktop
 	optdepends = zenity: reply dialog for phone notifications and the send-file picker
 	optdepends = kdialog: alternative reply dialog and file picker
 	optdepends = rofi: alternative reply prompt for phone notifications
-	optdepends = kdeconnect: push text and links to KDE Connect devices
 	optdepends = polkit: one-click /dev/uinput setup (hyprlink --setup-uinput)
 	optdepends = python-pillow: resize desktop screen captures for the built-in AI assistant
 	optdepends = brightnessctl: fallback display brightness control

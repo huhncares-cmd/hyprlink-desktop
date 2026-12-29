@@ -144,7 +144,7 @@ class AdbDeviceChoiceTests(IsolatedEnvTestCase):
         shared = self.tmp / "report.pdf"
         shared.write_bytes(b"x")
         listing = mock.Mock(returncode=0, stdout=f"List of devices attached\n{self.EMULATOR}\n{self.USB}\n", stderr="")
-        with mock.patch.object(phone_mod.qc, "run", return_value=listing) as run, mock.patch.object(phone_mod, "kde_push"):
+        with mock.patch.object(phone_mod.qc, "run", return_value=listing) as run:
             phone_mod.phone_share_file(str(shared))
             phone_mod.phone_ping()
         commands = [c.args[0] for c in run.call_args_list]

@@ -1,4 +1,4 @@
-"""Clipboard, sharing, phone notifications, scrcpy, calendar, KDE Connect, terminal, and file routes."""
+"""Clipboard, sharing, phone notifications, scrcpy, calendar, terminal, and file routes."""
 
 from __future__ import annotations
 
@@ -36,22 +36,6 @@ def calendar_event(r: Request):
         [*cmd, "--add-event", "-"], input=payload, capture_output=True, text=True, timeout=20, env=qc.wayland_env()
     ).stdout
     return json.loads(out or "{}")
-
-
-@route("GET", "/api/v1/kdeconnect", access="module", module="quick_actions", capability="kdeconnect.list")
-def kdeconnect(r: Request):
-    return {"ok": True, "devices": desk.kde_devices()}
-
-
-@route("POST", "/api/v1/kdeconnect/push", access="module", module="quick_actions", capability="kdeconnect.push")
-def kdeconnect_push(r: Request):
-    res = desk.kde_push(
-        str(r.b("device_id") or ""),
-        str(r.b("text") or ""),
-        str(r.b("url") or ""),
-        str(r.b("ping_msg") or ""),
-    )
-    return (200 if res.get("ok") else 400), res
 
 
 @route("GET", "/api/v1/clipboard", access="module", module="clipboard", capability="clipboard.read")

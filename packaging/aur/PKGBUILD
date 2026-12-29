@@ -30,7 +30,6 @@ optdepends=(
   'zenity: reply dialog for phone notifications and the send-file picker'
   'kdialog: alternative reply dialog and file picker'
   'rofi: alternative reply prompt for phone notifications'
-  'kdeconnect: push text and links to KDE Connect devices'
   'polkit: one-click /dev/uinput setup (hyprlink --setup-uinput)'
   'python-pillow: resize desktop screen captures for the built-in AI assistant'
   'brightnessctl: fallback display brightness control'
