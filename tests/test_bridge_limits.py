@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import shlex
 import socket
 import ssl
 import threading
@@ -201,6 +202,13 @@ class AdbDeviceChoiceTests(IsolatedEnvTestCase):
             phone_mod.phone_ping()
         commands = [c.args[0] for c in run.call_args_list]
         self.assertFalse([c for c in commands if "keyevent" in c], commands)
+
+    def test_the_whole_text_arrives_on_the_phone(self):
+        listing = mock.Mock(returncode=0, stdout=f"List of devices attached\n{self.USB}\n", stderr="")
+        with mock.patch.object(phone_mod.qc, "run", return_value=listing) as run:
+            phone_mod.phone_ping()
+        post = next(c.args[0] for c in run.call_args_list if "notification" in c.args[0][-1])
+        self.assertEqual(shlex.split(post[-1])[-2:], ["hyprlink_ping", "Your PC is looking for this phone"])  # what the shell there reads
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import threading
@@ -604,10 +605,10 @@ def phone_ping() -> dict:
     adb = _adb_device()
     if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
-        qc.run([
-            "adb", "-s", adb["serial"], "shell", "cmd", "notification", "post",
-            "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", tr_pc("Your PC is looking for this phone"),
-        ])
+        # One argument: the shell on the phone would take the text apart otherwise.
+        qc.run(["adb", "-s", adb["serial"], "shell", shlex.join([
+            "cmd", "notification", "post", "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", tr_pc("Your PC is looking for this phone"),
+        ])])
     return phone_status(tr("Ringing your phone…"))
 
 

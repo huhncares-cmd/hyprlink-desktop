@@ -65,6 +65,11 @@ def media_wait(r: Request):
             desk.update_phone(device_id=r.auth.device_id)
         return pol.is_stream_authorized(r.auth, r.policy)
 
+    device_id = "" if r.auth.is_local else r.auth.device_id
+
+    def waiting() -> str:
+        return desk.pushes_waiting(pol.allowed_pushes(r.auth), device_id=device_id)
+
     res = desk.wait_for_media_change(
         r.q("since")[:32],
         timeout,
@@ -72,11 +77,15 @@ def media_wait(r: Request):
         include_media=allow_media,
         include_clipboard=allow_clip,
         is_authorized=still_here,
-        pushes=None if not push else lambda: desk.pushes_waiting(pol.allowed_pushes(r.auth), device_id="" if r.auth.is_local else r.auth.device_id),
+        pushes=waiting if push else None,
         push_seen=push,
     )
     if res.get("revoked"):
         return 401, {"ok": False, "error": tr("This phone is no longer signed in")}
+    if push and desk.take_pending_pushes({"pending_ping"}, device_id=device_id):
+        # The background service rings by itself, also when the app is closed.
+        res["ring"] = True
+        res["push"] = waiting()
     return res
 
 
