@@ -590,6 +590,10 @@ class SecurityRegressionTests(IsolatedEnvTestCase):
             st = ai_oauth.get_oauth_status()
             self.assertFalse(st["connected"])
 
+    def test_renewal_sas_deterministic_vector(self) -> None:
+        # Mirrored in the app (test/services_test.dart)
+        self.assertEqual(sec.compute_renewal_sas("test-salt", b"\x01\x02\x03\x04", b"\x05\x06\x07\x08", b"\x09\x0a\x0b\x0c"), "446 368")
+
     def test_pairing_sas_deterministic_vector(self) -> None:
         # Cross-platform test vector mirrored in Android Dart tests (test/services_test.dart)
         sas = sec.compute_pairing_sas(
