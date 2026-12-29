@@ -129,6 +129,7 @@ class TerminalSession:
                 env=env,
                 close_fds=True,
                 start_new_session=new_session,
+                umask=qc.user_umask(),
             )
         except Exception:
             try:

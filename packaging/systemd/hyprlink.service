@@ -8,6 +8,7 @@ Type=simple
 ExecStart=/usr/bin/hyprlink serve
 Restart=on-failure
 RestartSec=3
+# Only for the files of the bridge: the remote terminal, commands and opened apps get the usual one.
 UMask=0077
 # Remote terminal sessions and approved AI commands run inside this unit's cgroup and
 # share /tmp with the desktop (MPRIS album art, build artefacts). No PrivateTmp and no
@@ -16,6 +17,8 @@ UMask=0077
 # unit nearly all of them imply NoNewPrivileges, which breaks sudo in the remote terminal.
 # A kernel OOM kill of one child (e.g. a large build) must not stop the whole bridge.
 OOMPolicy=continue
+# Apps opened from the phone and the program that holds the clipboard outlive a restart of the bridge.
+KillMode=process
 
 [Install]
 WantedBy=graphical-session.target

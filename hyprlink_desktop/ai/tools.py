@@ -156,6 +156,7 @@ def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof 
             stderr=subprocess.STDOUT,
             cwd=str(HOME),
             start_new_session=True,
+            umask=qc.user_umask(),
             env=qc.wayland_env(),
         )
         keeper.stdin.close()

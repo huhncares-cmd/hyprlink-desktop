@@ -159,6 +159,25 @@ def wayland_env() -> dict[str, str]:
     return env
 
 
+def user_umask() -> int:
+    """The umask for programs that work for the user: the terminal, commands, opened apps.
+
+    The systemd unit keeps the files of the service private (0077). A project cloned from the phone
+    should still look like one cloned at the PC, so these programs get what systemd has itself for
+    this user. -1 keeps the current one, which is right if the user started the service.
+    """
+    if os.environ.get("SYSTEMD_EXEC_PID") != str(os.getpid()):
+        return -1
+    try:
+        parent = Path(f"/proc/{os.getppid()}")
+        if parent.stat().st_uid != os.getuid():
+            return -1
+        found = re.search(r"^Umask:\s*([0-7]+)$", (parent / "status").read_text(), re.MULTILINE)
+    except OSError:
+        return -1
+    return int(found.group(1), 8) | 0o022 if found else -1
+
+
 def run(cmd: list[str], timeout: float = 3.0, **kwargs) -> subprocess.CompletedProcess | None:
     """Runs a desktop command with the Wayland environment; returns None if it failed to start."""
     if not cmd or not shutil.which(cmd[0]):

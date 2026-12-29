@@ -227,6 +227,7 @@ def xdg_open(target: str) -> bool:
         stderr=subprocess.DEVNULL,
         env=qc.wayland_env(),
         start_new_session=True,
+        umask=qc.user_umask(),
     )
     return True
 

@@ -25,6 +25,7 @@ import time
 import traceback
 import urllib.parse
 from pathlib import Path
+from typing import Callable
 
 from . import common as qc
 from . import config
@@ -694,6 +695,9 @@ def _report_damaged_config(path: Path, locked: bool) -> None:
 def serve(*, port_override: int | None = None, host_override: str | None = None) -> None:
     config.on_damaged = _report_damaged_config
     cfg = sec.load_config()
+    if not cfg.get("enabled", True) and os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid()):
+        logger.warning("HyprLink is switched off. Switch it on in the app or with: hyprlink start")
+        return
     port = int(port_override if port_override is not None else cfg.get("port", sec.DEFAULT_PORT))
     host = host_override if host_override is not None else str(cfg.get("host", "0.0.0.0"))
     pid_file = qc.runtime_path("bridge.pid")
@@ -732,17 +736,21 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
     def stop(*_args):
         threading.Thread(target=server.shutdown, daemon=True).start()
 
-    def start_new_version() -> None:
+    def start_again() -> None:
         again.set()
         stop()
 
+    global restart_here
+    restart_here = start_again
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    restart.UpdateWatch(_in_use, start_new_version).start()
+    restart.UpdateWatch(_in_use, start_again).start()
     try:
         server.serve_forever()
     finally:
         term.close_all()
+        events.stop_all()  # start_again() keeps the process
         if tray_obj is not None:
             try:
                 tray_obj.stop()
@@ -754,6 +762,23 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
         restart.start_again()
 
 
+_UNIT = "hyprlink.service"
+#: Set while the service runs in this process, for the tray menu.
+restart_here: Callable[[], None] | None = None
+
+
+def _start_unit() -> bool:
+    """Lets systemd start the service if its unit is switched on: it starts it again after a crash."""
+    if any(os.environ.get(name) for name in ("HYPRLINK_CONFIG", "HYPRLINK_DATA_DIR", "HYPRLINK_RUNTIME_DIR")):
+        return False  # The unit does not know about these.
+    enabled = qc.run(["systemctl", "--user", "is-enabled", _UNIT])
+    if not enabled or enabled.returncode != 0:
+        return False
+    qc.run(["systemctl", "--user", "reset-failed", _UNIT])
+    started = qc.run(["systemctl", "--user", "start", _UNIT], timeout=15)
+    return bool(started and started.returncode == 0)
+
+
 def start_daemon(force: bool = False) -> dict:
     cfg = sec.load_config()
     if force and not cfg.get("enabled", True):
@@ -762,12 +787,22 @@ def start_daemon(force: bool = False) -> dict:
     port = int(cfg.get("port", sec.DEFAULT_PORT))
     host = _local_connect_host(cfg)
     if cfg.get("enabled", True) and not is_running(port, host):
-        log = qc.runtime_path("bridge.log").open("ab")
-        env = qc.wayland_env()
-        pkg_root = str(PKG_DIR.parent)
-        existing_pp = env.get("PYTHONPATH", "")
-        if pkg_root not in existing_pp.split(os.pathsep):
-            env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
+        if not _start_unit():
+            _spawn_daemon()
+        for _ in range(30):
+            if is_running(port, host):
+                break
+            time.sleep(0.1)
+    return bridge_info()
+
+
+def _spawn_daemon() -> None:
+    env = qc.wayland_env()
+    pkg_root = str(PKG_DIR.parent)
+    existing_pp = env.get("PYTHONPATH", "")
+    if pkg_root not in existing_pp.split(os.pathsep):
+        env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
+    with qc.runtime_path("bridge.log").open("ab") as log:
         subprocess.Popen(
             [sys.executable, "-m", "hyprlink_desktop", "--serve"],
             stdout=log,
@@ -776,11 +811,6 @@ def start_daemon(force: bool = False) -> dict:
             start_new_session=True,
             env=env,
         )
-        for _ in range(30):
-            if is_running(port, host):
-                break
-            time.sleep(0.1)
-    return bridge_info()
 
 
 def is_bridge_process(pid: int) -> bool:
