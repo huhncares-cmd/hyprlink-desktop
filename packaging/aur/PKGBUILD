@@ -34,6 +34,7 @@ optdepends=(
   'python-pillow: resize desktop screen captures for the built-in AI assistant'
   'brightnessctl: fallback display brightness control'
   'avahi: mDNS discovery for one-click Wireless ADB pairing'
+  'wtype: type emoji and other characters your keyboard layout does not have'
 )
 makedepends=(
   'qt6-base'

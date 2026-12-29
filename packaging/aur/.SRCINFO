@@ -35,6 +35,7 @@ pkgbase = hyprlink-desktop
 	optdepends = python-pillow: resize desktop screen captures for the built-in AI assistant
 	optdepends = brightnessctl: fallback display brightness control
 	optdepends = avahi: mDNS discovery for one-click Wireless ADB pairing
+	optdepends = wtype: type emoji and other characters your keyboard layout does not have
 	source = hyprlink-desktop-3.3.0.tar.gz::https://github.com/huhncares-cmd/hyprlink-desktop/archive/refs/tags/v3.3.0.tar.gz
 	sha256sums = 75e5e7d27bea01e26048e9589aaab314d77b681b401c045f9253c34038c8d903
 
