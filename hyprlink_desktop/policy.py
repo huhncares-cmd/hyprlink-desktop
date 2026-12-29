@@ -44,6 +44,7 @@ class RoutePolicy:
     capability: str = ""
     strict_exempt: bool = False
     max_body: int | None = None
+    raw_body: bool = False  # the route reads the body itself, piece by piece; the Vault token has to be in the header
 
     def __post_init__(self) -> None:
         if self.access not in ("public", "device", "vault_always", "module"):

@@ -140,6 +140,7 @@ class SendFileTests(IsolatedEnvTestCase):
         handler.requestline = "GET /x HTTP/1.1"
         handler.command = "GET"
         handler.client_address = ("127.0.0.1", 0)
+        handler.headers = {}
         handler.close_connection = False
         handler._headers_buffer = []
         out = _Buffer()

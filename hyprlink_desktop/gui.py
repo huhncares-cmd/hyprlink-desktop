@@ -260,7 +260,7 @@ def _act_daemon_restart(_body: dict) -> dict:
 
 def _act_send_file(body: dict) -> dict:
     res = desk.phone_share_file(_strip_file_url(str(body.get("path") or "")))
-    return {"ok": True, "message": res.get("action_message") or tr("File is being sent")}
+    return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or tr("File is being sent")}
 
 
 def _act_scrcpy(body: dict) -> dict:

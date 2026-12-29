@@ -102,24 +102,28 @@ def list_directory(raw_dir: str = "", *, show_hidden: bool = False) -> dict:
     }
 
 
-def save_incoming_file(filename: str, data: bytes) -> Path:
+def claim_incoming_name(filename: str) -> Path:
+    """Creates an empty file for something from the phone, under a name that is still free."""
     shared = config.shared_dir()
     shared.mkdir(parents=True, exist_ok=True)
-    name = qc.sanitize_filename(filename, f"upload_{int(time.time())}.bin")
+    base = shared / qc.sanitize_filename(filename, f"upload_{int(time.time())}.bin")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    base = shared / name
     candidates = [base, shared / f"{base.stem}_{int(time.time())}{base.suffix}"]
     for _ in range(12):
         candidates.append(shared / f"{base.stem}_{int(time.time())}_{secrets.token_hex(3)}{base.suffix}")
     for dest in candidates:
         try:
-            fd = os.open(dest, flags, 0o644)
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
+            os.close(os.open(dest, flags, 0o644))
             return dest
         except FileExistsError:
             continue
     raise OSError("Could not allocate unique destination filename")
+
+
+def save_incoming_file(filename: str, data: bytes) -> Path:
+    dest = claim_incoming_name(filename)
+    dest.write_bytes(data)
+    return dest
 
 
 def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source: str = "phone") -> dict:

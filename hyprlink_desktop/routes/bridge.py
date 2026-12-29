@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import base64
+import errno
 import json
+import logging
+import re
 import subprocess
 
 from .. import common as qc
@@ -14,6 +17,8 @@ from .. import security as sec
 from .. import terminal as term
 from . import Request, route
 from ..i18n import tr, tr_pc
+
+logger = logging.getLogger(__name__)
 
 
 @route("GET", "/api/v1/calendar", access="module", module="quick_actions", capability="calendar.read")
@@ -152,8 +157,8 @@ def push_file(r: Request):
     path = desk.pushed_file(r.q("id"))
     if not path:
         return 404, {"ok": False, "error": tr("This file is no longer available")}
-    with desk.pushed_file_transfer(r.q("id")):
-        r.h.send_file(path)
+    with desk.pushed_file_transfer(r.q("id")) as transfer:
+        transfer.done = r.h.send_file(path)
 
 
 @route("POST", "/api/v1/phone/notification", access="module", module="notifications", capability="notifications.ingest")
@@ -354,6 +359,49 @@ def file_upload(r: Request):
     if r.b("open_on_desktop") or r.b("open"):
         desk.xdg_open(str(dest))
     return {"ok": True, "filename": dest.name, "path": str(dest), "size": len(data)}
+
+
+def _upload_error(exc: OSError) -> tuple[int, dict]:
+    if isinstance(exc, desk.NoSpace) or exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return 507, {"ok": False, "error": tr("There is not enough space on the PC")}
+    logger.warning("Couldn't store a file from the phone: %s", exc)
+    return 500, {"ok": False, "error": tr("The PC couldn't save the file")}
+
+
+@route("GET", "/api/v1/files/stream", access="module", module="files", capability="files.upload")
+def file_stream_state(r: Request):
+    """How much of an upload has arrived. The phone asks before it sends a file or the rest of it."""
+    if not desk.valid_upload(r.q("id"), r.q("size")):
+        return 400, {"ok": False, "error": "Invalid upload"}
+    try:
+        return {"ok": True, "offset": desk.upload_offset(r.auth.device_id, r.q("id"), int(r.q("size")))}
+    except OSError as exc:
+        return _upload_error(exc)
+
+
+@route("POST", "/api/v1/files/stream", access="module", module="files", capability="files.upload", raw_body=True)
+def file_stream(r: Request):
+    """Takes a file as it is, from `offset` on. Everything else is in the address."""
+    if not desk.valid_upload(r.q("id"), r.q("size")) or not r.q("offset").isdigit():
+        return 400, {"ok": False, "error": "Invalid upload"}
+    size, name = int(r.q("size")), r.q("name")
+    try:
+        dest = desk.receive_upload(r.auth.device_id, r.q("id"), size, int(r.q("offset")), r.h.body_chunks(), name)
+    except ConnectionError:
+        raise
+    except OSError as exc:
+        return _upload_error(exc)
+    if dest is None:
+        return 409, {"ok": False, "incomplete": True, "error": tr("The transfer was interrupted")}
+    # Several files are announced once, with the last one.
+    count = int(r.q("count")) if re.fullmatch(r"\d{1,4}", r.q("count")) else 1
+    if count > 1:
+        qc.notify(tr_pc("{count} files received from phone", count=count), str(dest.parent))
+    elif count:
+        qc.notify(tr_pc("File received from phone"), f"{dest.name} → {dest.parent}")
+    if r.q("open") == "1":
+        desk.xdg_open(str(dest))
+    return {"ok": True, "filename": dest.name, "path": str(dest), "size": size}
 
 
 @route("POST", "/api/v1/files/open", access="module", module="files", capability="files.open")

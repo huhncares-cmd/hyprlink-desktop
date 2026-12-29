@@ -349,6 +349,7 @@ def live(r: Request):
         charging={"1": True, "true": True, "0": False, "false": False}.get(charging),
         device_id=r.auth.device_id,
         app_version=r.q("app_version")[:16],
+        file_stream=r.q("file_stream") == "1",
     )
     if sec.list_devices() and pol.feature_allowed(r.auth, "scrcpy"):
         desk.maybe_autoconnect_adb(r.ip, trusted=True)

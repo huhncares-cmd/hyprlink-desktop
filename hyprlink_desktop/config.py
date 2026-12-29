@@ -648,6 +648,7 @@ def capabilities() -> dict:
         "ai": ai_enabled(),
         "ai_available": ai_available(),
         "calendar": calendar_agent_cmd() is not None,
+        "file_stream": True,  # /files/stream and Range downloads: files of any size, resumable
         "has_theme_toggle": theme_toggle_cmd() is not None,
         "allow_local_only_notifications": allow_local_only_notifications(),
         "theme_sync": theme_sync_enabled(),

@@ -61,6 +61,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     sys_version = ""
     timeout = 60
     _headers_sent = False
+    _unread = 0  # bytes of a raw body that the route has not read yet
 
     def log_message(self, *_args) -> None:
         pass
@@ -116,32 +117,54 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send_json(self, code: int, payload: dict) -> None:
         self.send_bytes(code, desk.json_dumps(payload), "application/json; charset=utf-8")
 
-    def send_file(self, path: Path) -> None:
+    def _wanted_part(self, size: int, etag: str) -> int:
+        """First byte to send: apps continue a broken download with "Range: bytes=123-"."""
+        wanted = re.fullmatch(r"bytes=(\d{1,18})-", (self.headers.get("Range") or "").strip())
+        if not wanted or (self.headers.get("If-Range") or etag).strip() != etag:
+            return 0
+        start = int(wanted[1])
+        return start if start < size else 0
+
+    def send_file(self, path: Path) -> bool:
+        """True when the file was sent to its end."""
         # O_NONBLOCK: opening a FIFO must not park the handler thread waiting for a writer.
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(path, flags)
         except OSError:
             self.send_json(404, {"ok": False, "error": tr("This file is no longer available")})
-            return
+            return False
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 # FIFOs, sockets and device nodes are never served (hang / endless stream / info leak).
                 self.send_json(404, {"ok": False, "error": tr("This file is no longer available")})
-                return
+                return False
             os.set_blocking(fd, True)
-            self.send_response(200)
+            etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            start = self._wanted_part(st.st_size, etag)
+            self.send_response(206 if start else 200)
+            if start:
+                self.send_header("Content-Range", f"bytes {start}-{st.st_size - 1}/{st.st_size}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", etag)
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(st.st_size))
+            self.send_header("Content-Length", str(st.st_size - start))
             self.send_header("Content-Disposition", qc.content_disposition("attachment", path.name))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             with os.fdopen(fd, "rb") as fh:
                 fd = -1
-                while chunk := fh.read(256 * 1024):
+                fh.seek(start)
+                left = st.st_size - start
+                # A log that keeps growing must not send more than was announced.
+                while left and (chunk := fh.read(min(left, 256 * 1024))):
                     self.wfile.write(chunk)
+                    left -= len(chunk)
+            if left:  # it got shorter: the other side waits for bytes that never come
+                self.close_connection = True
+            return not left
         finally:
             if fd >= 0:
                 try:
@@ -176,8 +199,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = {}
         return data if isinstance(data, dict) else {}
 
+    def body_chunks(self):
+        """The body of a raw_body route, piece by piece."""
+        while self._unread:
+            try:
+                chunk = self.rfile.read1(min(self._unread, 256 * 1024))
+            except OSError as exc:  # not to be mixed up with a problem of the disk
+                raise ConnectionAbortedError("upload interrupted") from exc
+            if not chunk:
+                raise ConnectionAbortedError("upload interrupted")
+            self._unread -= len(chunk)
+            yield chunk
+
+    def _raw_body_length(self) -> int | None:
+        length = self.headers.get("Content-Length") or ""
+        if (self.headers.get("Transfer-Encoding") or "").strip() or not re.fullmatch(r"\d{1,18}", length.strip()):
+            self.close_connection = True
+            self.send_json(411, {"ok": False, "error": "Content-Length is required."})
+            return None
+        return int(length)
+
     def _dispatch(self, method: str) -> None:
         self._headers_sent = False
+        self._unread = 0
         i18n.use_request(self.headers.get("Accept-Language"))
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
@@ -238,19 +282,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body_limit = MAX_PUBLIC_BODY
         else:
             body_limit = MAX_JSON_BODY
-        body = self._read_body(limit=body_limit) if method == "POST" else {}
+        if route_policy.raw_body:
+            length = self._raw_body_length()
+            if length is None:
+                return
+            self._unread, body = length, {}
+        else:
+            body = self._read_body(limit=body_limit) if method == "POST" else {}
         if body is None:
             return
 
         if route_policy.access != "public":
             deny = pol.check_module_and_vault(auth, route_policy, self.headers, body)
             if deny is not None:
+                self.close_connection = self.close_connection or bool(self._unread)
                 self.send_json(deny[0], deny[1])
                 return
 
         try:
             result = fn(Request(self, query, body, auth, route_policy))
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
+            self.close_connection = True
             return
         except Exception as exc:
             if not self._headers_sent:
@@ -259,6 +311,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 self.close_connection = True
             return
+        if self._unread:
+            self.close_connection = True  # the rest of the body would look like the next request
         if result is not None:
             code, payload = result if isinstance(result, tuple) else (200, result)
             self.send_json(code, payload)

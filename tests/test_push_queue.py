@@ -65,7 +65,8 @@ class FileQueueTests(IsolatedEnvTestCase):
     def test_two_files_both_arrive(self):
         names = []
         while file := self._next():
-            with phone.pushed_file_transfer(file["id"]):
+            with phone.pushed_file_transfer(file["id"]) as transfer:
+                transfer.done = True
                 self.assertTrue(phone.pushed_file(file["id"]).is_file())
             names.append(file["name"])
         self.assertEqual(names, ["a.txt", "b.txt"])
@@ -86,11 +87,29 @@ class FileQueueTests(IsolatedEnvTestCase):
 
     def test_a_running_download_is_not_offered_a_second_time(self):
         file = self._next()
-        with phone.pushed_file_transfer(file["id"]):
+        with phone.pushed_file_transfer(file["id"]) as transfer:
+            transfer.done = True
             self.clock += 600
             self.assertEqual(self._next()["name"], "b.txt")
         self.clock += 600
         self.assertEqual(self._next()["name"], "b.txt")
+
+    def test_old_apps_are_not_sent_what_they_would_drop(self):
+        big = self.tmp / "film.mkv"
+        with big.open("wb") as fh:
+            fh.truncate(phone._OLD_APP_FILE_LIMIT + 1)
+        waiting = len(phone._phone_state()[f"pending_file@{DEVICE}"])
+        for streams, sent in ((False, 0), (True, 1)):
+            phone.update_phone(device_id=DEVICE, app_version="3.4.0", file_stream=streams)
+            phone.update_phone(device_id=DEVICE, app_version="3.4.0")  # /media/wait does not know
+            self.assertEqual(phone.phone_share_file(str(big)).get("ok"), None if streams else False)
+            self.assertEqual(len(phone._phone_state()[f"pending_file@{DEVICE}"]), waiting + sent)
+
+    def test_several_files_can_be_picked(self):
+        picked = [str(self.tmp / "a.txt"), str(self.tmp / "gone.txt"), str(self.tmp / "b.txt")]
+        with mock.patch.object(phone, "_pick_files", return_value=picked):
+            phone.phone_share_file()
+        self.assertEqual([i["name"] for i in phone._phone_state()[f"pending_file@{DEVICE}"]], ["a.txt", "b.txt", "a.txt", "b.txt"])
 
     def test_old_files_are_dropped(self):
         self.clock += 13 * 3600

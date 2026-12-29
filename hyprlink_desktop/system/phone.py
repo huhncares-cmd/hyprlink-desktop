@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from .. import clipboard as clip
 from .. import common as qc
@@ -47,6 +48,7 @@ def update_phone(
     *,
     device_id: str = "",
     app_version: str = "",
+    file_stream: bool | None = None,
 ) -> None:
     with _PHONE_LOCK:
         st = _phone_state()
@@ -63,7 +65,9 @@ def update_phone(
         # HyprLink app version per paired device (strict x.y.z only), for the compatibility check.
         if device_id and device_id != "__local__" and _APP_VERSION_RE.match(app_version or ""):
             versions = st.get("app_versions") if isinstance(st.get("app_versions"), dict) else {}
-            versions[device_id] = {"version": app_version, "seen": int(time.time())}
+            if file_stream is None:  # only /live tells
+                file_stream = bool((versions.get(device_id) or {}).get("file_stream"))
+            versions[device_id] = {"version": app_version, "seen": int(time.time()), "file_stream": file_stream}
             # Bounded: keep the 8 most recently seen devices.
             st["app_versions"] = dict(sorted(versions.items(), key=lambda kv: -int(kv[1].get("seen", 0)))[:8])
         st["last_seen"] = int(time.time())
@@ -190,18 +194,17 @@ def pushed_file(file_id: str) -> Path | None:
 @contextlib.contextmanager
 def pushed_file_transfer(file_id: str):
     """Around the download of a queued file: only one that went through takes it out of the queue."""
+    transfer = SimpleNamespace(done=False)
     with _PHONE_LOCK:
         _FILES_RUNNING.add(file_id)
-    done = False
     try:
-        yield
-        done = True
+        yield transfer
     finally:
         with _PHONE_LOCK:
             _FILES_RUNNING.discard(file_id)
             st = _phone_state()
             for key in [k for k in st if k.startswith("pending_file")]:
-                st[key] = [i for i in _waiting(st, key) if not (done and i.get("id") == file_id)]
+                st[key] = [i for i in _waiting(st, key) if not (transfer.done and i.get("id") == file_id)]
             qc.write_json(_phone_path(), st)
 
 
@@ -501,29 +504,53 @@ def phone_send_clipboard() -> dict:
     return phone_status(tr("Clipboard sent"))
 
 
+_OLD_APP_FILE_LIMIT = 64 * 1024 * 1024  # apps up to 3.3 keep a file in memory and drop bigger ones silently
+
+
+def _pick_files() -> list[str]:
+    for picker in (
+        ["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=" + tr_pc("Send file to phone")],
+        ["kdialog", "--getopenfilename", str(qc.HOME), "--multiple", "--separate-output"],
+    ):
+        if shutil.which(picker[0]):
+            res = qc.run(picker, timeout=300)
+            return res.stdout.splitlines() if res and res.returncode == 0 else []
+    return []
+
+
 def phone_share_file(path: str = "") -> dict:
-    chosen = path.strip()
-    if not chosen:
-        for picker in (["zenity", "--file-selection", "--title=" + tr_pc("Send file to phone")], ["kdialog", "--getopenfilename", str(qc.HOME)]):
-            if shutil.which(picker[0]):
-                res = qc.run(picker, timeout=300)
-                chosen = res.stdout.strip() if res and res.returncode == 0 else ""
-                break
-    src = Path(chosen).expanduser().resolve() if chosen else None
-    if not src or not src.is_file():
+    sources = []
+    for chosen in [path.strip()] if path.strip() else _pick_files():
+        with contextlib.suppress(OSError, RuntimeError):
+            src = Path(chosen).expanduser().resolve()
+            if chosen and src.is_file():
+                sources.append((src, src.stat().st_size))
+    if not sources:
         return phone_status(tr("No file selected"))
-    file_id = secrets.token_urlsafe(12)
     device_id = _target_device()
     with _PHONE_LOCK:
         st = _phone_state()
-        shares = {k: v for k, v in st.get("shared_files", {}).items() if v.get("expires", 0) > time.time()}
-        shares[file_id] = {"path": str(src), "expires": time.time() + _FILE_TTL}
-        st["shared_files"] = shares
-        if device_id:
-            queue = f"pending_file@{device_id}"
-            st[queue] = [*_waiting(st, queue), {"id": file_id, "name": src.name, "size": src.stat().st_size}][-_PUSH_LIMIT:]
-        qc.write_json(_phone_path(), st)
-    return phone_status(tr("Sending {name}…", name=src.name))
+        app = (st.get("app_versions") or {}).get(device_id)
+        if app and not app.get("file_stream") and any(size > _OLD_APP_FILE_LIMIT for _src, size in sources):
+            too_big = True
+        else:
+            too_big = False
+            now = time.time()
+            shares = {k: v for k, v in st.get("shared_files", {}).items() if v.get("expires", 0) > now}
+            waiting = _waiting(st, f"pending_file@{device_id}")
+            for src, size in sources:
+                file_id = secrets.token_urlsafe(12)
+                shares[file_id] = {"path": str(src), "expires": now + _FILE_TTL}
+                waiting = [*waiting, {"id": file_id, "name": src.name, "size": size}]
+            st["shared_files"] = shares
+            if device_id:
+                st[f"pending_file@{device_id}"] = waiting[-_PUSH_LIMIT:]
+            qc.write_json(_phone_path(), st)
+    if too_big:
+        return {**phone_status(tr("The app on your phone is too old for files over 64 MB. Update HyprLink on the phone.")), "ok": False}
+    if len(sources) > 1:
+        return phone_status(tr("Sending {count} files…", count=len(sources)))
+    return phone_status(tr("Sending {name}…", name=sources[0][0].name))
 
 
 def phone_ping() -> dict:

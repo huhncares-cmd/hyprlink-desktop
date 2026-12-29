@@ -49,6 +49,7 @@ def route(
     module: str | None = None,
     strict_exempt: bool = False,
     max_body: int | None = None,
+    raw_body: bool = False,
 ):
     """Registers an HTTP route with mandatory explicit security classification (fails closed)."""
     rp = pol.RoutePolicy(
@@ -57,6 +58,7 @@ def route(
         capability=capability,
         strict_exempt=strict_exempt,
         max_body=max_body,
+        raw_body=raw_body,
     )
 
     def deco(fn):

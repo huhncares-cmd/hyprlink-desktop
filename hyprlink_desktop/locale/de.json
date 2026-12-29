@@ -455,5 +455,11 @@
   "This is too large to send": "Das ist zu groß zum Senden",
   "HyprLink can't read its settings": "HyprLink kann seine Einstellungen nicht lesen",
   "{file} is damaged. Nothing can be used from the phone until it is repaired or deleted.": "{file} ist beschädigt. Vom Handy aus geht nichts, bis du sie reparierst oder löschst.",
-  "{file} is damaged. Your last working settings stay active.": "{file} ist beschädigt. Deine letzten funktionierenden Einstellungen bleiben aktiv."
+  "{file} is damaged. Your last working settings stay active.": "{file} ist beschädigt. Deine letzten funktionierenden Einstellungen bleiben aktiv.",
+  "There is not enough space on the PC": "Auf dem PC ist nicht genug Platz",
+  "The PC couldn't save the file": "Der PC konnte die Datei nicht speichern",
+  "The transfer was interrupted": "Die Übertragung wurde unterbrochen",
+  "{count} files received from phone": "{count} Dateien vom Handy empfangen",
+  "The app on your phone is too old for files over 64 MB. Update HyprLink on the phone.": "Die App auf deinem Handy ist zu alt für Dateien über 64 MB. Aktualisiere HyprLink auf dem Handy.",
+  "Sending {count} files…": "{count} Dateien werden gesendet…"
 }
