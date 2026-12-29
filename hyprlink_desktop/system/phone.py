@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import secrets
@@ -91,11 +92,55 @@ def _target_device() -> str:
     return max(sec.list_devices(), key=lambda d: int(d.get("last_used") or 0))["device_id"]
 
 
+# Released apps take one value per kind and poll, so everything behind the first one waits its turn.
+_PUSH_LIMIT = 50
+_FILE_TTL = 12 * 3600
+_FILE_TRIES = 3
+_FILE_RETRY_S = 60.0
+_FILES_RUNNING: set[str] = set()  # ids that are being downloaded right now
+
+
+def _waiting(st: dict, key: str) -> list:
+    value = st.get(key)
+    return value if isinstance(value, list) else [value] if value else []
+
+
 def _queue_push(key: str, value) -> None:
     with _PHONE_LOCK:
         st = _phone_state()
-        st[key] = value
+        # Ringing once is enough, however often it was asked for.
+        st[key] = [value] if key.startswith("pending_ping") else [*_waiting(st, key), value][-_PUSH_LIMIT:]
         qc.write_json(_phone_path(), st)
+
+
+def _next_file(st: dict, key: str) -> dict | None:
+    """The next file to announce. It stays queued until it was downloaded, and is announced again if that failed."""
+    now = time.time()
+    shares = st.get("shared_files") if isinstance(st.get("shared_files"), dict) else {}
+    left, found = [], None
+    for item in _waiting(st, key):
+        share = shares.get(item.get("id")) if isinstance(item, dict) else None
+        if not share or share.get("expires", 0) < now:
+            continue
+        busy = item["id"] in _FILES_RUNNING or now - float(share.get("announced") or 0) < _FILE_RETRY_S
+        if not busy and share.get("tries", 0) >= _FILE_TRIES:
+            continue
+        left.append(item)
+        if found is None and not busy:
+            found = item
+            share.update(announced=now, tries=int(share.get("tries", 0)) + 1)
+    st[key] = left
+    return found
+
+
+def _take_next(st: dict, key: str):
+    if key.startswith("pending_file"):
+        return _next_file(st, key)
+    waiting = _waiting(st, key)
+    if not waiting:
+        return None
+    st[key] = waiting[1:]
+    return waiting[0]
 
 
 _PUSH_KEYS = (
@@ -119,13 +164,16 @@ def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None, *
         return {}
     with _PHONE_LOCK:
         st = _phone_state()
-        pushes = {k: st.pop(k) for k in keys if st.get(k)}
-        if device_id:
-            for k in keys:
-                scoped = st.pop(f"{k}@{device_id}", None)
-                if scoped:
-                    pushes[k] = scoped
-        if pushes:
+        queues = [q for k in keys for q in ((f"{k}@{device_id}", k) if device_id else (k,)) if st.get(q)]
+        pushes: dict = {}
+        for queue in queues:
+            kind = queue.partition("@")[0]
+            if kind not in pushes and (value := _take_next(st, queue)):
+                pushes[kind] = value
+        if queues:
+            for queue in queues:
+                if not st.get(queue):
+                    st.pop(queue, None)
             qc.write_json(_phone_path(), st)
         return pushes
 
@@ -137,6 +185,24 @@ def pushed_file(file_id: str) -> Path | None:
         return None
     path = Path(entry["path"])
     return path if path.is_file() else None
+
+
+@contextlib.contextmanager
+def pushed_file_transfer(file_id: str):
+    """Around the download of a queued file: only one that went through takes it out of the queue."""
+    with _PHONE_LOCK:
+        _FILES_RUNNING.add(file_id)
+    done = False
+    try:
+        yield
+        done = True
+    finally:
+        with _PHONE_LOCK:
+            _FILES_RUNNING.discard(file_id)
+            st = _phone_state()
+            for key in [k for k in st if k.startswith("pending_file")]:
+                st[key] = [i for i in _waiting(st, key) if not (done and i.get("id") == file_id)]
+            qc.write_json(_phone_path(), st)
 
 
 def _adb_cache_path() -> Path:
@@ -451,10 +517,11 @@ def phone_share_file(path: str = "") -> dict:
     with _PHONE_LOCK:
         st = _phone_state()
         shares = {k: v for k, v in st.get("shared_files", {}).items() if v.get("expires", 0) > time.time()}
-        shares[file_id] = {"path": str(src), "expires": time.time() + 900}
+        shares[file_id] = {"path": str(src), "expires": time.time() + _FILE_TTL}
         st["shared_files"] = shares
         if device_id:
-            st[f"pending_file@{device_id}"] = {"id": file_id, "name": src.name, "size": src.stat().st_size}
+            queue = f"pending_file@{device_id}"
+            st[queue] = [*_waiting(st, queue), {"id": file_id, "name": src.name, "size": src.stat().st_size}][-_PUSH_LIMIT:]
         qc.write_json(_phone_path(), st)
     return phone_status(tr("Sending {name}…", name=src.name))
 

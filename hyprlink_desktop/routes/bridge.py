@@ -152,7 +152,8 @@ def push_file(r: Request):
     path = desk.pushed_file(r.q("id"))
     if not path:
         return 404, {"ok": False, "error": tr("This file is no longer available")}
-    r.h.send_file(path)
+    with desk.pushed_file_transfer(r.q("id")):
+        r.h.send_file(path)
 
 
 @route("POST", "/api/v1/phone/notification", access="module", module="notifications", capability="notifications.ingest")

@@ -66,6 +66,7 @@ from .system.phone import (
     phone_share_file,
     phone_status,
     pushed_file,
+    pushed_file_transfer,
     take_pending_pushes,
     update_phone,
 )
@@ -130,6 +131,7 @@ __all__ = [
     "phone_share_file",
     "phone_status",
     "pushed_file",
+    "pushed_file_transfer",
     "queue_phone_action",
     "queue_phone_dismiss",
     "queue_phone_open",
