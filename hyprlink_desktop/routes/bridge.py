@@ -142,7 +142,7 @@ def share(r: Request):
     text = str(r.b("text") or "").strip()
     if text:
         if pol.feature_allowed(r.auth, "clipboard"):
-            desk.write_clipboard(text)
+            desk.write_clipboard(text, source="phone")
         url = next((w for w in text.split() if w.startswith(("https://", "http://"))), "")
         if open_after and url:
             if desk.xdg_open(url):

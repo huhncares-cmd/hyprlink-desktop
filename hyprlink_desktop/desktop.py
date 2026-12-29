@@ -87,6 +87,7 @@ read_clipboard = clip.read_clipboard
 write_clipboard = clip.write_clipboard
 clipboard_history = clip.clipboard_history
 clipboard_action = clip.clipboard_action
+select_clipboard_entry = clip.select_clipboard_entry
 clipboard_media_file = clip.clipboard_media_file
 clipboard_media_meta = clip.clipboard_media_meta
 safe_media_response_headers = clip.safe_media_response_headers
@@ -157,6 +158,7 @@ __all__ = [
     "wait_for_media_change",
     "wait_phone_commands",
     "window_action",
+    "select_clipboard_entry",
     "write_clipboard",
     "write_clipboard_media",
     "xdg_open",

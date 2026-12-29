@@ -167,9 +167,7 @@ def _handle_clipboard_cmd(a: argparse.Namespace) -> bool:
     if a.clipboard_list:
         _out({"ok": True, "text": desk.read_clipboard(), "history": desk.clipboard_history()})
     elif a.clipboard_select:
-        entry = next((e for e in desk.clipboard_history() if e["id"] == a.clipboard_select), None)
-        if entry:
-            desk.write_clipboard(entry["text"])
+        desk.select_clipboard_entry(a.clipboard_select)
         _out({"ok": True, "history": desk.clipboard_history()})
     elif a.clipboard_pin or a.clipboard_delete or a.clipboard_clear:
         action = "pin" if a.clipboard_pin else "delete" if a.clipboard_delete else "clear"

@@ -413,6 +413,11 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
             self.assertTrue(res.get("ok"))
             mock_open.assert_not_called()
 
+        # Shared text comes from the phone, so the phone must not get it back
+        with mock.patch.object(desk, "write_clipboard") as write:
+            self.assertEqual(self._call("POST", "/api/v1/share", {"text": "hi"}, token=self.dev_a["token"], vault=vtok)[0], 200)
+        write.assert_called_once_with("hi", source="phone")
+
     def test_body_limit_and_pre_vault_rejection_enforced_before_reading(self) -> None:
         # Regular JSON route (/api/v1/macros) has 512 KiB cap -> declared 600 KiB body gets 413 before reading
         conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.ssl_ctx, timeout=5)
