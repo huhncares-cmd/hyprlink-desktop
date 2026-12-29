@@ -24,7 +24,8 @@ from .uinput import UINPUT_SETUP_CMD, uinput_status
 logger = logging.getLogger(__name__)
 _PHONE_LOCK = threading.Lock()
 _ADB_CONNECT_LOCK = threading.Lock()
-_ADB_CONNECT_LAST = 0.0
+_ADB_PAUSE_MIN, _ADB_PAUSE_MAX = 25.0, 600.0
+_ADB_TRIES: dict = {"ip": "", "asked": 0.0, "next": 0.0, "pause": _ADB_PAUSE_MIN}
 _ANDROID_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 
 
@@ -325,20 +326,31 @@ def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
 
 
 def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
-    global _ADB_CONNECT_LAST
+    """Connects to wireless debugging if the phone has it on.
+
+    Most of the time it is off. Then every try is for nothing, and the later ones come less often until
+    the phone gets another address or was away for a while.
+    """
     if not trusted or not shutil.which("adb"):
         return
     now = time.monotonic()
     with _ADB_CONNECT_LOCK:
-        if now - _ADB_CONNECT_LAST < 25.0:
+        returned = phone_ip != _ADB_TRIES["ip"] or now - _ADB_TRIES["asked"] > 120.0
+        _ADB_TRIES.update(ip=phone_ip, asked=now)
+        if returned:
+            _ADB_TRIES["pause"] = _ADB_PAUSE_MIN
+        elif now < _ADB_TRIES["next"]:
             return
-        _ADB_CONNECT_LAST = now
+        _ADB_TRIES["next"] = now + _ADB_TRIES["pause"]
 
     def _work() -> None:
+        serial = ""
         try:
-            _connect_wireless_adb_sync(phone_ip)
+            serial = _connect_wireless_adb_sync(phone_ip)
         except Exception as exc:
             logger.debug("Wireless ADB autoconnect failed: %s", exc)
+        with _ADB_CONNECT_LOCK:
+            _ADB_TRIES["pause"] = 60.0 if serial else min(_ADB_TRIES["pause"] * 2, _ADB_PAUSE_MAX)
 
     threading.Thread(target=_work, daemon=True).start()
 

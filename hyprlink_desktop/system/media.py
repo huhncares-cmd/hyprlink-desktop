@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import ipaddress
 import os
@@ -18,9 +19,11 @@ from typing import Callable
 
 from .. import clipboard as clip
 from .. import common as qc
+from .. import events
 
 _MEDIA_SIG_KEYS = ("player", "status", "title", "artist", "album", "art_url", "length_sec", "volume", "muted")
 _IMAGE_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"RIFF")
+_SETTLE = 0.25
 _ART_MAX = 6 * 1024 * 1024
 _ART_CACHE: dict = {"url": "", "data": b"", "mime": ""}
 
@@ -71,32 +74,37 @@ def wait_for_media_change(
     include_clipboard: bool = True,
     is_authorized: Callable[[], bool] | None = None,
 ) -> dict:
-    deadline = time.time() + max(1.0, min(timeout, 30.0))
-    last_auth = time.monotonic()
-    if not include_media:
-        while time.time() < deadline:
-            if is_authorized is not None and time.monotonic() - last_auth >= 2.0:
-                last_auth = time.monotonic()
+    """Answers when the player, the volume or the clipboard changed, at the latest after `timeout`."""
+    deadline = time.monotonic() + max(1.0, min(timeout, 30.0))
+    checked = time.monotonic()
+
+    def clipboard_changed() -> bool:
+        return include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq
+
+    with contextlib.ExitStack() as watching:
+        if include_media:
+            watching.enter_context(events.PLAYER.needed())
+            watching.enter_context(events.VOLUME.needed())
+        seen = events.CHANGES.count
+        state = media_state() if include_media else {"ok": True, "sig": since, "playing": False, "status": "Stopped"}
+        while state["sig"] == since and not clipboard_changed():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            if is_authorized is not None and time.monotonic() - checked >= 2.0:
+                checked = time.monotonic()
                 if not is_authorized():
                     return {"ok": False, "revoked": True}
-            if include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq:
+            reported = not include_media or (events.PLAYER.alive and events.VOLUME.alive)
+            changed = events.CHANGES.wait(seen, min(left, 2.0 if reported else 1.0)) != seen
+            if clipboard_changed():
                 break
-            time.sleep(0.6)
-        res: dict = {"ok": True, "sig": since, "playing": False, "status": "Stopped"}
-        if include_clipboard:
-            res["clipboard"] = clip.clipboard_live_state()
-        return res
-
-    state = media_state()
-    while state["sig"] == since and time.time() < deadline:
-        if is_authorized is not None and time.monotonic() - last_auth >= 2.0:
-            last_auth = time.monotonic()
-            if not is_authorized():
-                return {"ok": False, "revoked": True}
-        if include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq:
-            break
-        time.sleep(0.6)
-        state = media_state()
+            if include_media and (changed or not reported):
+                time.sleep(_SETTLE)  # A new track is reported in several steps.
+                seen = events.CHANGES.count
+                state = media_state()
+            elif changed:
+                seen = events.CHANGES.count
     if include_clipboard:
         state["clipboard"] = clip.clipboard_live_state()
     return state

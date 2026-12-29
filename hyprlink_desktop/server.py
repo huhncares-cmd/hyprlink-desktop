@@ -26,6 +26,7 @@ from pathlib import Path
 from . import common as qc
 from . import config
 from . import desktop as desk
+from . import events
 from . import i18n
 from .i18n import tr, tr_pc
 from . import policy as pol
@@ -658,9 +659,16 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
     desk.UINPUT.warm_up()
 
     def watch_clipboard() -> None:
-        while True:
-            _clipboard_watch_tick()
-            time.sleep(1.0)
+        with events.CLIPBOARD.needed():
+            while True:
+                seen = events.CLIPBOARD_CHANGES.count
+                _clipboard_watch_tick()
+                if events.CLIPBOARD.alive:
+                    # Once a minute anyway: the module may have been switched on in the meantime.
+                    events.CLIPBOARD_CHANGES.wait(seen, 60.0)
+                    time.sleep(0.1)
+                else:
+                    time.sleep(1.0)
 
     threading.Thread(target=watch_clipboard, daemon=True).start()
     threading.Thread(target=_serve_udp_discovery, args=(port, host), daemon=True).start()

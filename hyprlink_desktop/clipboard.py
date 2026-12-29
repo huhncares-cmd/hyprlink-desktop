@@ -20,7 +20,7 @@ import urllib.parse
 from pathlib import Path
 
 from . import common as qc
-from . import config
+from . import config, events
 from .i18n import tr
 
 _CLIP_LOCK = threading.Lock()
@@ -558,6 +558,7 @@ def read_clipboard_item() -> dict:
                 _CLIP_SOURCE = "desktop"
                 _CLIP_ITEM = item
                 record_clipboard(kind=kind, mime=guessed_mime, filename=first_file.name, media_id=media_id, size=st.st_size, path=str(first_file))
+                events.CHANGES.notify()
             return item
 
     if mime.startswith("image/") and raw and len(raw) <= CLIP_MEDIA_MAX:
@@ -578,6 +579,7 @@ def read_clipboard_item() -> dict:
             _CLIP_SOURCE = "desktop"
             _CLIP_ITEM = item
             record_clipboard(kind="image", mime=mime, filename=item["filename"], media_id=media_id, size=len(raw), path=str(dest))
+            events.CHANGES.notify()
         return item
 
     text = raw.decode("utf-8", errors="replace") if raw else ""
@@ -599,6 +601,7 @@ def read_clipboard_item() -> dict:
             _CLIP_SOURCE = "desktop"
             _CLIP_ITEM = item
             record_clipboard(text)
+            events.CHANGES.notify()
         return item
     return {"kind": "text", "mime": "text/plain", "text": ""}
 
@@ -639,6 +642,7 @@ def write_clipboard(text: str, *, source: str = "desktop", record_history: bool 
         _CLIP_SOURCE = source
         _CLIP_ITEM = {"kind": "text", "mime": "text/plain", "text": text}
         record_clipboard(text)
+        events.CHANGES.notify()
     else:
         # A one-time code: neither the watcher nor a phone that asks for the clipboard gets to see it.
         _remember_secret(text)
@@ -730,6 +734,7 @@ def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source:
     _CLIP_SOURCE = source
     _CLIP_ITEM = item
     record_clipboard(kind=kind, mime=mime, filename=saved_name, media_id=media_id, size=len(data), path=str(dest))
+    events.CHANGES.notify()
     return {"ok": True, "item": item}
 
 
