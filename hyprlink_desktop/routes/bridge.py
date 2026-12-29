@@ -373,6 +373,8 @@ def file_stream_state(r: Request):
     """How much of an upload has arrived. The phone asks before it sends a file or the rest of it."""
     if not desk.valid_upload(r.q("id"), r.q("size")):
         return 400, {"ok": False, "error": "Invalid upload"}
+    if saved := desk.finished_upload(r.auth.device_id, r.q("id"), int(r.q("size"))):
+        return {"ok": True, "offset": int(r.q("size")), "filename": saved.name, "path": str(saved)}
     try:
         return {"ok": True, "offset": desk.upload_offset(r.auth.device_id, r.q("id"), int(r.q("size")))}
     except OSError as exc:

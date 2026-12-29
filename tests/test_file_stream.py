@@ -94,6 +94,8 @@ class FileStreamTests(IsolatedEnvTestCase):
         self.assertEqual(self._parts(), [])
         bridge.desk.xdg_open.assert_called_once_with(str(saved))
         self.assertEqual(len(self.notified), 1)
+        # The answer may get lost: asked again, the PC knows that it has the file.
+        self.assertEqual(self._offset(len(data)), {"ok": True, "offset": len(data), "filename": "film.mkv", "path": str(saved)})
 
     def test_names_are_cleaned_and_nothing_is_overwritten(self) -> None:
         for number in range(2):

@@ -22,6 +22,10 @@ _KEEP_PARTS_S = 3 * 86400
 _KEEP_FREE = 512 * 1024 * 1024  # a full home partition breaks more than one upload
 
 
+# If the answer to the last piece gets lost, the phone asks again and must not send the file twice.
+_FINISHED: dict[Path, Path] = {}
+
+
 class NoSpace(OSError):
     pass
 
@@ -43,6 +47,10 @@ def _remove_old_parts(folder: Path) -> None:
                 old.unlink()
         except OSError:
             pass
+
+
+def finished_upload(device_id: str, upload_id: str, size: int) -> Path | None:
+    return _FINISHED.get(_part(device_id, upload_id, size))
 
 
 def upload_offset(device_id: str, upload_id: str, size: int) -> int:
@@ -81,4 +89,7 @@ def receive_upload(device_id: str, upload_id: str, size: int, offset: int, chunk
         os.close(fd)
     dest = claim_incoming_name(name)
     os.replace(part, dest)
+    _FINISHED[part] = dest
+    while len(_FINISHED) > 200:
+        _FINISHED.pop(next(iter(_FINISHED)))
     return dest
