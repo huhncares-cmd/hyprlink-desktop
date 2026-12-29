@@ -140,15 +140,21 @@ class AdbDeviceChoiceTests(IsolatedEnvTestCase):
         self.assertNotIn("ambiguous", phone_mod._pick_adb_device([self.EMULATOR]))
         self.assertEqual(phone_mod._pick_adb_device(["", "abc offline"]), {})
 
-    def test_files_are_not_pushed_when_the_device_is_unclear(self):
+    def test_a_file_is_only_queued_for_the_app(self):
+        """A copy over ADB as well would arrive twice."""
         shared = self.tmp / "report.pdf"
         shared.write_bytes(b"x")
-        listing = mock.Mock(returncode=0, stdout=f"List of devices attached\n{self.EMULATOR}\n{self.USB}\n", stderr="")
+        listing = mock.Mock(returncode=0, stdout=f"List of devices attached\n{self.USB}\n", stderr="")
         with mock.patch.object(phone_mod.qc, "run", return_value=listing) as run:
             phone_mod.phone_share_file(str(shared))
+        self.assertFalse([c.args[0] for c in run.call_args_list if "push" in c.args[0]])
+
+    def test_no_device_is_woken_up_when_it_is_unclear_which(self):
+        listing = mock.Mock(returncode=0, stdout=f"List of devices attached\n{self.EMULATOR}\n{self.USB}\n", stderr="")
+        with mock.patch.object(phone_mod.qc, "run", return_value=listing) as run:
             phone_mod.phone_ping()
         commands = [c.args[0] for c in run.call_args_list]
-        self.assertFalse([c for c in commands if "push" in c or "keyevent" in c], commands)
+        self.assertFalse([c for c in commands if "keyevent" in c], commands)
 
 
 if __name__ == "__main__":

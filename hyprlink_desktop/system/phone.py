@@ -456,9 +456,6 @@ def phone_share_file(path: str = "") -> dict:
         if device_id:
             st[f"pending_file@{device_id}"] = {"id": file_id, "name": src.name, "size": src.stat().st_size}
         qc.write_json(_phone_path(), st)
-    adb = _adb_device()
-    if adb.get("serial") and not adb.get("ambiguous"):
-        qc.run(["adb", "-s", adb["serial"], "push", str(src), f"/sdcard/Download/HyprLink/{src.name}"], timeout=60)
     return phone_status(tr("Sending {name}…", name=src.name))
 
 
