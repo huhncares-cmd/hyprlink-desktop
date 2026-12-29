@@ -140,7 +140,7 @@ class ToastOnRealBusTests(_BusCase):
         self.assertIn("482913", first["body"])
         self.assertIn("Copy code 482913", first["actions"])
         self.assertEqual(first["hints"]["x-hyprlink-key"], "k1")
-        self.assertEqual(self.server.shown[1]["summary"], "2FA code copied")
+        self.assertEqual(self.server.shown[1]["summary"], "Code copied")
         self.assertEqual(self.server.closed, [1])
         self._wait_for(lambda: not nmod._NOTIF_TOASTS)
 
@@ -232,7 +232,7 @@ class PlasmaReplyTests(_RepliesCase):
     def test_text_field_replaces_the_button_and_its_text_reaches_the_phone(self):
         shown = self._message()
         self.assertEqual(self._buttons(shown), ["default", "inline-reply", "act_0", "dismiss"])
-        self.assertEqual(shown["hints"]["x-kde-reply-placeholder-text"], "Write a reply")
+        self.assertEqual(shown["hints"]["x-kde-reply-placeholder-text"], "Your reply")
         self.server._emit("NotificationReplied", "(us)", (99, "for another program"))
         self.server._emit("NotificationReplied", "(us)", (1, " On my way "))
         self._wait_for(lambda: self.reply.called)
