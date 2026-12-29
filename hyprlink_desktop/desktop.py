@@ -68,6 +68,7 @@ from .system.phone import (
     phone_status,
     pushed_file,
     pushed_file_transfer,
+    pushes_waiting,
     take_pending_pushes,
     update_phone,
 )
@@ -149,6 +150,7 @@ __all__ = [
     "setup_uinput_permission",
     "start_desktop_audio_stream",
     "system_info",
+    "pushes_waiting",
     "take_pending_pushes",
     "theme_palette",
     "top_processes",

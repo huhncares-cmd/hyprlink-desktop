@@ -214,6 +214,18 @@ def check_module_and_vault(
     return None
 
 
+def allowed_pushes(auth: AuthContext) -> set[str]:
+    """What the PC may hand to this phone unasked. Every kind follows the rules of its module."""
+    kinds = {"pending_ping"}
+    if feature_allowed(auth, "clipboard"):
+        kinds.add("pending_clipboard")
+    if feature_allowed(auth, "files"):
+        kinds.add("pending_file")
+    if feature_allowed(auth, "notifications"):
+        kinds.update({"pending_reply", "pending_notif_action", "pending_dismiss"})
+    return kinds
+
+
 def is_stream_authorized(auth: AuthContext, policy: RoutePolicy) -> bool:
     """Live re-check for long-running SSE, MJPEG, and audio streams (does NOT extend Vault idle timer)."""
     if auth.is_local:

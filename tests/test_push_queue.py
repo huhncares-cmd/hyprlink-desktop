@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import threading
+import time
 import unittest
 from unittest import mock
 
 from _base import IsolatedEnvTestCase
 
 from hyprlink_desktop import common as qc
+from hyprlink_desktop.system import media
 from hyprlink_desktop.system import notifications as nmod
 from hyprlink_desktop.system import phone
 
@@ -114,6 +117,57 @@ class FileQueueTests(IsolatedEnvTestCase):
     def test_old_files_are_dropped(self):
         self.clock += 13 * 3600
         self.assertIsNone(self._next())
+
+    def test_a_file_is_announced_only_when_it_can_be_fetched(self):
+        def waits() -> str:
+            return phone.pushes_waiting({"pending_file"}, device_id=DEVICE)
+
+        first = waits()
+        self.assertTrue(first)
+        self.assertEqual(phone.pushes_waiting({"pending_ping"}, device_id=DEVICE), "")
+        self._next()
+        second = waits()  # b.txt is left
+        self.assertNotIn(second, ("", first))
+        self._next()
+        self.assertEqual(waits(), "")
+        self.clock += 61  # neither was downloaded, so both are there again
+        self.assertNotIn(waits(), ("", first, second))
+
+
+class WaitForPushTests(IsolatedEnvTestCase):
+    KINDS = {"pending_ping", "pending_clipboard"}
+
+    def _wait(self, seen: str, timeout: float = 20) -> tuple[str, float]:
+        started = time.monotonic()
+        res = media.wait_for_media_change(
+            "", timeout, include_media=False, include_clipboard=False, push_seen=seen,
+            pushes=lambda: phone.pushes_waiting(self.KINDS, device_id=DEVICE),
+        )
+        return res["push"], time.monotonic() - started
+
+    def test_the_phone_hears_about_a_push_at_once_and_only_once(self):
+        threading.Timer(0.3, phone._queue_push, (f"pending_clipboard@{DEVICE}", "text")).start()
+        told, took = self._wait("-")
+        self.assertTrue(told)
+        self.assertLess(took, 1.5)
+        self.assertEqual(self._wait(told, 1)[0], told)  # waits, although it is still there
+
+        def fetched_and_sent_again() -> None:
+            phone.take_pending_pushes(self.KINDS, device_id=DEVICE)
+            time.sleep(2.3)
+            phone._queue_push(f"pending_clipboard@{DEVICE}", "text")
+
+        threading.Thread(target=fetched_and_sent_again, daemon=True).start()
+        again, took = self._wait(told)
+        self.assertEqual(again, told)
+        self.assertLess(took, 5)
+
+    def test_apps_that_do_not_ask_for_pushes_get_what_they_know(self):
+        phone._queue_push(f"pending_ping@{DEVICE}", 1)
+        started = time.monotonic()
+        res = media.wait_for_media_change("", 1, include_media=False, include_clipboard=False)
+        self.assertNotIn("push", res)
+        self.assertGreater(time.monotonic() - started, 0.9)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 import re
 import secrets
@@ -16,6 +18,7 @@ from types import SimpleNamespace
 from .. import clipboard as clip
 from .. import common as qc
 from .. import config
+from .. import events
 from .. import security as sec
 from .. import session_bus
 from ..i18n import tr, tr_pc
@@ -116,6 +119,11 @@ def _queue_push(key: str, value) -> None:
         # Ringing once is enough, however often it was asked for.
         st[key] = [value] if key.startswith("pending_ping") else [*_waiting(st, key), value][-_PUSH_LIMIT:]
         qc.write_json(_phone_path(), st)
+    events.CHANGES.notify()
+
+
+def _file_is_busy(item: dict, share: dict, now: float) -> bool:
+    return item["id"] in _FILES_RUNNING or now - float(share.get("announced") or 0) < _FILE_RETRY_S
 
 
 def _next_file(st: dict, key: str) -> dict | None:
@@ -127,7 +135,7 @@ def _next_file(st: dict, key: str) -> dict | None:
         share = shares.get(item.get("id")) if isinstance(item, dict) else None
         if not share or share.get("expires", 0) < now:
             continue
-        busy = item["id"] in _FILES_RUNNING or now - float(share.get("announced") or 0) < _FILE_RETRY_S
+        busy = _file_is_busy(item, share, now)
         if not busy and share.get("tries", 0) >= _FILE_TRIES:
             continue
         left.append(item)
@@ -181,6 +189,26 @@ def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None, *
                     st.pop(queue, None)
             qc.write_json(_phone_path(), st)
         return pushes
+
+
+def pushes_waiting(allowed_keys: set[str] | frozenset[str], *, device_id: str = "") -> str:
+    """A short name for what take_pending_pushes() would hand over now, "" for nothing. Takes nothing out."""
+    now = time.time()
+    with _PHONE_LOCK:
+        st = _phone_state()
+    shares = st.get("shared_files") if isinstance(st.get("shared_files"), dict) else {}
+    ready = []
+    for key in _PUSH_KEYS:
+        if key not in allowed_keys:
+            continue
+        for item in [i for queue in ((f"{key}@{device_id}", key) if device_id else (key,)) for i in _waiting(st, queue)]:
+            if key == "pending_file":
+                share = shares.get(item.get("id")) if isinstance(item, dict) else None
+                if not share or share.get("expires", 0) < now or share.get("tries", 0) >= _FILE_TRIES or _file_is_busy(item, share, now):
+                    continue
+                item = [item["id"], share.get("tries", 0)]
+            ready.append([key, item])
+    return hashlib.sha256(json.dumps(ready, sort_keys=True, default=str).encode()).hexdigest()[:12] if ready else ""
 
 
 def pushed_file(file_id: str) -> Path | None:

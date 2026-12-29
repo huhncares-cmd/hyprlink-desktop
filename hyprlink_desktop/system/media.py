@@ -73,12 +73,25 @@ def wait_for_media_change(
     include_media: bool = True,
     include_clipboard: bool = True,
     is_authorized: Callable[[], bool] | None = None,
+    pushes: Callable[[], str] | None = None,
+    push_seen: str = "",
 ) -> dict:
-    """Answers when the player, the volume or the clipboard changed, at the latest after `timeout`."""
-    deadline = time.monotonic() + max(1.0, min(timeout, 30.0))
+    """Answers when the player, the volume or the clipboard changed, at the latest after `timeout`.
+
+    `pushes` names what waits for the phone. The answer comes at once if the phone was not told yet.
+    """
+    # Apps that do not ask for pushes ask again before the PC shows them as away.
+    deadline = time.monotonic() + max(1.0, min(timeout, 120.0 if pushes else 30.0))
     checked = time.monotonic()
 
-    def clipboard_changed() -> bool:
+    def news() -> bool:
+        nonlocal push_seen
+        if pushes is not None:
+            push = pushes()
+            if not push:
+                push_seen = ""  # Fetched. The same thing may be sent once more.
+            elif push != push_seen:
+                return True
         return include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq
 
     with contextlib.ExitStack() as watching:
@@ -87,7 +100,7 @@ def wait_for_media_change(
             watching.enter_context(events.VOLUME.needed())
         seen = events.CHANGES.count
         state = media_state() if include_media else {"ok": True, "sig": since, "playing": False, "status": "Stopped"}
-        while state["sig"] == since and not clipboard_changed():
+        while state["sig"] == since and not news():
             left = deadline - time.monotonic()
             if left <= 0:
                 break
@@ -97,14 +110,14 @@ def wait_for_media_change(
                     return {"ok": False, "revoked": True}
             reported = not include_media or (events.PLAYER.alive and events.VOLUME.alive)
             changed = events.CHANGES.wait(seen, min(left, 2.0 if reported else 1.0)) != seen
-            if clipboard_changed():
-                break
             if include_media and (changed or not reported):
                 time.sleep(_SETTLE)  # A new track is reported in several steps.
                 seen = events.CHANGES.count
                 state = media_state()
             elif changed:
                 seen = events.CHANGES.count
+    if pushes is not None:
+        state["push"] = pushes()
     if include_clipboard:
         state["clipboard"] = clip.clipboard_live_state()
     return state

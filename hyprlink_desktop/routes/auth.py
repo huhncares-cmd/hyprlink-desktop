@@ -379,18 +379,7 @@ def live(r: Request):
     allow_media = pol.feature_allowed(r.auth, "media")
     allow_macro = pol.feature_allowed(r.auth, "macropad")
     allow_clip = pol.feature_allowed(r.auth, "clipboard")
-    allow_files = pol.feature_allowed(r.auth, "files")
-    allow_notifs = pol.feature_allowed(r.auth, "notifications")
     allow_ai = pol.feature_allowed(r.auth, "ai")
-
-    # Gate every desktop push key by its corresponding policy (prevents clipboard/file/notif leakage!)
-    allowed_push_keys: set[str] = {"pending_ping"}
-    if allow_clip:
-        allowed_push_keys.add("pending_clipboard")
-    if allow_files:
-        allowed_push_keys.add("pending_file")
-    if allow_notifs:
-        allowed_push_keys.update({"pending_reply", "pending_notif_action", "pending_dismiss"})
 
     live_state = qc.read_json(config.runtime_dir() / "ai-live.json", None) if (caps["ai"] and allow_ai) else None
     return {
@@ -406,5 +395,5 @@ def live(r: Request):
         "media": desk.media_state() if allow_media else {},
         "active_window": desk.active_window_brief() if allow_macro else {},
         "clipboard": desk.clipboard_live_state() if allow_clip else {"seq": 0, "kind": "text", "text": ""},
-        "desktop_push": desk.take_pending_pushes(allowed_push_keys, device_id="" if r.auth.is_local else r.auth.device_id),
+        "desktop_push": desk.take_pending_pushes(pol.allowed_pushes(r.auth), device_id="" if r.auth.is_local else r.auth.device_id),
     }
