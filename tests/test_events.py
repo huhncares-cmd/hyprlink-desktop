@@ -62,6 +62,40 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(events.CHANGES.count, before + 3)
 
 
+class SeekTests(unittest.TestCase):
+    """The phone counts the seconds itself, so only another place in the track is news."""
+
+    def setUp(self) -> None:
+        self.now, self.jumps = 100.0, media._Jumps()
+        patcher = mock.patch.object(media.time, "monotonic", lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _count(self, after: float, at: int, playing: bool = True, title: str = "a") -> int:
+        self.now += after
+        return self.jumps.seen({"player": "p", "title": title, "position_sec": at, "playing": playing})
+
+    def test_playing_pausing_and_the_next_track_are_no_jumps(self) -> None:
+        steps = [(0, 10), (1, 11), (0.3, 11), (110, 121), (1, 122, False), (600, 122, False), (0.2, 122), (3, 125), (1, 0, True, "b"), (5, 5, True, "b")]
+        self.assertEqual({self._count(*step) for step in steps}, {0})
+
+    def test_players_that_hardly_know_their_position_are_no_jumps(self) -> None:
+        for steps in ([(0, 0)] + [(30, 0)] * 5, [(0, 10), *[(1, 10)] * 7, (1, 18), (4, 18), (4, 26)]):
+            self.jumps = media._Jumps()
+            self.assertEqual({self._count(*step) for step in steps}, {0})
+
+    def test_moving_in_the_track_is_one_jump(self) -> None:
+        self._count(0, 100)
+        self.assertEqual([self._count(1, 160), self._count(1, 161), self._count(1, 20), self._count(1, 21)], [1, 1, 2, 2])
+        self.assertEqual([self._count(0, 21, False), self._count(5, 50, False), self._count(5, 50, False)], [2, 3, 3])
+
+    def test_the_phone_hears_about_its_own_request(self) -> None:
+        with mock.patch.object(media.qc, "run", return_value=None):
+            before = media.media_state()["sig"]
+            self.assertEqual(media.media_state()["sig"], before)
+            self.assertNotEqual(media.media_control(position=12.5)["sig"], before)
+
+
 class WaitTests(IsolatedEnvTestCase):
     def setUp(self) -> None:
         super().setUp()

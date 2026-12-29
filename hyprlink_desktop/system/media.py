@@ -12,6 +12,7 @@ import socket
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -61,8 +62,44 @@ def media_state() -> dict:
         "position_sec": secs(parts[6]),
         "length_sec": secs(parts[7]),
     }
-    state["sig"] = hashlib.sha1("|".join(str(state[k]) for k in _MEDIA_SIG_KEYS).encode()).hexdigest()[:16]
+    parts = [str(state[k]) for k in _MEDIA_SIG_KEYS] + [str(_JUMPS.seen(state))]
+    state["sig"] = hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
     return state
+
+
+class _Jumps:
+    """Counts how often somebody moved to another place in the track.
+
+    The position changes all the time and the phone counts along by itself. It only has to hear
+    about a position that does not follow from the last one. The signal `Seeked` alone is not
+    enough: some players send it all the time, others never.
+    """
+
+    TOLERANCE = 2.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count = 0
+        self._track, self._at, self._playing, self._when = "", 0, False, 0.0
+
+    def seen(self, state: dict) -> int:
+        track, at, now = f"{state['player']}|{state['title']}", state["position_sec"], time.monotonic()
+        with self._lock:
+            if (track, at, state["playing"]) == (self._track, self._at, self._playing):
+                return self._count  # Paused, or a player that only tells its position now and then.
+            expected = self._at + (now - self._when if self._playing else 0.0)
+            if track == self._track and at != self._at and abs(at - expected) > self.TOLERANCE:
+                self._count += 1
+            self._track, self._at, self._playing, self._when = track, at, state["playing"], now
+            return self._count
+
+    def asked(self) -> None:
+        """The phone moved it. It has to hear about the result, also if the player refused."""
+        with self._lock:
+            self._count += 1
+
+
+_JUMPS = _Jumps()
 
 
 def wait_for_media_change(
@@ -126,6 +163,8 @@ def wait_for_media_change(
 def media_control(action: str = "", volume: int | None = None, position: float | None = None) -> dict:
     if position is not None:
         qc.run(["playerctl", "position", f"{max(0.0, float(position)):.1f}"])
+        _JUMPS.asked()
+        events.CHANGES.notify()
     if volume is not None:
         vol = max(0, min(150, int(volume)))
         qc.run(["wpctl", "set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", f"{vol}%"])
