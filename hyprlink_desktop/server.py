@@ -10,6 +10,7 @@ import http.server
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from pathlib import Path
 
@@ -310,8 +312,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
         except Exception as exc:
+            _log_route_error(method, parsed.path, exc)
             if not self._headers_sent:
-                logger.debug("Unhandled route error on %s %s: %s", method, parsed.path, exc)
                 self.send_json(500, {"ok": False, "error": tr("Something went wrong on the PC")})
             else:
                 self.close_connection = True
@@ -321,6 +323,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if result is not None:
             code, payload = result if isinstance(result, tuple) else (200, result)
             self.send_json(code, payload)
+
+
+_LOGGED: dict[tuple, float] = {}
+
+
+def _log_route_error(method: str, path: str, exc: Exception) -> None:
+    """With the place in the code, but the same error only every ten minutes: the app may ask once a second."""
+    last = traceback.extract_tb(exc.__traceback__)[-1]
+    key, now = (method, path, type(exc), last.filename, last.lineno), time.monotonic()
+    if now - _LOGGED.get(key, -math.inf) < 600:
+        return
+    _LOGGED[key] = now
+    logger.error("%s %s failed", method, path, exc_info=exc)
 
 
 _WORKING = 0

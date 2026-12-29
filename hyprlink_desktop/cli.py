@@ -14,7 +14,10 @@ from . import config
 from . import desktop as desk
 from . import security as sec
 from . import server as srv
+from .i18n import tr_pc
 from .version import VERSION
+
+_LOG_FORMAT = "%(asctime)s %(name)s [%(levelname)s] %(message)s"
 
 
 def _out(data) -> None:
@@ -139,6 +142,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _handle_daemon_cmd(a: argparse.Namespace) -> bool:
     if a.serve:
+        logging.basicConfig(level=logging.WARNING, format=_LOG_FORMAT)  # no effect after HYPRLINK_DEBUG
         srv.serve(port_override=a.port, host_override=a.host)
     elif a.daemon:
         _out(srv.start_daemon())
@@ -215,7 +219,7 @@ def _handle_phone_cmd(a: argparse.Namespace) -> bool:
             dev, phone_key = desk.resolve_notification_target(key, caller_device="", is_local=True) or ("", key)
             res = desk.queue_phone_reply(phone_key, text, device_id=dev)
         if res.get("ok"):
-            qc.notify("Reply sent", text[:120])
+            qc.notify(tr_pc("Reply sent"), text[:120])
         _out(res)
     else:
         return False
@@ -264,7 +268,7 @@ def _handle_vault_cmd(a: argparse.Namespace) -> bool:
 
 def main(argv: list[str] | None = None) -> None:
     if os.environ.get("HYPRLINK_DEBUG", "").strip().lower() in ("1", "true", "yes"):
-        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(name)s [%(levelname)s] %(message)s")
+        logging.basicConfig(level=logging.DEBUG, format=_LOG_FORMAT)
     raw = list(sys.argv[1:] if argv is None else argv)
     a = _build_parser().parse_args(_translate_subcommand(raw))
 

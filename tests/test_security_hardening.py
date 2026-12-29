@@ -418,6 +418,14 @@ class SecurityHardeningTests(IsolatedEnvTestCase):
             self.assertEqual(self._call("POST", "/api/v1/share", {"text": "hi"}, token=self.dev_a["token"], vault=vtok)[0], 200)
         write.assert_called_once_with("hi", source="phone")
 
+    def test_errors_in_a_route_are_logged_but_not_every_second(self) -> None:
+        with mock.patch.object(desk, "list_macros", side_effect=RuntimeError("broken")), self.assertLogs("hyprlink_desktop.server", "ERROR") as log:
+            for _ in range(3):
+                code, res = self._call("GET", "/api/v1/macros", token=self.dev_a["token"])
+                self.assertEqual((code, "broken" in str(res)), (500, False))
+        self.assertEqual(len(log.output), 1)
+        self.assertIn("RuntimeError: broken", log.output[0])
+
     def test_body_limit_and_pre_vault_rejection_enforced_before_reading(self) -> None:
         # Regular JSON route (/api/v1/macros) has 512 KiB cap -> declared 600 KiB body gets 413 before reading
         conn = http.client.HTTPSConnection("127.0.0.1", self.port, context=self.ssl_ctx, timeout=5)
