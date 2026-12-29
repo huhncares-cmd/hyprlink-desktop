@@ -35,15 +35,20 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b
 #   C0 controls except TAB/LF (incl. CR, which rewinds a terminal line), DEL + C1 controls,
 #   soft hyphen, Arabic letter mark, Mongolian vowel separator, zero-width chars, Bidi marks,
 #   embeddings/overrides/isolates, Unicode line/paragraph separators, word joiner and other
-#   invisible operators, and the BOM / zero-width no-break space.
+#   invisible operators, and the BOM / zero-width no-break space,
+#   characters that look like a space or like nothing but are part of a word for the shell (no-break
+#   and wide spaces, fillers, the empty Braille pattern), and variation selectors and tags, which can
+#   carry a whole hidden text. Only the one that makes a sign an emoji stays allowed.
 _INVISIBLE_AND_CTRL = (
     r"\x00-\x08\x0b-\x1f\x7f-\x9f"
     r"\u00ad\u061c\u180e"
     r"\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069"
     r"\ufeff"
+    r"\u00a0\u034f\u115f\u1160\u1680\u17b4\u17b5\u2000-\u200a\u202f\u205f\u2065-\u206f\u2800\u3000\u3164\uffa0"
+    r"\ufe00-\ufe0e\ufff0-\ufffb\U0001d173-\U0001d17a\U000e0000-\U000e0fff"
 )
 _BIDI_AND_CTRL_RE = re.compile(f"[{_INVISIBLE_AND_CTRL}]")
-_UNSAFE_CMD_RE = _BIDI_AND_CTRL_RE
+_UNSAFE_CMD_RE = re.compile(f"[{_INVISIBLE_AND_CTRL}]|(?:^|[\\s\ufe0f])\ufe0f")
 
 
 def contains_unsafe_command_chars(command: str) -> bool:
