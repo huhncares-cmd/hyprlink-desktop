@@ -539,6 +539,8 @@ def run_codex_oauth(
             res = call_codex(token, oauth.get("account_id", ""), turn.model, input_items, turn, tools=tools and not final_round)
         except PermissionError:
             token = refresh_oauth_token(oauth.get("refresh_token") or "") or ""
+            if not token and oauth.get("borrowed"):
+                raise RuntimeError(tr("The sign-in of the Codex CLI has expired. Start codex once, or sign in here on the PC."))
             if not token:
                 raise RuntimeError(tr("Your OpenAI sign-in has expired. Sign in again on the PC."))
             res = call_codex(token, oauth.get("account_id", ""), turn.model, input_items, turn, tools=tools and not final_round)

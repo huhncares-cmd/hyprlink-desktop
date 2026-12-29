@@ -1,4 +1,8 @@
-"""OpenAI OAuth (PKCE) authentication and ~/.codex/auth.json reuse."""
+"""OpenAI OAuth (PKCE) authentication and ~/.codex/auth.json reuse.
+
+This is the way of the Codex CLI. OpenAI does not offer it for other programs and can end it at any
+time; the API key is the official one. The settings say so.
+"""
 
 from __future__ import annotations
 
@@ -124,7 +128,9 @@ def get_oauth_status() -> dict:
             "plan": auth.get("chatgpt_plan_type", ""),
             "account_id": tokens.get("account_id") or auth.get("chatgpt_account_id", ""),
             "access_token": access,
-            "refresh_token": tokens.get("refresh_token"),
+            # Every refresh token works once. Using that of the Codex CLI would sign it out.
+            "refresh_token": tokens.get("refresh_token") if own_file else None,
+            "borrowed": not own_file,
             "api_key": api_key,
         }
     return {"connected": False, "email": "", "plan": ""}

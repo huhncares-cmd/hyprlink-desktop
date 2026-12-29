@@ -464,5 +464,7 @@
   "Sending {count} files…": "{count} Dateien werden gesendet…",
   "{name} wants to unlock with a new key": "{name} möchte mit einem neuen Schlüssel entsperren",
   "New key allowed": "Neuer Schlüssel erlaubt",
-  "{name} can unlock the Vault again": "{name} kann den Vault wieder entsperren"
+  "{name} can unlock the Vault again": "{name} kann den Vault wieder entsperren",
+  "The sign-in of the Codex CLI has expired. Start codex once, or sign in here on the PC.": "Die Anmeldung der Codex CLI ist abgelaufen. Starte codex einmal oder melde dich hier am PC an.",
+  "Uses the sign-in of the Codex CLI. OpenAI doesn't support this in other apps and may block it. An API key always works.": "Nutzt die Anmeldung der Codex CLI. OpenAI unterstützt das in anderen Apps nicht und kann es sperren. Ein API-Schlüssel geht immer."
 }

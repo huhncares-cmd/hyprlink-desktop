@@ -48,6 +48,14 @@ Page {
         onAccepted: panel.saveKeys()
     }
 
+    UiText {
+        Layout.fillWidth: true
+        visible: panel.provider === "openai_oauth"
+        text: I18n.tr("Uses the sign-in of the Codex CLI. OpenAI doesn't support this in other apps and may block it. An API key always works.")
+        muted: true
+        size: 14
+        wrapMode: Text.WordWrap
+    }
     Group {
         Layout.topMargin: 6
         ListItem {
