@@ -187,6 +187,23 @@ class SecurityTests(IsolatedEnvTestCase):
             with mock.patch.object(sessions.time, "time", return_value=now + minutes * 60 + 5):
                 self.assertIsNone(sessions.verify_vault_session(vtok, device_id=dev["device_id"]), minutes)
 
+    def test_last_used_is_the_last_contact_and_not_the_last_login(self) -> None:
+        dev = pair_test_device()
+        start = time.time()
+
+        def last_used() -> int:
+            return next(d["last_used"] for d in sec.list_devices() if d["device_id"] == dev["device_id"])
+
+        with mock.patch.object(sessions.time, "time", return_value=start + 3 * 86400):
+            self.assertIsNotNone(sessions.verify_device_session(dev["token"]))
+        # Also after the login itself has run out
+        for days in (3, 30):
+            with mock.patch.object(sessions.time, "time", return_value=start + days * 86400):
+                self.assertEqual(last_used(), int(start + 3 * 86400))
+        sec.revoke_devices(dev["device_id"])
+        sec.list_devices()
+        self.assertNotIn(dev["device_id"], sessions._sessions_path().read_text())
+
     def test_rate_limiter_has_no_global_dos_lockout(self) -> None:
         rl = sec.RateLimiter(limits={"device_auth": (2, 60.0)})
         rl.fail("device_auth", ip="10.0.0.5")

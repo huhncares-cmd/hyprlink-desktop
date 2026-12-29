@@ -45,9 +45,11 @@ def _load_store() -> dict[str, dict]:
         raw = {}
     dev = raw.get("device_sessions")
     vlt = raw.get("vault_sessions")
+    seen = raw.get("last_seen")
     return {
         "device_sessions": dev if isinstance(dev, dict) else {},
         "vault_sessions": vlt if isinstance(vlt, dict) else {},
+        "last_seen": seen if isinstance(seen, dict) else {},  # per phone, outlives its sessions
     }
 
 
@@ -77,6 +79,9 @@ def _prune(store: dict[str, dict], now: float, valid_devices: set[str]) -> bool:
         ):
             store["vault_sessions"].pop(h, None)
             changed = True
+    for gone in store["last_seen"].keys() - valid_devices:
+        store["last_seen"].pop(gone)
+        changed = True
     return changed
 
 
@@ -128,7 +133,7 @@ def verify_device_session(token: str) -> dict | None:
             _save_store(store)
             return None
         if now - rec.get("last_seen", 0) >= _TOUCH_INTERVAL:
-            rec["last_seen"] = now
+            rec["last_seen"] = store["last_seen"][rec["device_id"]] = now
             _save_store(store)
         return dict(rec)
 
@@ -255,5 +260,8 @@ def active_counts_by_device() -> dict[str, dict[str, int | bool]]:
                 v.get("device_id") == dev_id and int(v.get("policy_epoch", 0)) >= cur_epoch
                 for v in store["vault_sessions"].values()
             )
-            out[dev_id] = {"sessions": sess_count, "vault_unlocked": vlt_open}
+            seen = store["last_seen"].get(dev_id)
+            out[dev_id] = {
+                "sessions": sess_count, "vault_unlocked": vlt_open, "last_seen": int(seen) if isinstance(seen, (int, float)) else 0,
+            }
         return out

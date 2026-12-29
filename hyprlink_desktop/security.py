@@ -722,7 +722,8 @@ def list_devices() -> list[dict]:
                 "device_id": k,
                 "name": v.get("name", "Smartphone"),
                 "created": v.get("created", 0),
-                "last_used": v.get("last_used", 0),
+                # A login is good for days, so its time alone says little.
+                "last_used": max(int(v.get("last_used") or 0), int(meta.get("last_seen", 0))),
                 "device_key_hw": v.get("device_key_hw", "unknown"),
                 "vault_key_hw": v.get("vault_key_hw", "unknown"),
                 "active_sessions": int(meta.get("sessions", 0)),
