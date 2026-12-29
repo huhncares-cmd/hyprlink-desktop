@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import hashlib
 import http.client
 import http.server
@@ -30,6 +31,7 @@ from . import events
 from . import i18n
 from .i18n import tr, tr_pc
 from . import policy as pol
+from . import restart
 from . import routes as _routes
 from . import security as sec
 from . import terminal as term
@@ -302,7 +304,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
 
         try:
-            result = fn(Request(self, query, body, auth, route_policy))
+            with _working(parsed.path):
+                result = fn(Request(self, query, body, auth, route_policy))
         except ConnectionError:
             self.close_connection = True
             return
@@ -318,6 +321,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if result is not None:
             code, payload = result if isinstance(result, tuple) else (200, result)
             self.send_json(code, payload)
+
+
+_WORKING = 0
+_WORKING_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _working(path: str):
+    """Counts requests that a restart would break off. Long polls only wait."""
+    global _WORKING
+    counts = not path.endswith("/wait")
+    if counts:
+        with _WORKING_LOCK:
+            _WORKING += 1
+    try:
+        yield
+    finally:
+        if counts:
+            with _WORKING_LOCK:
+                _WORKING -= 1
+
+
+def _in_use() -> bool:
+    return _WORKING > 0 or term.in_use() or _routes.chat_busy()
 
 
 def _allowed_redirect_hosts(sock: socket.socket) -> tuple[set[str], str]:
@@ -685,11 +712,18 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
 
     server = BridgeServer((host, port), sec.tls_context())
 
+    again = threading.Event()
+
     def stop(*_args):
         threading.Thread(target=server.shutdown, daemon=True).start()
 
+    def start_new_version() -> None:
+        again.set()
+        stop()
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    restart.UpdateWatch(_in_use, start_new_version).start()
     try:
         server.serve_forever()
     finally:
@@ -701,6 +735,8 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
                 logger.debug("Tray shutdown failed: %s", exc)
         server.server_close()
         pid_file.unlink(missing_ok=True)
+    if again.is_set():
+        restart.start_again()
 
 
 def start_daemon(force: bool = False) -> dict:

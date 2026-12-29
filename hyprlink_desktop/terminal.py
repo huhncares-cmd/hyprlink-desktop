@@ -368,6 +368,12 @@ def close_device(device_id: str) -> int:
     return len(to_close)
 
 
+def in_use() -> bool:
+    with _LOCK:
+        _reap()
+        return bool(_SESSIONS)
+
+
 def close_all() -> int:
     with _LOCK:
         sessions = list(_SESSIONS.values())
