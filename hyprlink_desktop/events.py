@@ -9,6 +9,7 @@ They only run while somebody waits for them. Without one of them, that part is a
 
 from __future__ import annotations
 
+import atexit
 import logging
 import selectors
 import shutil
@@ -63,6 +64,7 @@ class Watcher:
         self._users = 0
         self._until = 0.0
         self._thread: threading.Thread | None = None
+        self._proc: subprocess.Popen | None = None
         self._alive = threading.Event()
 
     @property
@@ -83,6 +85,11 @@ class Watcher:
             with self._lock:
                 self._users -= 1
                 self._until = time.monotonic() + self.LINGER
+
+    def stop(self) -> None:
+        """At the end of the service. The threads end with it, but the programs would go on."""
+        if self._proc is not None:
+            self._proc.terminate()
 
     def _done(self) -> bool:
         return self._users == 0 and time.monotonic() >= self._until
@@ -108,6 +115,7 @@ class Watcher:
         except OSError:
             return False
         assert proc.stdout is not None
+        self._proc = proc
         rest = b""
         try:
             with selectors.DefaultSelector() as sel:
@@ -168,6 +176,13 @@ CLIPBOARD_CHANGES = Changes()
 CLIPBOARD = Watcher(
     "clipboard",
     # wl-paste hands over the content. It is read, because some programs do not expect a closed pipe.
-    [["wl-paste", "--watch", "sh", "-c", "echo changed; exec timeout 5 cat > /dev/null"]],
+    # If nobody listens any more because the service crashed, wl-paste has to end, too.
+    [["wl-paste", "--watch", "sh", "-c", "trap '' PIPE; echo changed 2> /dev/null || kill $PPID; exec timeout 5 cat > /dev/null"]],
     lambda _line: CLIPBOARD_CHANGES.notify(),
 )
+
+
+@atexit.register
+def stop_all() -> None:
+    for watcher in (PLAYER, VOLUME, CLIPBOARD):
+        watcher.stop()
