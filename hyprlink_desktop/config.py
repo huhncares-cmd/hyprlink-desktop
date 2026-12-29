@@ -12,6 +12,11 @@ If `config.json` is a symlink (e.g. stowed from a dotfiles repo) it is treated a
 changes made from the GUI, tray, CLI or phone go to `config.local.json` next to it, which
 overrides the linked base file key by key. This keeps runtime security state (Vault policy,
 module toggles, policy epoch) out of version-controlled dotfiles.
+
+A settings file that cannot be read (damaged, wrong permissions) never counts as "no settings": that
+would switch the strict Vault off and disabled modules back on. The last readable state stays in use,
+kept in `<name>.bak`; without one everything is locked. The damaged file is never overwritten, a write
+keeps it as `<name>.broken-<time>`.
 """
 
 from __future__ import annotations
@@ -22,8 +27,12 @@ import ipaddress
 import json
 import os
 import secrets
+import shutil
+import stat
 import sys
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import material
@@ -69,11 +78,65 @@ def read_json_dict(path: Path) -> dict:
         return {}
 
 
+_READ_LOCK = threading.Lock()
+_READ: dict[Path, tuple[tuple[int, int, int], dict, bool]] = {}  # file -> (identity, settings, damaged)
+# Set by the daemon: tells the user once that a file is damaged (path, whether everything is locked).
+on_damaged: Callable[[Path, bool], None] | None = None
+
+
+def _parse_dict(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _backup_path(path: Path) -> Path:
+    return path.with_name(f"{path.name}.bak")
+
+
+def _locked_config() -> dict:
+    return {"strict_vault": True, "modules": dict.fromkeys(DEFAULT_MODULES, False), "phone_notifications": False}
+
+
+def _read_settings(path: Path) -> tuple[dict, bool]:
+    """(settings, damaged) of one file, see the module docstring. Read again only after a change."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return {}, False
+    except OSError:
+        info = None
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        return {}, False  # /dev/null
+    identity = (info.st_ino, info.st_mtime_ns, info.st_size) if info else (0, 0, 0)
+    locked = False
+    with _READ_LOCK:
+        known = _READ.get(path)
+        if known and known[0] == identity:
+            return dict(known[1]), known[2]
+        data = _parse_dict(path)
+        damaged = data is None
+        if data is None:
+            data = known[1] if known else _parse_dict(_backup_path(path))
+        elif _parse_dict(_backup_path(path)) != data:
+            with contextlib.suppress(OSError):
+                _write_json_atomic(_backup_path(path), data)
+        if data is None:
+            data, locked = _locked_config(), True
+        _READ[path] = (identity, data, damaged)
+        news = damaged and not (known and known[2])
+    if news and on_damaged is not None:
+        on_damaged(path, locked)
+    return dict(data), damaged
+
+
 def load_user_config() -> dict:
-    cfg = read_json_dict(config_file_path())
+    cfg, _damaged = _read_settings(config_file_path())
     overlay = config_overlay_path()
     if not overlay.is_symlink():
-        cfg.update(read_json_dict(overlay))
+        cfg.update(_read_settings(overlay)[0])
     return cfg
 
 
@@ -135,7 +198,9 @@ def update_user_config(mutate) -> dict:
         if not patch:
             return cfg
         target = _write_target()
-        stored = read_json_dict(target) if target.exists() and not target.is_symlink() else {}
+        stored, damaged = _read_settings(target) if target.exists() and not target.is_symlink() else ({}, False)
+        if damaged:
+            shutil.copy2(target, target.with_name(f"{target.name}.broken-{time.strftime('%Y%m%d-%H%M%S')}"))
         stored.update(patch)
         _write_json_atomic(target, stored)
         cfg.update(patch)

@@ -564,7 +564,15 @@ def warn_outdated_phones() -> None:
         )
 
 
+def _report_damaged_config(path: Path, locked: bool) -> None:
+    logger.warning("Settings file cannot be read: %s (%s)", path, "everything locked" if locked else "last readable state in use")
+    body = tr_pc("{file} is damaged. Nothing can be used from the phone until it is repaired or deleted.", file=path.name) if locked \
+        else tr_pc("{file} is damaged. Your last working settings stay active.", file=path.name)
+    qc.notify(tr_pc("HyprLink can't read its settings"), body)
+
+
 def serve(*, port_override: int | None = None, host_override: str | None = None) -> None:
+    config.on_damaged = _report_damaged_config
     cfg = sec.load_config()
     port = int(port_override if port_override is not None else cfg.get("port", sec.DEFAULT_PORT))
     host = host_override if host_override is not None else str(cfg.get("host", "0.0.0.0"))

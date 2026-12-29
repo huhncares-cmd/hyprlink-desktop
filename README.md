@@ -161,6 +161,8 @@ Standalone `hyprlink-desktop` needs no config file and keeps the AI Assistant di
 
 When `config.json` is a symlink (as created by `stow`), HyprLink treats it as read-only: settings changed in the app, tray, CLI or from the phone (Vault policy, module toggles, bind address, …) are stored in `~/.config/hyprlink/config.local.json` (mode 0600), which overrides the linked file key by key. Runtime security state therefore never ends up in your dotfiles repository. All config writers share a cross-process lock.
 
+If a settings file cannot be read (damaged, wrong permissions), HyprLink says so and keeps using the last readable state (`config.json.bak`). Without one everything stays locked. The damaged file is kept as `config.json.broken-<time>` when settings are changed.
+
 ```json
 {
   "data_dir": "$HOME/.local/share/quickshell-ai",

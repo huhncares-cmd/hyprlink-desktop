@@ -452,5 +452,8 @@
   "Allow the pairing on the PC if both devices show the same code.": "Erlaube das Koppeln am PC, wenn beide Geräte denselben Code zeigen.",
   "en": "de",
   "The file is empty or larger than 20 MB": "Die Datei ist leer oder größer als 20 MB",
-  "This is too large to send": "Das ist zu groß zum Senden"
+  "This is too large to send": "Das ist zu groß zum Senden",
+  "HyprLink can't read its settings": "HyprLink kann seine Einstellungen nicht lesen",
+  "{file} is damaged. Nothing can be used from the phone until it is repaired or deleted.": "{file} ist beschädigt. Vom Handy aus geht nichts, bis du sie reparierst oder löschst.",
+  "{file} is damaged. Your last working settings stay active.": "{file} ist beschädigt. Deine letzten funktionierenden Einstellungen bleiben aktiv."
 }
