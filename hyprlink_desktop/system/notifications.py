@@ -18,6 +18,7 @@ from .. import config
 from .. import i18n
 from ..i18n import tr_pc
 from ..session_bus import REPLY, Toast
+from .otp import extract_otp
 from .phone import _queue_push, launch_scrcpy
 
 _NOTIF_LOCK = threading.Lock()
@@ -33,12 +34,6 @@ _NOTIF_EVENT_MAX = 400
 _NOTIF_RECENT_MAX = 256
 _OTP_STRICT_RE = re.compile(r"^\d{4,8}$")
 _SAFE_KEY_RE = re.compile(r"[^\w.|/@+-]+")
-_OTP_CONTEXT_RE = re.compile(
-    r"(?:code|otp|tan|pin|passcode|token|verifizier|bestätig|sicherheit|login|anmeld|einmal|2fa|auth)",
-    re.IGNORECASE,
-)
-_OTP_DIGITS_RE = re.compile(r"\b(\d{4,8}|\d{3}[-\s]\d{3})\b")
-
 _ACTION_COND = threading.Condition()
 _PHONE_ACTION_QUEUE: list[dict] = []
 _ACTION_WAITERS: dict[str, int] = {}
@@ -109,14 +104,6 @@ def forget_phone_notification(key: str, *, device_id: str = "") -> None:
         left = [x for x in items if not (x.get("key") == key and (not device_id or str(x.get("device_id") or "") == device_id))]
         if len(left) != len(items):
             qc.write_json(_notifs_path(), left)
-
-
-def extract_otp(title: str, text: str) -> str:
-    combined = f"{title} {text}".strip()
-    if not _OTP_CONTEXT_RE.search(combined):
-        return ""
-    m = _OTP_DIGITS_RE.search(combined)
-    return re.sub(r"[-\s]", "", m.group(1)) if m else ""
 
 
 def _has_waiter_locked(device_id: str) -> bool:

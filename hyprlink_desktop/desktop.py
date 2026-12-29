@@ -40,7 +40,6 @@ from .system.media import (
 )
 from .system.notifications import (
     clear_phone_notifications,
-    extract_otp,
     forget_phone_notification,
     handle_phone_notification,
     phone_notifications,
@@ -112,7 +111,6 @@ __all__ = [
     "delete_macro",
     "dismiss_pair_notification",
     "forget_phone_notification",
-    "extract_otp",
     "handle_phone_notification",
     "hypr_windows",
     "is_safe_open_target",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest import mock
 
@@ -10,15 +11,19 @@ from hyprlink_desktop import clipboard as clip
 from hyprlink_desktop import config
 from hyprlink_desktop import desktop as desk
 from hyprlink_desktop.ai import parsing as ai_parse
+from hyprlink_desktop.system.otp import extract_otp
 
 from _base import IsolatedEnvTestCase
 
 
 class SystemModuleTests(IsolatedEnvTestCase):
-    def test_otp_extraction(self) -> None:
-        self.assertEqual(desk.extract_otp("GitHub", "Your 2FA code is 482-910"), "482910")
-        self.assertEqual(desk.extract_otp("Bank", "TAN Bestätigung: 912044"), "912044")
-        self.assertEqual(desk.extract_otp("Chat", "Meet at 1830 near the station?"), "")
+    def test_one_time_codes_are_found_and_nothing_else(self) -> None:
+        """The app runs the same examples (android/app/src/test/resources/otp.json)."""
+        examples = json.loads((Path(__file__).parent / "data" / "otp.json").read_text(encoding="utf-8"))
+        self.assertGreater(len(examples), 30)
+        for code, title, text in examples:
+            with self.subTest(title=title, text=text):
+                self.assertEqual(extract_otp(title, text), code)
 
     def test_safe_user_path_blocks_traversal_and_paths_outside_home(self) -> None:
         self.assertIsNone(desk.safe_user_path("/etc/passwd"))
