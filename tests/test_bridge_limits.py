@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import http.server
+import socket
+import ssl
 import threading
+import time
 import unittest
 import urllib.error
 from unittest import mock
 
+from _base import IsolatedEnvTestCase
 from cryptography import x509
+from test_security import pair_test_device
 
 from hyprlink_desktop import policy as pol
 from hyprlink_desktop import security as sec
 from hyprlink_desktop import server as srv
 from hyprlink_desktop.ai import oauth
 from hyprlink_desktop.system import phone as phone_mod
-
-from _base import IsolatedEnvTestCase
-from test_security import pair_test_device
 
 
 class ConnectionSlotTests(IsolatedEnvTestCase):
@@ -26,30 +28,74 @@ class ConnectionSlotTests(IsolatedEnvTestCase):
         self.server = srv.BridgeServer(("127.0.0.1", 0), sec.tls_context())
         self.addCleanup(self.server.server_close)
 
-    def _fill(self) -> int:
-        """Many LAN hosts open as many connections as they can; returns how many got a slot."""
-        return sum(self.server._admit_locked((f"10.0.1.{host}", port)) for host in range(1, 21) for port in range(srv.MAX_CONNS_PER_IP))
+    def _fill(self, hosts: int = 20) -> int:
+        """Many LAN hosts open as many connections as they can; returns how many places are taken."""
+        for host in range(1, hosts + 1):
+            for port in range(srv.MAX_CONNS_PER_IP):
+                self.server._admit_locked((f"10.0.1.{host}", port))
+        return len(self.server._unknown_conns)
 
     def test_unknown_hosts_cannot_take_all_slots(self):
         self.server.note_authenticated(("10.0.0.5", 1))
         self.assertEqual(self._fill(), srv.MAX_UNKNOWN_CONNS)
         self.assertLess(srv.MAX_UNKNOWN_CONNS, srv.MAX_CONCURRENT_CONNS - srv.MAX_CONNS_PER_IP)
         self.assertTrue(self.server._admit_locked(("10.0.0.5", 2)))
-        self.assertFalse(self.server._admit_locked(("10.0.0.6", 1)))
+
+    def test_a_new_phone_gets_in_while_others_take_all_places(self):
+        for hosts in (2, 20, 200):  # also when every address has only one connection
+            self._fill(hosts)
+            self.assertTrue(self.server._admit_locked(("10.0.0.6", hosts)), hosts)
+            self.assertIn(("10.0.0.6", hosts), self.server._unknown_conns)
+            self.assertEqual(len(self.server._unknown_conns), srv.MAX_UNKNOWN_CONNS)
+
+    def test_real_connections_are_closed_to_make_room(self):
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        port = self.server.server_address[1]
+        context = ssl._create_unverified_context()
+
+        def connect(ip: str) -> socket.socket:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=5, source_address=(ip, 0))
+            self.addCleanup(sock.close)
+            return sock
+
+        with mock.patch.object(srv, "_is_loopback_host", return_value=False):
+            for ip in ("127.0.0.2", "127.0.0.3"):
+                for i in range(srv.MAX_CONNS_PER_IP):
+                    if i % 2:
+                        connect(ip).sendall(b"\x16\x03\x01")  # a handshake that never goes on
+                    else:
+                        self.addCleanup(context.wrap_socket(connect(ip)).close)  # signed in to nothing, silent
+            deadline = time.monotonic() + 5
+            while len(self.server._unknown_conns) < srv.MAX_UNKNOWN_CONNS and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(len(self.server._unknown_conns), srv.MAX_UNKNOWN_CONNS)
+            for _ in range(4):
+                tls = context.wrap_socket(connect("127.0.0.9"))
+                self.addCleanup(tls.close)
+                tls.sendall(b"GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                self.assertIn(b" 200 ", tls.recv(100))
+            deadline = time.monotonic() + 5
+            while sum(self.server._ip_counts.values()) > srv.MAX_UNKNOWN_CONNS and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertLessEqual(sum(self.server._ip_counts.values()), srv.MAX_UNKNOWN_CONNS)  # really gone
 
     def test_known_hosts_still_have_a_limit_and_expire(self):
         self.server.note_authenticated(("10.0.0.5", 1))
         self.assertEqual(sum(self.server._admit_locked(("10.0.0.5", p)) for p in range(40)), srv.MAX_CONNS_PER_IP)
         self.server._ip_counts.clear()
         self._fill()
+        self.assertTrue(self.server._admit_locked(("10.0.0.5", 98)))
+        self.assertNotIn(("10.0.0.5", 98), self.server._unknown_conns)
         self.server._known_hosts["10.0.0.5"] -= srv.KNOWN_HOST_TTL + 1
-        self.assertFalse(self.server._admit_locked(("10.0.0.5", 99)))
+        self.assertTrue(self.server._admit_locked(("10.0.0.5", 99)))
+        self.assertIn(("10.0.0.5", 99), self.server._unknown_conns)
 
     def test_signing_in_frees_the_unknown_slot(self):
         self.assertTrue(self.server._admit_locked(("10.0.0.7", 1)))
         self.assertEqual(len(self.server._unknown_conns), 1)
         self.server.note_authenticated(("10.0.0.7", 1))
-        self.assertEqual(self.server._unknown_conns, set())
+        self.assertEqual(self.server._unknown_conns, {})
         for i in range(srv.MAX_KNOWN_HOSTS + 10):
             self.server.note_authenticated((f"10.1.0.{i}", 1))
         self.assertEqual(len(self.server._known_hosts), srv.MAX_KNOWN_HOSTS)

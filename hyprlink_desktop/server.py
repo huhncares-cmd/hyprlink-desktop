@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import http.client
 import http.server
@@ -195,7 +196,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {}
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or thousands of brackets
             data = {}
         return data if isinstance(data, dict) else {}
 
@@ -380,23 +381,39 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self._ip_lock = threading.Lock()
         self._ip_counts: dict[str, int] = {}
         self._known_hosts: dict[str, float] = {}
-        self._unknown_conns: set[tuple] = set()
+        self._unknown_conns: dict[tuple, socket.socket | None] = {}  # oldest first
 
-    def _admit_locked(self, address: tuple) -> bool:
+    def _make_room_locked(self, ip: str) -> bool:
+        """All places for unknown hosts are taken: whoever has the most gives up the oldest one. So a
+        phone that wants to pair gets in, however many addresses somebody else fills them from."""
+        taken = collections.Counter(str(a[0]) for a in self._unknown_conns)
+        most = max(taken.values())
+        if taken[ip] >= most > 1:
+            return False
+        victim = next(a for a in self._unknown_conns if taken[str(a[0])] == most)
+        sock = self._unknown_conns.pop(victim)
+        try:
+            if sock is not None:
+                sock.shutdown(socket.SHUT_RDWR)  # its thread wakes up and cleans up
+        except OSError:
+            pass
+        return True
+
+    def _admit_locked(self, address: tuple, sock: socket.socket | None = None) -> bool:
         ip = str(address[0])
         if self._ip_counts.get(ip, 0) >= MAX_CONNS_PER_IP:
             return False
         if time.monotonic() - self._known_hosts.get(ip, float("-inf")) > KNOWN_HOST_TTL:
-            if len(self._unknown_conns) >= MAX_UNKNOWN_CONNS:
+            if len(self._unknown_conns) >= MAX_UNKNOWN_CONNS and not self._make_room_locked(ip):
                 return False
-            self._unknown_conns.add(address)
+            self._unknown_conns[address] = sock
         self._ip_counts[ip] = self._ip_counts.get(ip, 0) + 1
         return True
 
     def note_authenticated(self, address: tuple) -> None:
         """A paired phone signed in from this address: it no longer competes with unknown hosts."""
         with self._ip_lock:
-            self._unknown_conns.discard(address)
+            self._unknown_conns.pop(address, None)
             self._known_hosts.pop(str(address[0]), None)
             self._known_hosts[str(address[0])] = time.monotonic()
             while len(self._known_hosts) > MAX_KNOWN_HOSTS:
@@ -409,7 +426,7 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             return
         if ip and not is_loopback:
             with self._ip_lock:
-                admitted = self._admit_locked(client_address)
+                admitted = self._admit_locked(client_address, request)
             if not admitted:
                 self._conn_sem.release()
                 return
@@ -425,10 +442,14 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
                 _redirect_plain_http(request)
                 return
             try:
-                tls = self.ssl_ctx.wrap_socket(request, server_side=True)
+                tls = self.ssl_ctx.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
             except (ssl.SSLError, OSError):
                 return
+            with self._ip_lock:
+                if client_address in self._unknown_conns:
+                    self._unknown_conns[client_address] = tls  # `request` is only a shell from here on
             try:
+                tls.do_handshake()
                 Handler(tls, client_address, self)
             except OSError:
                 pass
@@ -440,7 +461,7 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         finally:
             if ip and not is_loopback:
                 with self._ip_lock:
-                    self._unknown_conns.discard(client_address)
+                    self._unknown_conns.pop(client_address, None)
                     rem = self._ip_counts.get(ip, 1) - 1
                     if rem <= 0:
                         self._ip_counts.pop(ip, None)
@@ -554,6 +575,7 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
     except OSError:
         return
     recent_ips: dict[str, float] = {}
+    own_ips: tuple[float, list[str]] = (float("-inf"), [])  # asking for them starts a program
     try:
         while True:
             try:
@@ -572,7 +594,8 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
                 recent_ips = {k: v for k, v in recent_ips.items() if now - v < 5.0}
             if src_ip:
                 recent_ips[src_ip] = now
-            advertised_ips = [udp_host] if udp_host != "0.0.0.0" else lan_ips()
+            if now - own_ips[0] > 10:
+                own_ips = (now, [udp_host] if udp_host != "0.0.0.0" else lan_ips())
             # Minimal LAN discovery payload (no username or capability dump)
             payload = {
                 "service": SERVICE_ID,
@@ -582,7 +605,7 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
                 "hostname": socket.gethostname(),
                 "port": https_port,
                 "cert_sha256": sec.ensure_tls()[2],
-                "ips": advertised_ips,
+                "ips": own_ips[1],
             }
             try:
                 sock.sendto(desk.json_dumps(payload), addr)

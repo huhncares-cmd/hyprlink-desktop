@@ -153,6 +153,9 @@ def verify_local_token(token: str) -> bool:
 # ---------------------------------------------------------------------------
 # Scoped Rate Limiter (per-operation, per-IP, per-device — ZERO global lockout)
 # ---------------------------------------------------------------------------
+MAX_ID = 80  # "address:device", which anybody can send
+
+
 class RateLimiter:
     """Sliding-window rate limiter isolated by (operation, ip) and (operation, device_id).
 
@@ -193,7 +196,8 @@ class RateLimiter:
 
     def blocked(self, op: str, *, ip: str = "", device_id: str = "") -> bool:
         limit, window = self._rule(op)
-        now = time.time()
+        now = time.monotonic()  # setting the clock must not give new attempts
+        device_id = device_id[:MAX_ID]
         with self._lock:
             if ip:
                 ip_key = (f"{op}:ip", ip)
@@ -216,7 +220,8 @@ class RateLimiter:
             return False
 
     def fail(self, op: str, *, ip: str = "", device_id: str = "") -> None:
-        now = time.time()
+        now = time.monotonic()
+        device_id = device_id[:MAX_ID]
         with self._lock:
             if ip:
                 self._buckets.setdefault((f"{op}:ip", ip), []).append(now)
@@ -225,6 +230,7 @@ class RateLimiter:
             self._evict_if_needed()
 
     def reset(self, op: str, *, ip: str = "", device_id: str = "") -> None:
+        device_id = device_id[:MAX_ID]
         with self._lock:
             if ip:
                 self._buckets.pop((f"{op}:ip", ip), None)
@@ -623,7 +629,7 @@ def new_challenge(device_id: str, purpose: str = "vault") -> dict | None:
     key_field = "device_public_key" if purpose == "device" else "vault_public_key"
     if not dev.get(key_field):
         return None
-    now = time.time()
+    now = time.monotonic()
     with _CHALLENGE_LOCK:
         for cid in [k for k, v in _CHALLENGES.items() if now - v["created"] > CHALLENGE_TTL]:
             _CHALLENGES.pop(cid, None)
@@ -682,7 +688,7 @@ def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purp
             not challenge
             or challenge["device_id"] != device_id
             or challenge["purpose"] != purpose
-            or time.time() - challenge["created"] > CHALLENGE_TTL
+            or time.monotonic() - challenge["created"] > CHALLENGE_TTL
         ):
             return False
         version = SIGNATURE_VERSION if version == SIGNATURE_VERSION else 1
@@ -768,7 +774,7 @@ def _rotate_audit_log(path: Path) -> None:
 
 
 def audit(ip: str, event: str, detail: str = "", exit_code: int = 0) -> None:
-    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ip={ip} exit={exit_code} {event} {detail!r}\n"
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ip={ip} exit={exit_code} {event} {detail[:500]!r}\n"
     path = qc.data_path("shell-audit.log")
     _rotate_audit_log(path)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)

@@ -9,7 +9,9 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from .. import common as qc
@@ -120,6 +122,16 @@ def _is_gui_launch(stripped: str) -> bool:
     return not any(arg in ("--version", "-v", "-V", "--help", "-h", "--list-extensions") for arg in rest)
 
 
+_KEPT_OUTPUT = 65536
+_KEEPER = """
+import os, sys
+left = int(sys.argv[1])
+while data := os.read(0, 65536):
+    if left:
+        left -= os.write(1, data[:left])
+"""
+
+
 def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof | None = None) -> tuple[str, int]:
     """Executes a user-approved shell command. Atomically consumes a genuine single-use ApprovalProof."""
     if ai_approval.contains_unsafe_command_chars(command):
@@ -129,17 +141,24 @@ def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof 
     stripped = command.strip()
     background = _is_gui_launch(stripped)
     with tempfile.TemporaryFile() as out:
+        # /tmp is in memory: only the beginning is kept, however much the command writes. A program of
+        # its own does that, because a window that was opened goes on writing when we are gone.
+        keeper = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", _KEEPER, str(_KEPT_OUTPUT)],
+            stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
         proc = subprocess.Popen(
             command,
             shell=True,
             executable="/bin/bash",
             stdin=subprocess.DEVNULL,
-            stdout=out,
+            stdout=keeper.stdin,
             stderr=subprocess.STDOUT,
             cwd=str(HOME),
             start_new_session=True,
             env=qc.wayland_env(),
         )
+        keeper.stdin.close()
         try:
             code = proc.wait(timeout=2.0 if background else 20.0)
         except subprocess.TimeoutExpired:
@@ -154,8 +173,13 @@ def execute_system_command(command: str, *, approval: ai_approval.ApprovalProof 
             except subprocess.TimeoutExpired:
                 pass
             return "Timed out: command ran longer than 20 s", 124
+        try:
+            keeper.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            # Something in the background still writes. The keeper stays until that ends.
+            threading.Thread(target=keeper.wait, daemon=True).start()
         out.seek(0)
-        raw_bytes = out.read(65536)
+        raw_bytes = out.read(_KEPT_OUTPUT)
         text = raw_bytes.decode("utf-8", errors="replace").strip()
     if len(text) > 3500:
         text = text[:3500] + "\n… (truncated)"

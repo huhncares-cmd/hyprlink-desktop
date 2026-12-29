@@ -441,8 +441,8 @@ def pair_wireless_adb(host_port: str, code: str) -> dict:
     if not re.match(r"^\d{6}$", pin):
         return {"ok": False, "error": tr("Enter the 6-digit code shown on your phone"), "action_message": tr("Enter the 6-digit code shown on your phone")}
     qc.run(["adb", "start-server"], timeout=3.0)
-    res = qc.run(["adb", "pair", addr, pin], timeout=12.0)
-    out = ((res.stdout or "") + " " + (res.stderr or "")).strip() if res else ""
+    res = qc.run(["adb", "pair", addr], input=pin + "\n", timeout=12.0)  # not as an argument, which every user can read
+    out = ((res.stdout or "") + " " + (res.stderr or "")).replace("Enter pairing code:", "").strip() if res else ""
     if not res or res.returncode != 0 or "successfully paired" not in out.lower():
         msg = out[:160] or tr("Pairing failed. Check the address and the code.")
         return {"ok": False, "error": msg, "action_message": msg}

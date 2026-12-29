@@ -94,7 +94,7 @@ def clipboard_set(r: Request):
             if deny is not None:
                 return deny
         try:
-            raw = base64.b64decode(str(r.b("data_base64")))
+            raw = base64.b64decode(str(r.b("data_base64")), validate=True)
         except ValueError:
             return 400, {"ok": False, "error": "Invalid media payload"}
         res = desk.write_clipboard_media(
