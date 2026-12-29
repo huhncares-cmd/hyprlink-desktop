@@ -8,6 +8,9 @@ Type=simple
 ExecStart=/usr/bin/hyprlink serve
 Restart=on-failure
 RestartSec=3
+# If it keeps crashing, the pauses grow to five minutes.
+RestartSteps=6
+RestartMaxDelaySec=300
 # Only for the files of the bridge: the remote terminal, commands and opened apps get the usual one.
 UMask=0077
 # Remote terminal sessions and approved AI commands run inside this unit's cgroup and
