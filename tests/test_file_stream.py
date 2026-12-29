@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import socket
 import ssl
+import tempfile
 import threading
 import time
 import unittest
 import urllib.parse
+from pathlib import Path
 from unittest import mock
 
 from hyprlink_desktop import common as qc
@@ -42,9 +44,12 @@ class FileStreamTests(IsolatedEnvTestCase):
         self.addCleanup(server.shutdown)
         self.phone = pair_test_device("phone")
         self.token = self.phone["token"]
+        home = tempfile.TemporaryDirectory()  # not in self.tmp: next to the settings nothing is served
+        self.addCleanup(home.cleanup)
         self.notified: list[tuple] = []
         for target, name, value in (
             (qc, "notify", lambda *a: self.notified.append(a)),
+            (qc, "HOME", Path(home.name)),
             (bridge.desk, "xdg_open", mock.Mock(return_value=True)),
         ):
             patcher = mock.patch.object(target, name, value)
@@ -153,7 +158,7 @@ class FileStreamTests(IsolatedEnvTestCase):
     def test_a_download_goes_on_where_it_stopped(self) -> None:
         file = qc.HOME / "film.mkv"
         file.write_bytes(bytes(range(256)) * 10)
-        address = "/api/v1/files/download?path=~/film.mkv"
+        address = f"/api/v1/files/download?path={file}"
 
         def get(**headers) -> tuple[int, dict, bytes]:
             return self._raw_call("GET", address, token=self.token, headers={k.replace("_", "-"): v for k, v in headers.items()})
