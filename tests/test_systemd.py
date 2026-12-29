@@ -47,6 +47,27 @@ class StartTests(IsolatedEnvTestCase):
         server.assert_not_called()
 
 
+class TrayRestartTests(unittest.TestCase):
+    def _restart(self, here) -> list[str]:
+        """Clicks "Restart" in the tray menu; returns the commands that were started for it."""
+        from hyprlink_desktop import tray
+
+        with mock.patch.object(srv, "restart_here", here), mock.patch.object(tray.subprocess, "Popen") as popen, \
+                mock.patch.object(tray.shutil, "which", return_value="/usr/bin/hyprlink"), \
+                mock.patch.object(tray.threading, "Thread", side_effect=lambda target, daemon: mock.Mock(start=target)):
+            tray.HyprLinkTray._on_menu_action(mock.Mock(), 31)
+        return [call.args[0] for call in popen.call_args_list]
+
+    def test_the_service_restarts_itself(self) -> None:
+        # systemd stops everything the service started, so a helper could not start it again.
+        here = mock.Mock()
+        self.assertEqual(self._restart(here), [])
+        here.assert_called_once_with()
+
+    def test_a_tray_of_its_own_asks_the_command(self) -> None:
+        self.assertEqual(self._restart(None), [["/usr/bin/hyprlink", "restart"]])
+
+
 class UmaskTests(unittest.TestCase):
     CODE = "import os, sys; sys.path.insert(0, sys.argv[1]); os.environ.update(SYSTEMD_EXEC_PID=str(os.getpid()) if sys.argv[2] else ''); from hyprlink_desktop import common; print(common.user_umask())"
 
