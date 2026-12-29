@@ -306,13 +306,14 @@ class HyprLinkTray:
                 _launch_gui("--send-file")
             elif item_id == 13:
                 res = desk.phone_send_clipboard()
-                qc.notify("HyprLink", res.get("action_message") or tr("Clipboard sent"))
+                qc.notify("HyprLink", res["action_message"])
             elif item_id == 14:
                 res = desk.launch_scrcpy()
                 if not res.get("ok"):
                     _launch_gui()
             elif item_id == 15:
-                desk.phone_ping()
+                res = desk.phone_ping()
+                qc.notify("HyprLink", res["action_message"])
             elif item_id == 24:
                 sec.create_pairing_session()
                 _launch_gui("--page=overview")

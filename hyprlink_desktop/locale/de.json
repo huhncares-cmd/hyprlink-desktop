@@ -263,14 +263,11 @@
   "HyprLink couldn't start": "HyprLink konnte nicht starten",
   "HyprLink restarted": "HyprLink wurde neu gestartet",
   "HyprLink couldn't restart": "HyprLink konnte nicht neu starten",
-  "File is being sent": "Datei wird gesendet",
   "Opening {name}…": "{name} wird geöffnet…",
   "This item is no longer available": "Dieser Eintrag ist nicht mehr verfügbar",
   "{name} copied": "{name} kopiert",
   "Couldn't copy": "Kopieren fehlgeschlagen",
   "Copied": "Kopiert",
-  "{name} sent to phone": "{name} ans Handy gesendet",
-  "Sent to phone": "Ans Handy gesendet",
   "Code copied": "Code kopiert",
   "This code is no longer available": "Dieser Code ist nicht mehr verfügbar",
   "Nothing to send": "Nichts zu senden",
@@ -468,5 +465,7 @@
   "The sign-in of the Codex CLI has expired. Start codex once, or sign in here on the PC.": "Die Anmeldung der Codex CLI ist abgelaufen. Starte codex einmal oder melde dich hier am PC an.",
   "Uses the sign-in of the Codex CLI. OpenAI doesn't support this in other apps and may block it. An API key always works.": "Nutzt die Anmeldung der Codex CLI. OpenAI unterstützt das in anderen Apps nicht und kann es sperren. Ein API-Schlüssel geht immer.",
   "HyprLink {version} is installed": "HyprLink {version} ist installiert",
-  "It starts as soon as your phone has finished with the terminal, the assistant and all files.": "Es startet, sobald dein Handy mit Terminal, Assistent und Dateien fertig ist."
+  "It starts as soon as your phone has finished with the terminal, the assistant and all files.": "Es startet, sobald dein Handy mit Terminal, Assistent und Dateien fertig ist.",
+  "This PC is not paired with a phone": "Dieser PC ist mit keinem Handy gekoppelt",
+  "Your phone is not connected right now. It gets this as soon as it is back.": "Dein Handy ist gerade nicht verbunden. Es bekommt das, sobald es wieder da ist."
 }

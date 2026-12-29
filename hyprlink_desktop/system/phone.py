@@ -103,6 +103,7 @@ def _target_device() -> str:
 
 # Released apps take one value per kind and poll, so everything behind the first one waits its turn.
 _PUSH_LIMIT = 50
+_RECENT_S = 45  # a connected app is heard of every 20 seconds, also while it waits
 _FILE_TTL = 12 * 3600
 _FILE_TRIES = 3
 _FILE_RETRY_S = 60.0
@@ -504,7 +505,7 @@ def clear_phone_state() -> None:
 def phone_status(message: str = "") -> dict:
     has_paired = bool(sec.list_devices())
     st = _phone_state() if has_paired else {}
-    app_recent = has_paired and (time.time() - st.get("last_seen", 0) < 45)
+    app_recent = has_paired and (time.time() - st.get("last_seen", 0) < _RECENT_S)
     has_app_bat = app_recent and st.get("battery") is not None and int(st.get("battery", -1)) >= 0
     adb = _adb_device(include_battery=not has_app_bat)
     modes = [m for m, on in (("HyprLink", app_recent), ("ADB", bool(adb))) if on]
@@ -539,6 +540,15 @@ def phone_status(message: str = "") -> dict:
     }
 
 
+def _on_its_way(device_id: str, message: str) -> dict:
+    """The answer after something was queued for the phone. `message` would be wrong if it is away."""
+    if not device_id:
+        return {**phone_status(tr("This PC is not paired with a phone")), "ok": False}
+    if time.time() - _phone_state().get("last_seen", 0) >= _RECENT_S:
+        message = tr("Your phone is not connected right now. It gets this as soon as it is back.")
+    return phone_status(message)
+
+
 def phone_send_clipboard() -> dict:
     clip_text = clip.read_clipboard()
     if not clip_text.strip():
@@ -546,7 +556,7 @@ def phone_send_clipboard() -> dict:
     device_id = _target_device()
     if device_id:
         _queue_push(f"pending_clipboard@{device_id}", clip_text)
-    return phone_status(tr("Clipboard sent"))
+    return _on_its_way(device_id, tr("Clipboard sent"))
 
 
 _OLD_APP_FILE_LIMIT = 64 * 1024 * 1024  # apps up to 3.3 keep a file in memory and drop bigger ones silently
@@ -594,8 +604,8 @@ def phone_share_file(path: str = "") -> dict:
     if too_big:
         return {**phone_status(tr("The app on your phone is too old for files over 64 MB. Update HyprLink on the phone.")), "ok": False}
     if len(sources) > 1:
-        return phone_status(tr("Sending {count} files…", count=len(sources)))
-    return phone_status(tr("Sending {name}…", name=sources[0][0].name))
+        return _on_its_way(device_id, tr("Sending {count} files…", count=len(sources)))
+    return _on_its_way(device_id, tr("Sending {name}…", name=sources[0][0].name))
 
 
 def phone_ping() -> dict:
@@ -609,7 +619,8 @@ def phone_ping() -> dict:
         qc.run(["adb", "-s", adb["serial"], "shell", shlex.join([
             "cmd", "notification", "post", "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", tr_pc("Your PC is looking for this phone"),
         ])])
-    return phone_status(tr("Ringing your phone…"))
+        return phone_status(tr("Ringing your phone…"))
+    return _on_its_way(device_id, tr("Ringing your phone…"))
 
 
 def _ensure_adb_serial() -> str:

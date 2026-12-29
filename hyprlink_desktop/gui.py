@@ -258,9 +258,13 @@ def _act_daemon_restart(_body: dict) -> dict:
     return {"ok": True, "message": tr("HyprLink restarted") if res.get("running") else tr("HyprLink couldn't restart")}
 
 
+def _phone_result(res: dict) -> dict:
+    return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or ""}
+
+
 def _act_send_file(body: dict) -> dict:
     res = desk.phone_share_file(_strip_file_url(str(body.get("path") or "")))
-    return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or tr("File is being sent")}
+    return _phone_result(res)
 
 
 def _act_scrcpy(body: dict) -> dict:
@@ -295,12 +299,12 @@ def _act_send_clip_item(body: dict) -> dict:
             return {"ok": False, "message": tr("This item is no longer available")}
         p, _, fname = info
         res = desk.phone_share_file(str(p))
-        return {"ok": bool(res.get("ok", True)), "message": res.get("action_message") or tr("{name} sent to phone", name=fname)}
+        return _phone_result(res)
     txt = str(body.get("text") or "")
     if txt:
         desk.write_clipboard(txt)
-        desk.phone_send_clipboard()
-    return {"ok": True, "message": tr("Sent to phone")}
+        return _phone_result(desk.phone_send_clipboard())
+    return {"ok": True, "message": ""}
 
 
 def _act_copy_code(body: dict) -> dict:
@@ -441,7 +445,7 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "daemon_start": _act_daemon_start,
     "daemon_stop": _act_daemon_stop,
     "daemon_restart": _act_daemon_restart,
-    "send_clipboard": lambda _: {"ok": True, "message": desk.phone_send_clipboard().get("action_message") or tr("Clipboard sent")},
+    "send_clipboard": lambda _: _phone_result(desk.phone_send_clipboard()),
     "send_file": _act_send_file,
     "scrcpy": _act_scrcpy,
     "scrcpy_app": _act_scrcpy,
@@ -451,7 +455,7 @@ _ACTION_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "adb_pair": lambda b: (
         lambda r: {"ok": bool(r.get("ok")), "adb_paired": bool(r.get("adb_paired")), "message": r.get("action_message") or r.get("error") or ""}
     )(desk.pair_wireless_adb(str(b.get("host_port") or ""), str(b.get("code") or ""))),
-    "ring_phone": lambda _: {"ok": True, "message": desk.phone_ping().get("action_message") or tr("Ringing your phone…")},
+    "ring_phone": lambda _: _phone_result(desk.phone_ping()),
     "open_shared_dir": _act_open_shared_dir,
     "copy_text": _act_copy_text,
     "send_clip_item": _act_send_clip_item,
