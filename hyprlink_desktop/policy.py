@@ -30,6 +30,7 @@ STRICT_EXEMPT_CAPABILITIES = frozenset({
     "auth.me",
     "vault.challenge",
     "vault.unlock",
+    "vault.key",
     "vault.lock",
     "vault.state",
 })

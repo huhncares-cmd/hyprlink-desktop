@@ -461,5 +461,8 @@
   "The transfer was interrupted": "Die Übertragung wurde unterbrochen",
   "{count} files received from phone": "{count} Dateien vom Handy empfangen",
   "The app on your phone is too old for files over 64 MB. Update HyprLink on the phone.": "Die App auf deinem Handy ist zu alt für Dateien über 64 MB. Aktualisiere HyprLink auf dem Handy.",
-  "Sending {count} files…": "{count} Dateien werden gesendet…"
+  "Sending {count} files…": "{count} Dateien werden gesendet…",
+  "{name} wants to unlock with a new key": "{name} möchte mit einem neuen Schlüssel entsperren",
+  "New key allowed": "Neuer Schlüssel erlaubt",
+  "{name} can unlock the Vault again": "{name} kann den Vault wieder entsperren"
 }

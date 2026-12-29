@@ -329,6 +329,45 @@ def compute_pairing_sas(pair_token: str, device_der: bytes, vault_der: bytes, ce
     return f"{raw[:3]} {raw[3:]}"
 
 
+def compute_renewal_sas(salt: str, device_der: bytes, vault_der: bytes, cert_der: bytes) -> str:
+    """Like compute_pairing_sas, for a phone that is already paired and brings a new Vault Key."""
+    digest = hashlib.sha256(b"hyprlink-vault-key-v1:" + salt.encode() + device_der + vault_der + cert_der).digest()
+    raw = f"{int.from_bytes(digest[:4], 'big') % 1_000_000:06d}"
+    return f"{raw[:3]} {raw[3:]}"
+
+
+def submit_vault_key(device_id: str, vault_public_key_b64: str, ip: str, *, vault_key_hw: str = "unknown") -> dict | None:
+    """A paired phone asks to replace its Vault Key. None: this phone is not paired.
+
+    Android deletes that key when the screen lock is removed. Someone at the PC has to allow the new
+    one like a new phone: whoever holds an unlocked phone must not get into the Vault this way.
+    """
+    _, vault_der = _load_public_key(vault_public_key_b64)
+    with _PAIR_LOCK, qc.file_lock(_devices_path()), qc.file_lock(_pair_requests_path()):
+        device = _devices().get(device_id or "")
+        if not device:
+            return None
+        _, device_der = _load_public_key(device["device_public_key"])
+        if vault_der in (device_der, base64.b64decode(device.get("vault_public_key") or "")):
+            raise ValueError("The Vault Key has to be a new one.")
+        salt, request_id, poll_secret = secrets.token_urlsafe(16), secrets.token_urlsafe(12), secrets.token_urlsafe(24)
+        code = compute_renewal_sas(salt, device_der, vault_der, tls_cert_der())
+        requests = {k: v for k, v in _pair_requests().items() if v.get("renew_device_id") != device_id}
+        requests[request_id] = {
+            "name": device.get("name") or "Smartphone",
+            "renew_device_id": device_id,
+            "vault_public_key": vault_public_key_b64,
+            "vault_key_hw": _clean_hw_level(vault_key_hw),
+            "code": code,
+            "ip": ip,
+            "created": time.time(),
+            "status": "pending",
+            "poll_secret_hash": hashlib.sha256(poll_secret.encode("utf-8")).hexdigest(),
+        }
+        _write_pair_requests(requests)
+    return {"request_id": request_id, "poll_secret": poll_secret, "salt": salt, "code": code, "name": requests[request_id]["name"], "expires_in": PAIR_TTL}
+
+
 def create_pairing_session(*, urls: list[str] | None = None) -> dict:
     """Creates a fresh short-lived, single-use QR pairing session on the desktop."""
     _, _, fp = ensure_tls()
@@ -474,6 +513,7 @@ def pending_pair_requests() -> list[dict]:
             "ip": v.get("ip", ""),
             "device_key_hw": v.get("device_key_hw", "unknown"),
             "vault_key_hw": v.get("vault_key_hw", "unknown"),
+            "renews": bool(v.get("renew_device_id")),
             "expires_in": int(max(0, PAIR_TTL - (time.time() - v["created"]))),
         }
         for k, v in _pair_requests().items()
@@ -487,7 +527,16 @@ def decide_pair_request(request_id: str, approve: bool) -> dict:
         req = requests.get(request_id or "")
         if not req or req.get("status") != "pending":
             return {"ok": False, "error": tr("The pairing request has expired")}
-        if approve:
+        if approve and req.get("renew_device_id"):
+            device_id = req["renew_device_id"]
+            devices = _devices()
+            if device_id not in devices:  # removed in the meantime
+                return {"ok": False, "error": tr("The pairing request has expired")}
+            devices[device_id].update(vault_public_key=req["vault_public_key"], vault_key_hw=req.get("vault_key_hw", "unknown"))
+            qc.write_json(_devices_path(), devices, indent=2)
+            sessions.lock_vault(device_id=device_id)  # opened with the key that is gone
+            req.update(status="approved", device_id=device_id, token_issued=True)  # it is signed in already
+        elif approve:
             device_id = secrets.token_hex(8)
             devices = _devices()
             devices[device_id] = {

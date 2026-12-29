@@ -206,6 +206,25 @@ def vault_challenge(r: Request):
     return {"ok": True, **challenge}
 
 
+@route("POST", "/api/v1/vault/key", access="device", capability="vault.key", strict_exempt=True)
+def vault_key(r: Request):
+    """A paired phone whose Vault Key is gone brings a new one. Somebody has to allow it at the PC."""
+    if r.auth.is_local:
+        return 400, {"ok": False, "error": "Only for phones."}
+    if LIMITER.blocked("pair_complete", ip=r.ip, device_id=r.auth.device_id):
+        return 429, {"ok": False, "error": tr("Too many failed attempts. Try again later.")}
+    LIMITER.fail("pair_complete", ip=r.ip, device_id=r.auth.device_id)  # every request opens a window at the PC
+    try:
+        req = sec.submit_vault_key(r.auth.device_id, str(r.b("vault_public_key") or ""), r.ip, vault_key_hw=str(r.b("vault_key_hw") or "unknown"))
+    except (ValueError, TypeError) as exc:
+        return 400, {"ok": False, "error": tr("Pairing failed: {error}", error=exc)}
+    if req is None:
+        return 401, {"ok": False, "device_unknown": True, "error": tr("This phone is not paired")}
+    sec.audit(r.ip, "VAULT_KEY_REQUESTED", f"device={r.auth.device_id}")
+    desk.announce_pair_request(req["name"], req["code"], req["request_id"], renews=True)
+    return {"ok": True, **req}
+
+
 def _do_vault_unlock(r: Request):
     device_id = r.auth.device_id if not r.auth.is_local else str(r.b("device_id") or "")
     req_dev = str(r.b("device_id") or "").strip()

@@ -358,10 +358,11 @@ def dismiss_pair_notification(request_id: str = "") -> None:
             toast.cancel(close=True)
 
 
-def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
+def announce_pair_request(name: str, code: str, request_id: str = "", *, renews: bool = False) -> None:
     """Shows an interactive pairing notification (works standalone) and opens custom pair UI if configured."""
     safe_name = "".join(ch for ch in str(name or "Smartphone") if ch >= " " and ch != "\x7f").strip()[:60] or "Smartphone"
     safe_code = "".join(ch for ch in str(code or "") if ch.isdigit() or ch == " ").strip()[:16]
+    title = tr_pc("{name} wants to unlock with a new key", name=safe_name) if renews else tr_pc("{name} wants to pair", name=safe_name)
 
     def work() -> None:
         ui_cmd = config.pair_ui_cmd()
@@ -369,7 +370,7 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
             qc.run(ui_cmd, timeout=5)
         if request_id:
             toast = session_bus.Toast(
-                tr_pc("{name} wants to pair", name=safe_name),
+                title,
                 tr_pc("Code {code}. Only allow this if your phone shows the same code.", code=safe_code),
                 icon="phone", urgency="critical",
                 actions=[("approve", tr_pc("Allow")), ("deny", tr_pc("Deny"))],
@@ -386,14 +387,17 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_APPROVED", request_id)
-                    qc.notify(tr_pc("Phone paired"), tr_pc("{name} can now use this PC", name=safe_name))
+                    if renews:
+                        qc.notify(tr_pc("New key allowed"), tr_pc("{name} can unlock the Vault again", name=safe_name))
+                    else:
+                        qc.notify(tr_pc("Phone paired"), tr_pc("{name} can now use this PC", name=safe_name))
             elif chosen == "deny":
                 res = sec.decide_pair_request(request_id, approve=False)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_DENIED", request_id)
         else:
             session_bus.Toast(
-                tr_pc("{name} wants to pair", name=safe_name),
+                title,
                 tr_pc("Code {code}. Allow it with: hyprlink pair approve", code=safe_code),
                 icon="phone", urgency="critical",
             ).show()

@@ -58,7 +58,7 @@ Page {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    UiText { Layout.fillWidth: true; text: I18n.tr("{name} wants to pair", { name: request.modelData.name || request.modelData.device_name || I18n.tr("A phone") }); strong: true; size: 16; color: Theme.textOnPrimary; wrapMode: Text.WordWrap }
+                    UiText { Layout.fillWidth: true; readonly property var who: ({ name: request.modelData.name || request.modelData.device_name || I18n.tr("A phone") }); text: request.modelData.renews ? I18n.tr("{name} wants to unlock with a new key", who) : I18n.tr("{name} wants to pair", who); strong: true; size: 16; color: Theme.textOnPrimary; wrapMode: Text.WordWrap }
                     UiText { Layout.fillWidth: true; text: I18n.tr("Only allow this if your phone shows the same code."); size: 14; color: Theme.textOnPrimary; wrapMode: Text.WordWrap }
                 }
                 UiText { Layout.rightMargin: 12; text: request.modelData.code || ""; title: true; size: 28; color: Theme.textOnPrimary }
