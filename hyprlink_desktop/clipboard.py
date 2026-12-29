@@ -464,6 +464,25 @@ def clipboard_media_file(media_id: str) -> tuple[Path, str, str] | None:
     return p, mime, name
 
 
+def _secret_path() -> Path:
+    return qc.runtime_path("clipboard-secret.json")
+
+
+def _digest(text: str, salt: str) -> str:
+    return hashlib.sha256(f"{salt}{text}".encode()).hexdigest()
+
+
+def _remember_secret(text: str) -> None:
+    """The service has to know a one-time code again after a restart, while it is still in the clipboard."""
+    salt = secrets.token_hex(16)
+    qc.write_json(_secret_path(), {"salt": salt, "digest": _digest(text, salt)})
+
+
+def _is_secret(text: str) -> bool:
+    known = qc.read_json(_secret_path(), {})
+    return isinstance(known, dict) and bool(known.get("digest")) and _digest(text, str(known.get("salt"))) == known["digest"]
+
+
 def read_clipboard_item() -> dict:
     """Reads current desktop clipboard (text, image, or copied file) and updates live sync state."""
     global _CLIP_LAST, _CLIP_LAST_SIG, _CLIP_SEQ, _CLIP_SOURCE, _CLIP_ITEM
@@ -570,7 +589,7 @@ def read_clipboard_item() -> dict:
                 qt_text = res.stdout[:-1] if res.stdout.endswith("\n") else res.stdout
                 if qt_text:
                     text = qt_text
-    if text:
+    if text and not _is_secret(text):
         sig = f"text:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
         item = {"kind": "text", "mime": "text/plain", "text": text}
         if sig != _CLIP_LAST_SIG:
@@ -612,6 +631,8 @@ def write_clipboard(text: str, *, source: str = "desktop", record_history: bool 
     _stop_clip_writer()
     sig = f"text:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     if record_history:
+        if _is_secret(text):
+            _secret_path().unlink(missing_ok=True)
         _CLIP_LAST = text
         _CLIP_LAST_SIG = sig
         _CLIP_SEQ += 1
@@ -619,8 +640,8 @@ def write_clipboard(text: str, *, source: str = "desktop", record_history: bool 
         _CLIP_ITEM = {"kind": "text", "mime": "text/plain", "text": text}
         record_clipboard(text)
     else:
-        # Advance last-seen signature so the background watcher does not re-record sensitive OTPs
-        _CLIP_LAST_SIG = sig
+        # A one-time code: neither the watcher nor a phone that asks for the clipboard gets to see it.
+        _remember_secret(text)
 
     wrote = False
     hook = config.clipboard_set_hook()
@@ -628,7 +649,10 @@ def write_clipboard(text: str, *, source: str = "desktop", record_history: bool 
         res = qc.run(hook, input=text, timeout=2.5)
         wrote = bool(res and res.returncode == 0)
     if shutil.which("wl-copy"):
-        qc.run(["wl-copy"], input=text, timeout=2.5)
+        # The hint keeps the code out of other clipboard managers; older versions of wl-copy do not have it.
+        hinted = None if record_history else qc.run(["wl-copy", "--sensitive"], input=text, timeout=2.5)
+        if not hinted or hinted.returncode != 0:
+            qc.run(["wl-copy"], input=text, timeout=2.5)
         wrote = True
     if not wrote:
         writer = _clip_writer()

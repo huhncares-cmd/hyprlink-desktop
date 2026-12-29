@@ -51,6 +51,9 @@ def _notifs_path() -> Path:
 
 def phone_notifications(device_id: str | None = None) -> list[dict]:
     """Stored phone notifications; with `device_id`, only those that device sent."""
+    if not config.phone_notifications_enabled():
+        _notifs_path().unlink(missing_ok=True)  # switched off: also what came before is nobody's business
+        return []
     items = qc.read_json(_notifs_path(), [])
     if not isinstance(items, list):
         return []
@@ -291,6 +294,8 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
         when_ms = 0
     if not title and not text:
         return {"ok": True, "ignored": True}
+    if not config.phone_notifications_enabled():
+        return {"ok": True, "muted": True, "otp": otp}
 
     device_name = _clean_text(device_name, 60).replace("\n", " ")
     ref = notification_ref(device_id, key)
@@ -430,9 +435,6 @@ def handle_phone_notification(payload: dict, *, device_id: str = "", device_name
             qc.notify(app_name, tr_pc("Sent to phone: {action}", action=label))
         elif chosen == "dismiss":
             queue_phone_dismiss(key, device_id=device_id)
-
-    if not config.phone_notifications_enabled():
-        return {"ok": True, "muted": True, "otp": otp}
 
     def _bounded_interactive() -> None:
         if not _NOTIF_SEM.acquire(blocking=False):
