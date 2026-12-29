@@ -61,6 +61,7 @@ def pair_complete(r: Request):
             ip=r.ip,
             device_key_hw=str(r.b("device_key_hw") or "unknown"),
             vault_key_hw=str(r.b("vault_key_hw") or "unknown"),
+            signature_version=r.b("signature_version", 1),
         )
     except PermissionError as exc:
         LIMITER.fail("pair_complete", ip=r.ip)
@@ -116,6 +117,7 @@ def auth_device_verify(r: Request):
         str(r.b("challenge_id") or ""),
         str(r.b("signature") or ""),
         purpose="device",
+        version=r.b("signature_version", 1),
     )
     if not ok:
         LIMITER.fail("device_auth", ip=r.ip, device_id=scoped_dev)
@@ -237,6 +239,7 @@ def _do_vault_unlock(r: Request):
         str(r.b("challenge_id") or ""),
         str(r.b("signature") or ""),
         purpose="vault",
+        version=r.b("signature_version", 1),
     )
     if not ok:
         LIMITER.fail("vault_unlock", ip=r.ip, device_id=device_id)

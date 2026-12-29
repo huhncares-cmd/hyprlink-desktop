@@ -448,6 +448,7 @@ def submit_qr_pairing(
     *,
     device_key_hw: str = "unknown",
     vault_key_hw: str = "unknown",
+    signature_version: object = 1,
 ) -> dict:
     """Consumes a single-use QR pair_token and registers a pending desktop-approval request."""
     clean_tok = (pair_token or "").strip()
@@ -487,6 +488,7 @@ def submit_qr_pairing(
             "vault_public_key": vault_public_key_b64,
             "device_key_hw": _clean_hw_level(device_key_hw),
             "vault_key_hw": _clean_hw_level(vault_key_hw),
+            "signature_version": SIGNATURE_VERSION if signature_version == SIGNATURE_VERSION else 1,
             "code": sas_code,
             "ip": ip,
             "created": now,
@@ -545,6 +547,7 @@ def decide_pair_request(request_id: str, approve: bool) -> dict:
                 "vault_public_key": req["vault_public_key"],
                 "device_key_hw": req.get("device_key_hw", "unknown"),
                 "vault_key_hw": req.get("vault_key_hw", "unknown"),
+                "signature_version": req.get("signature_version", 1),
                 "created": int(time.time()),
                 "last_used": int(time.time()),
             }
@@ -599,6 +602,17 @@ def poll_pair_status(request_id: str, poll_secret: str) -> dict:
 # ---------------------------------------------------------------------------
 # Separate Device Auth & Vault Auth Challenge-Response (purpose-bound!)
 # ---------------------------------------------------------------------------
+SIGNATURE_VERSION = 2
+
+
+def signed_message(purpose: str, device_id: str, nonce: bytes, version: int = SIGNATURE_VERSION) -> bytes:
+    """What the phone signs. Version 1 is the bare nonce, so the answer to one PC also fits another one
+    that passed its nonce on. Version 2 says which PC (its certificate, as the phone sees it) and what for."""
+    if version < 2:
+        return nonce
+    return b"\0".join([b"hyprlink-auth-v2", purpose.encode(), device_id.encode(), hashlib.sha256(tls_cert_der()).digest() + nonce])
+
+
 def new_challenge(device_id: str, purpose: str = "vault") -> dict | None:
     if purpose not in ("device", "vault"):
         raise ValueError(f"Unsupported challenge purpose: {purpose!r}")
@@ -636,12 +650,15 @@ def new_challenge(device_id: str, purpose: str = "vault") -> dict | None:
         "challenge_id": challenge_id,
         "purpose": purpose,
         "nonce": base64.b64encode(nonce).decode(),
+        "signature_version": SIGNATURE_VERSION,
         "expires_in": CHALLENGE_TTL,
     }
 
 
-def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purpose: str = "vault") -> bool | None:
+def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purpose: str = "vault", version: object = 1) -> bool | None:
     """Verifies a single-use EC P-256 signature strictly bound to (device_id, purpose).
+
+    Released apps sign in `version` 1. A phone that has used 2 once can never go back.
 
     Returns:
       True  -> valid signature with the exact key for `purpose`
@@ -668,6 +685,9 @@ def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purp
             or time.time() - challenge["created"] > CHALLENGE_TTL
         ):
             return False
+        version = SIGNATURE_VERSION if version == SIGNATURE_VERSION else 1
+        if version < int(dev.get("signature_version") or 1):
+            return False
         key_field = "device_public_key" if purpose == "device" else "vault_public_key"
         pub_b64 = dev.get(key_field) or ""
         if not pub_b64:
@@ -675,10 +695,11 @@ def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purp
         try:
             pub_key, _ = _load_public_key(pub_b64)
             sig_bytes = base64.b64decode(signature_b64, validate=True)
-            pub_key.verify(sig_bytes, challenge["nonce"], ec.ECDSA(hashes.SHA256()))
+            pub_key.verify(sig_bytes, signed_message(purpose, device_id, challenge["nonce"], version), ec.ECDSA(hashes.SHA256()))
         except (InvalidSignature, ValueError, TypeError):
             return False
         dev["last_used"] = int(time.time())
+        dev["signature_version"] = version
         qc.write_json(_devices_path(), devices, indent=2)
         return True
 
