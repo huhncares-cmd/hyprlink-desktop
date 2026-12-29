@@ -300,7 +300,8 @@ def term_input(r: Request):
     sess = _term(r)
     if not sess:
         return 404, {"ok": False, "error": tr("The terminal was closed")}
-    sess.write(str(r.b("data") or ""))
+    if not sess.write(str(r.b("data") or "")):
+        return 413, {"ok": False, "error": tr("This is too large to send")}
     return {"ok": True}
 
 
