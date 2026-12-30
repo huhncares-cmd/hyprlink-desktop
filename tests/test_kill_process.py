@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from hyprlink_desktop.routes import control as control_routes
@@ -48,6 +50,10 @@ class KillProcessTests(IsolatedEnvTestCase):
             exe = str(copy)
         proc = subprocess.Popen([exe, "30"])
         self.procs.append(proc)
+        # Popen returns a moment before the kernel gives the process its new name.
+        until = time.monotonic() + 5
+        while Path(f"/proc/{proc.pid}/comm").read_text().strip() != exe_name and time.monotonic() < until:
+            time.sleep(0.01)
         return proc
 
     def _kill(self, pid: int, vault: bool = True):
