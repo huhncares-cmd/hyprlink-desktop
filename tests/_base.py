@@ -15,6 +15,8 @@ class IsolatedEnvTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
+        # Runs after everything a test cleans up itself: a service it started still writes into the folder.
+        self.addCleanup(self._leave)
         self._orig_env = {
             k: os.environ.get(k)
             for k in ("HYPRLINK_CONFIG", "HYPRLINK_DATA_DIR", "HYPRLINK_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "LC_ALL")
@@ -31,7 +33,7 @@ class IsolatedEnvTestCase(unittest.TestCase):
 
         routes.LIMITER._buckets.clear()
 
-    def tearDown(self) -> None:
+    def _leave(self) -> None:
         for k, v in self._orig_env.items():
             if v is None:
                 os.environ.pop(k, None)
