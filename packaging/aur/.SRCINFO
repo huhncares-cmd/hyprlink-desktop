@@ -37,6 +37,6 @@ pkgbase = hyprlink-desktop
 	optdepends = avahi: mDNS discovery for one-click Wireless ADB pairing
 	optdepends = wtype: type emoji and other characters your keyboard layout does not have
 	source = hyprlink-desktop-3.4.0.tar.gz::https://github.com/huhncares-cmd/hyprlink-desktop/archive/refs/tags/v3.4.0.tar.gz
-	sha256sums = 75e5e7d27bea01e26048e9589aaab314d77b681b401c045f9253c34038c8d903
+	sha256sums = 6ddbfdc31946c4c1350100f458da128e325f39b8b591f3e7a5f2a16a35654f17
 
 pkgname = hyprlink-desktop
