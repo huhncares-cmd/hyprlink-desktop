@@ -8,6 +8,7 @@ desktop clipboard hooks (e.g. Quickshell IPC) if configured.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -20,9 +21,10 @@ import urllib.parse
 from pathlib import Path
 
 from . import common as qc
-from . import config
+from . import config, events
 from .i18n import tr
 
+logger = logging.getLogger(__name__)
 _CLIP_LOCK = threading.Lock()
 _WLR_BUILD_LOCK = threading.Lock()
 _CLIP_LAST = ""
@@ -32,6 +34,7 @@ _CLIP_SOURCE = "desktop"
 _CLIP_ITEM: dict = {"kind": "text", "text": "", "mime": "text/plain"}
 _CLIP_WRITER_PROC: subprocess.Popen | None = None
 CLIP_LIMIT = 25
+_COPIED_FILES_MAX = 10
 CLIP_MEDIA_MAX = 20 * 1024 * 1024
 _SAFE_MIME_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$")
 _INLINE_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
@@ -78,6 +81,7 @@ static struct zwlr_data_control_offer_v1 *selection;
 
 static int mime_prio(const char *m) {
     if (!strcmp(m, "text/uri-list")) return 50;
+    if (!strcmp(m, "image/gif")) return 41;  /* the others would only be its first picture */
     if (!strcmp(m, "image/png")) return 40;
     if (!strcmp(m, "image/jpeg")) return 38;
     if (!strcmp(m, "image/webp")) return 36;
@@ -321,20 +325,62 @@ def _clip_history_path() -> Path:
     return qc.runtime_path("clipboard.json")
 
 
+def _pins_path() -> Path:
+    """Pinned entries are kept until they are unpinned. Everything else is gone with the next start of the PC."""
+    return qc.data_path("clipboard-pinned.json")
+
+
+def _pin_media_dir() -> Path:
+    return qc.private_dir(config.data_dir() / "clipboard-pinned")
+
+
 def clipboard_seq() -> int:
     return _CLIP_SEQ
 
 
+def _entries(path: Path) -> list[dict]:
+    items = qc.read_json(path, [])
+    if not isinstance(items, list):
+        return []
+    return [e for e in items if isinstance(e, dict) and (isinstance(e.get("text"), str) or e.get("media_id"))]
+
+
+def _still_there(entry: dict) -> bool:
+    """Only the newest pictures are kept. An entry without its file is of no use."""
+    path = str(entry.get("path") or "")
+    return not path or Path(path).parent != _clip_media_dir() or Path(path).is_file()
+
+
 def clipboard_history() -> list[dict]:
-    items = qc.read_json(_clip_history_path(), [])
-    return [e for e in items if isinstance(e, dict) and (isinstance(e.get("text"), str) or e.get("media_id"))][:CLIP_LIMIT] if isinstance(items, list) else []
+    pinned = _entries(_pins_path())
+    known = {e.get("id") for e in pinned}
+    return (pinned + [e for e in _entries(_clip_history_path()) if e.get("id") not in known and _still_there(e)])[:CLIP_LIMIT]
 
 
 def _save_history(items: list[dict]) -> list[dict]:
     pinned = [x for x in items if x.get("pinned")]
+    for entry in pinned:
+        _set_pinned(entry, True)  # pinned by a version that left the file where it was
+    if pinned != _entries(_pins_path()):
+        qc.write_json(_pins_path(), pinned)
     items = (pinned + [x for x in items if not x.get("pinned")])[:CLIP_LIMIT]
-    qc.write_json(_clip_history_path(), items)
+    qc.write_json(_clip_history_path(), items[len(pinned):])
     return items
+
+
+def _set_pinned(entry: dict, pinned: bool) -> None:
+    """The file goes along: into the data folder when pinned, back when unpinned."""
+    entry["pinned"] = pinned
+    path, target = Path(str(entry.get("path") or "")), _pin_media_dir() if pinned else _clip_media_dir()
+    if path.parent != (_clip_media_dir() if pinned else _pin_media_dir()):
+        return  # text, or a file of the user that stays where it is
+    try:
+        qc.write_bytes(target / path.name, path.read_bytes(), mode=0o600)
+        entry["path"] = str(target / path.name)
+        if not pinned:
+            path.unlink()
+    except OSError as exc:
+        logger.warning("Clipboard file could not be moved: %s", exc)
 
 
 def record_clipboard(
@@ -373,6 +419,8 @@ def record_clipboard(
         items = clipboard_history()
         old = next((x for x in items if x.get("id") == entry_id), None)
         entry["pinned"] = bool(old and old.get("pinned"))
+        if entry["pinned"] and old.get("path"):
+            entry["path"] = old["path"]
         return _save_history([entry] + [x for x in items if x.get("id") != entry_id])
 
 
@@ -382,8 +430,11 @@ def clipboard_action(action: str, entry_id: str = "") -> list[dict]:
         if action == "pin":
             for x in items:
                 if x.get("id") == entry_id:
-                    x["pinned"] = not x.get("pinned")
+                    _set_pinned(x, not x.get("pinned"))
         elif action == "delete":
+            for x in items:
+                if x.get("id") == entry_id and Path(str(x.get("path") or "")).parent == _pin_media_dir():
+                    Path(x["path"]).unlink(missing_ok=True)
             items = [x for x in items if x.get("id") != entry_id]
         elif action == "clear":
             items = [x for x in items if x.get("pinned")]
@@ -403,8 +454,10 @@ def _store_clip_media(data: bytes, mime: str, filename: str = "") -> tuple[str, 
         "image/gif": ".gif",
     }.get(clean_mime, raw_ext)
     mdir = _clip_media_dir()
+    # The small text files that hand something over to another program do not count as pictures.
     existing = sorted(mdir.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for stale in existing[15:]:
+    helpers = [p for p in existing if p.name.startswith(("txt_", "uri_"))]
+    for stale in [p for p in existing if p not in helpers][15:] + helpers[2:]:
         stale.unlink(missing_ok=True)
     dest = mdir / f"{media_id}{ext}"
     if not dest.exists():
@@ -424,7 +477,7 @@ def _path_allowed_for_clip_media(path: Path) -> bool:
         resolved = path.resolve()
     except OSError:
         return False
-    if resolved.is_relative_to(_clip_media_dir().resolve()):
+    if resolved.is_relative_to(_clip_media_dir().resolve()) or resolved.is_relative_to(_pin_media_dir().resolve()):
         return True
     from .system.files import safe_user_path
 
@@ -462,6 +515,59 @@ def clipboard_media_file(media_id: str) -> tuple[Path, str, str] | None:
         return None
     p, mime, name, _ = meta
     return p, mime, name
+
+
+def _secret_path() -> Path:
+    return qc.runtime_path("clipboard-secret.json")
+
+
+def _digest(text: str, salt: str) -> str:
+    return hashlib.sha256(f"{salt}{text}".encode()).hexdigest()
+
+
+def _remember_secret(text: str) -> None:
+    """The service has to know a one-time code again after a restart, while it is still in the clipboard."""
+    salt = secrets.token_hex(16)
+    qc.write_json(_secret_path(), {"salt": salt, "digest": _digest(text, salt)})
+
+
+def _is_secret(text: str) -> bool:
+    known = qc.read_json(_secret_path(), {})
+    return isinstance(known, dict) and bool(known.get("digest")) and _digest(text, str(known.get("salt"))) == known["digest"]
+
+
+def _copied_file(path: Path) -> tuple[str, dict]:
+    st = path.stat()
+    sig = f"file:{path}:{st.st_mtime_ns}:{st.st_size}"
+    mime = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
+        ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown",
+        ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".zip": "application/zip",
+    }.get(path.suffix.lower(), "application/octet-stream")
+    return sig, {
+        "kind": "image" if mime.startswith("image/") else "file",
+        "mime": mime,
+        "filename": path.name,
+        "media_id": hashlib.sha256(sig.encode()).hexdigest()[:16],
+        "size": st.st_size,
+        "path": str(path),
+        "text": "",
+    }
+
+
+def select_clipboard_entry(entry_id: str) -> bool:
+    """Puts an entry of the history back into the clipboard, pictures and files as such."""
+    entry = next((e for e in clipboard_history() if e.get("id") == entry_id), None)
+    if entry is None:
+        return False
+    if entry.get("kind", "text") == "text":
+        write_clipboard(entry["text"])
+        return True
+    found = clipboard_media_meta(str(entry.get("media_id") or ""))
+    if not found:
+        return False
+    path, mime, name, _kind = found
+    return bool(write_clipboard_media(path.read_bytes(), mime, name, source="desktop").get("ok"))
 
 
 def read_clipboard_item() -> dict:
@@ -505,40 +611,25 @@ def read_clipboard_item() -> dict:
         from .system.files import safe_user_path
 
         uris = [ln.strip() for ln in raw.decode("utf-8", errors="ignore").splitlines() if ln.strip() and not ln.startswith("#")]
-        first_file = None
+        copied = []
         for u in uris:
-            if not u.startswith("file://"):
-                continue
-            cand = safe_user_path(urllib.parse.unquote(u[7:]))
-            if cand is not None and cand.is_file():
-                first_file = cand
+            cand = safe_user_path(urllib.parse.unquote(u[7:])) if u.startswith("file://") else None
+            if cand is not None and cand.is_file() and cand.stat().st_size <= CLIP_MEDIA_MAX:
+                copied.append(_copied_file(cand))
+            if len(copied) == _COPIED_FILES_MAX:
                 break
-        if first_file and first_file.stat().st_size <= CLIP_MEDIA_MAX:
-            st = first_file.stat()
-            sig = f"file:{first_file}:{st.st_mtime_ns}:{st.st_size}"
-            media_id = hashlib.sha256(sig.encode()).hexdigest()[:16]
-            ext = first_file.suffix.lower()
-            guessed_mime = {
-                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
-                ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown",
-                ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".zip": "application/zip",
-            }.get(ext, "application/octet-stream")
-            kind = "image" if guessed_mime.startswith("image/") else "file"
-            item = {
-                "kind": kind,
-                "mime": guessed_mime,
-                "filename": first_file.name,
-                "media_id": media_id,
-                "size": st.st_size,
-                "path": str(first_file),
-                "text": "",
-            }
+        if copied:
+            sig = "|".join(sig for sig, _ in copied)
+            item = copied[0][1]
             if sig != _CLIP_LAST_SIG:
                 _CLIP_LAST_SIG = sig
                 _CLIP_SEQ += 1
                 _CLIP_SOURCE = "desktop"
                 _CLIP_ITEM = item
-                record_clipboard(kind=kind, mime=guessed_mime, filename=first_file.name, media_id=media_id, size=st.st_size, path=str(first_file))
+                # The phone gets the first one by itself and finds the others in the list.
+                for _, one in reversed(copied):
+                    record_clipboard(**{k: v for k, v in one.items() if k != "text"})
+                events.CHANGES.notify()
             return item
 
     if mime.startswith("image/") and raw and len(raw) <= CLIP_MEDIA_MAX:
@@ -559,6 +650,7 @@ def read_clipboard_item() -> dict:
             _CLIP_SOURCE = "desktop"
             _CLIP_ITEM = item
             record_clipboard(kind="image", mime=mime, filename=item["filename"], media_id=media_id, size=len(raw), path=str(dest))
+            events.CHANGES.notify()
         return item
 
     text = raw.decode("utf-8", errors="replace") if raw else ""
@@ -570,7 +662,7 @@ def read_clipboard_item() -> dict:
                 qt_text = res.stdout[:-1] if res.stdout.endswith("\n") else res.stdout
                 if qt_text:
                     text = qt_text
-    if text:
+    if text and not _is_secret(text):
         sig = f"text:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
         item = {"kind": "text", "mime": "text/plain", "text": text}
         if sig != _CLIP_LAST_SIG:
@@ -580,6 +672,7 @@ def read_clipboard_item() -> dict:
             _CLIP_SOURCE = "desktop"
             _CLIP_ITEM = item
             record_clipboard(text)
+            events.CHANGES.notify()
         return item
     return {"kind": "text", "mime": "text/plain", "text": ""}
 
@@ -612,15 +705,18 @@ def write_clipboard(text: str, *, source: str = "desktop", record_history: bool 
     _stop_clip_writer()
     sig = f"text:{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     if record_history:
+        if _is_secret(text):
+            _secret_path().unlink(missing_ok=True)
         _CLIP_LAST = text
         _CLIP_LAST_SIG = sig
         _CLIP_SEQ += 1
         _CLIP_SOURCE = source
         _CLIP_ITEM = {"kind": "text", "mime": "text/plain", "text": text}
         record_clipboard(text)
+        events.CHANGES.notify()
     else:
-        # Advance last-seen signature so the background watcher does not re-record sensitive OTPs
-        _CLIP_LAST_SIG = sig
+        # A one-time code: neither the watcher nor a phone that asks for the clipboard gets to see it.
+        _remember_secret(text)
 
     wrote = False
     hook = config.clipboard_set_hook()
@@ -628,7 +724,10 @@ def write_clipboard(text: str, *, source: str = "desktop", record_history: bool 
         res = qc.run(hook, input=text, timeout=2.5)
         wrote = bool(res and res.returncode == 0)
     if shutil.which("wl-copy"):
-        qc.run(["wl-copy"], input=text, timeout=2.5)
+        # The hint keeps the code out of other clipboard managers; older versions of wl-copy do not have it.
+        hinted = None if record_history else qc.run(["wl-copy", "--sensitive"], input=text, timeout=2.5)
+        if not hinted or hinted.returncode != 0:
+            qc.run(["wl-copy"], input=text, timeout=2.5)
         wrote = True
     if not wrote:
         writer = _clip_writer()
@@ -706,6 +805,7 @@ def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source:
     _CLIP_SOURCE = source
     _CLIP_ITEM = item
     record_clipboard(kind=kind, mime=mime, filename=saved_name, media_id=media_id, size=len(data), path=str(dest))
+    events.CHANGES.notify()
     return {"ok": True, "item": item}
 
 

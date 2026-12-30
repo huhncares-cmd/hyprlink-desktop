@@ -122,10 +122,10 @@ class AuditRegressionTests(IsolatedEnvTestCase):
         self.assertIn("123 456", toast.call_args.args[1])
 
     def test_notifications_validate_otp_and_sanitize_key(self) -> None:
-        config.set_module_enabled("notifications", False)
-        res = sys_notifs.handle_phone_notification(
-            {"key": "bad\x00key:with:colons", "app_name": "App", "title": "Hello", "text": "Body", "otp": "malicious-not-otp"}
-        )
+        with mock.patch.object(sys_notifs.threading, "Thread"):  # no popup
+            res = sys_notifs.handle_phone_notification(
+                {"key": "bad\x00key:with:colons", "app_name": "App", "title": "Hello", "text": "Body", "otp": "malicious-not-otp"}
+            )
         self.assertEqual(res.get("otp"), "")
         stored = sys_notifs.phone_notifications()
         self.assertTrue(stored)

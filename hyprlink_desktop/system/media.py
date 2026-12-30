@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import ipaddress
 import os
@@ -11,6 +12,7 @@ import socket
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -18,9 +20,11 @@ from typing import Callable
 
 from .. import clipboard as clip
 from .. import common as qc
+from .. import events
 
 _MEDIA_SIG_KEYS = ("player", "status", "title", "artist", "album", "art_url", "length_sec", "volume", "muted")
 _IMAGE_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"RIFF")
+_SETTLE = 0.25
 _ART_MAX = 6 * 1024 * 1024
 _ART_CACHE: dict = {"url": "", "data": b"", "mime": ""}
 
@@ -58,8 +62,44 @@ def media_state() -> dict:
         "position_sec": secs(parts[6]),
         "length_sec": secs(parts[7]),
     }
-    state["sig"] = hashlib.sha1("|".join(str(state[k]) for k in _MEDIA_SIG_KEYS).encode()).hexdigest()[:16]
+    parts = [str(state[k]) for k in _MEDIA_SIG_KEYS] + [str(_JUMPS.seen(state))]
+    state["sig"] = hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
     return state
+
+
+class _Jumps:
+    """Counts how often somebody moved to another place in the track.
+
+    The position changes all the time and the phone counts along by itself. It only has to hear
+    about a position that does not follow from the last one. The signal `Seeked` alone is not
+    enough: some players send it all the time, others never.
+    """
+
+    TOLERANCE = 2.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count = 0
+        self._track, self._at, self._playing, self._when = "", 0, False, 0.0
+
+    def seen(self, state: dict) -> int:
+        track, at, now = f"{state['player']}|{state['title']}", state["position_sec"], time.monotonic()
+        with self._lock:
+            if (track, at, state["playing"]) == (self._track, self._at, self._playing):
+                return self._count  # Paused, or a player that only tells its position now and then.
+            expected = self._at + (now - self._when if self._playing else 0.0)
+            if track == self._track and at != self._at and abs(at - expected) > self.TOLERANCE:
+                self._count += 1
+            self._track, self._at, self._playing, self._when = track, at, state["playing"], now
+            return self._count
+
+    def asked(self) -> None:
+        """The phone moved it. It has to hear about the result, also if the player refused."""
+        with self._lock:
+            self._count += 1
+
+
+_JUMPS = _Jumps()
 
 
 def wait_for_media_change(
@@ -70,33 +110,51 @@ def wait_for_media_change(
     include_media: bool = True,
     include_clipboard: bool = True,
     is_authorized: Callable[[], bool] | None = None,
+    pushes: Callable[[], str] | None = None,
+    push_seen: str = "",
 ) -> dict:
-    deadline = time.time() + max(1.0, min(timeout, 30.0))
-    last_auth = time.monotonic()
-    if not include_media:
-        while time.time() < deadline:
-            if is_authorized is not None and time.monotonic() - last_auth >= 2.0:
-                last_auth = time.monotonic()
+    """Answers when the player, the volume or the clipboard changed, at the latest after `timeout`.
+
+    `pushes` names what waits for the phone. The answer comes at once if the phone was not told yet.
+    """
+    # Apps that do not ask for pushes ask again before the PC shows them as away.
+    deadline = time.monotonic() + max(1.0, min(timeout, 120.0 if pushes else 30.0))
+    checked = time.monotonic()
+
+    def news() -> bool:
+        nonlocal push_seen
+        if pushes is not None:
+            push = pushes()
+            if not push:
+                push_seen = ""  # Fetched. The same thing may be sent once more.
+            elif push != push_seen:
+                return True
+        return include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq
+
+    with contextlib.ExitStack() as watching:
+        if include_media:
+            watching.enter_context(events.PLAYER.needed())
+            watching.enter_context(events.VOLUME.needed())
+        seen = events.CHANGES.count
+        state = media_state() if include_media else {"ok": True, "sig": since, "playing": False, "status": "Stopped"}
+        while state["sig"] == since and not news():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            if is_authorized is not None and time.monotonic() - checked >= 2.0:
+                checked = time.monotonic()
                 if not is_authorized():
                     return {"ok": False, "revoked": True}
-            if include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq:
-                break
-            time.sleep(0.6)
-        res: dict = {"ok": True, "sig": since, "playing": False, "status": "Stopped"}
-        if include_clipboard:
-            res["clipboard"] = clip.clipboard_live_state()
-        return res
-
-    state = media_state()
-    while state["sig"] == since and time.time() < deadline:
-        if is_authorized is not None and time.monotonic() - last_auth >= 2.0:
-            last_auth = time.monotonic()
-            if not is_authorized():
-                return {"ok": False, "revoked": True}
-        if include_clipboard and clip_seq >= 0 and clip.clipboard_seq() > clip_seq:
-            break
-        time.sleep(0.6)
-        state = media_state()
+            reported = not include_media or (events.PLAYER.alive and events.VOLUME.alive)
+            changed = events.CHANGES.wait(seen, min(left, 2.0 if reported else 1.0)) != seen
+            if include_media and (changed or not reported):
+                time.sleep(_SETTLE)  # A new track is reported in several steps.
+                seen = events.CHANGES.count
+                state = media_state()
+            elif changed:
+                seen = events.CHANGES.count
+    if pushes is not None:
+        state["push"] = pushes()
     if include_clipboard:
         state["clipboard"] = clip.clipboard_live_state()
     return state
@@ -105,6 +163,8 @@ def wait_for_media_change(
 def media_control(action: str = "", volume: int | None = None, position: float | None = None) -> dict:
     if position is not None:
         qc.run(["playerctl", "position", f"{max(0.0, float(position)):.1f}"])
+        _JUMPS.asked()
+        events.CHANGES.notify()
     if volume is not None:
         vol = max(0, min(150, int(volume)))
         qc.run(["wpctl", "set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", f"{vol}%"])

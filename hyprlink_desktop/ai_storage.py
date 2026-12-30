@@ -241,7 +241,26 @@ def memory_context(max_chars: int = 5500) -> str:
 # ---------------------------------------------------------------------------
 # Configuration & live model catalog
 # ---------------------------------------------------------------------------
-def load_config() -> dict:
+def _origin(url: str) -> tuple[str, str, int | None]:
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+        return parsed.scheme, (parsed.hostname or "").lower(), parsed.port or {"https": 443, "http": 80}.get(parsed.scheme)
+    except ValueError:
+        return "", "", None
+
+
+def _environment_keys(base_url: str) -> dict[str, str]:
+    """Keys from the environment. One for the own server only counts for the server it belongs to."""
+    env = {name: os.environ.get(name, "").strip() for name in (
+        "OPENAI_API_KEY", "GEMINI_API_KEY", "CUSTOM_API_KEY", "CUSTOM_API_BASE_URL", "MOONSHOT_API_KEY", "KIMI_API_KEY")}
+    custom = env["CUSTOM_API_KEY"] if not env["CUSTOM_API_BASE_URL"] or _origin(base_url) == _origin(env["CUSTOM_API_BASE_URL"]) else ""
+    if not custom and re.search(r"(^|\.)(moonshot\.(ai|cn)|kimi\.com)$", _origin(base_url)[1]):
+        custom = env["MOONSHOT_API_KEY"] or env["KIMI_API_KEY"]
+    return {"openai_api": env["OPENAI_API_KEY"], "gemini_api": env["GEMINI_API_KEY"], "custom": custom}
+
+
+def _stored_config() -> dict:
+    """What is in the file, complete with the defaults. Nothing from the environment."""
     stored = qc.read_json(config_path(), {})
     stored = stored if isinstance(stored, dict) else {}
     cfg = {**DEFAULT_CONFIG, **{k: v for k, v in stored.items() if k in DEFAULT_CONFIG}}
@@ -255,17 +274,16 @@ def load_config() -> dict:
     }
     if cfg["provider"] not in PROVIDERS:
         cfg["provider"] = DEFAULT_CONFIG["provider"]
-    env_fallbacks = {
-        "openai_api": ("OPENAI_API_KEY",),
-        "gemini_api": ("GEMINI_API_KEY",),
-        "custom": ("CUSTOM_API_KEY", "MOONSHOT_API_KEY", "KIMI_API_KEY"),
-    }
-    for prov, envs in env_fallbacks.items():
-        if not cfg["api_keys"][prov]:
-            cfg["api_keys"][prov] = next((os.environ[e].strip() for e in envs if os.environ.get(e)), "")
+    cfg["model"] = cfg["provider_models"][cfg["provider"]]
+    return cfg
+
+
+def load_config() -> dict:
+    cfg = _stored_config()
     if os.environ.get("CUSTOM_API_BASE_URL") and cfg["base_url"] == DEFAULT_CONFIG["base_url"]:
         cfg["base_url"] = os.environ["CUSTOM_API_BASE_URL"].strip()
-    cfg["model"] = cfg["provider_models"][cfg["provider"]]
+    keys = _environment_keys(cfg["base_url"])
+    cfg["api_keys"] = {prov: key or keys[prov] for prov, key in cfg["api_keys"].items()}
     return cfg
 
 
@@ -300,17 +318,24 @@ def validate_provider_url(url: str) -> str:
 
 def apply_config_update(updates: dict) -> tuple[dict, bool]:
     """Merges a partial update; returns (config, whether model lists should be refetched)."""
-    cfg = load_config()
+    seen = load_config()  # what the settings showed, with the keys from the environment
+    before, cfg = _stored_config(), _stored_config()  # those keys are not written to the disk
     if updates.get("provider") in PROVIDERS:
         cfg["provider"] = updates["provider"]
     if isinstance(updates.get("base_url"), str) and updates["base_url"].strip():
-        cfg["base_url"] = validate_provider_url(updates["base_url"])
+        url = validate_provider_url(updates["base_url"])
+        if url != seen["base_url"]:
+            cfg["base_url"] = url
     for key in ("screen_context", "attach_screenshot", "system_actions", "memory_writes"):
         if isinstance(updates.get(key), bool):
             cfg[key] = updates[key]
     for prov, key in (updates.get("api_keys") or {}).items():
-        if prov in cfg["api_keys"] and isinstance(key, str):
+        if prov in cfg["api_keys"] and isinstance(key, str) and key.strip() != seen["api_keys"][prov]:
             cfg["api_keys"][prov] = key.strip()
+    # A key belongs to one server. It goes along to another one only if somebody enters it for that.
+    moved = _origin(cfg["base_url"]) not in (_origin(before["base_url"]), _origin(seen["base_url"]))
+    if moved and cfg["api_keys"]["custom"] == before["api_keys"]["custom"]:
+        cfg["api_keys"]["custom"] = ""
     for prov, model in (updates.get("provider_models") or {}).items():
         if prov in PROVIDERS and isinstance(model, str) and model.strip():
             cfg["provider_models"][prov] = model.strip()
@@ -318,7 +343,7 @@ def apply_config_update(updates: dict) -> tuple[dict, bool]:
         cfg["provider_models"][cfg["provider"]] = updates["model"].strip()
     cfg["model"] = cfg["provider_models"][cfg["provider"]]
     save_config(cfg)
-    return cfg, any(k in updates for k in ("provider", "api_keys", "base_url"))
+    return load_config(), any(k in updates for k in ("provider", "api_keys", "base_url"))
 
 
 def _http_get_json(url: str, headers: dict | None = None, timeout: int = 8) -> dict | None:

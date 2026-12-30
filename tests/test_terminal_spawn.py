@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import shutil
+import signal
 import subprocess
 import time
 import unittest
@@ -73,6 +74,40 @@ class LivePtyTests(IsolatedEnvTestCase):
         self.assertEqual(sid, str(sess.pid))
         out = self._run(sess, "echo PID=$$", "DONE_PID")
         self.assertIn(f"PID={sess.pid}", out)
+
+    def test_long_text_arrives_while_the_program_still_answers(self) -> None:
+        """A PTY holds about 4 kB: the rest has to wait without blocking output, Ctrl+C or resizing."""
+        sess = self._session()
+        self._run(sess, "stty -echo", "DONE_ECHO")
+        lines = "".join(f"{n:06d} {'x' * 90}\n" for n in range(3000))  # about 300 kB
+        started = time.monotonic()
+        self.assertTrue(sess.write(f"cat > '{self.tmp}/pasted.txt'\n"))
+        self.assertTrue(sess.write(lines + "\x04"))
+        sess.resize(100, 30)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self._run(sess, "true", "DONE_PASTE")
+        self.assertEqual((self.tmp / "pasted.txt").read_text(), lines)
+
+    def test_ctrl_c_gets_past_text_nobody_reads(self) -> None:
+        # Like the daemon. Started from a script with "&", every program ignores Ctrl+C otherwise.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        sess = self._session()
+        self._run(sess, "stty -echo", "DONE_ECHO")
+        sess.write("sleep 60\n")
+        time.sleep(0.3)
+        sess.write("true # never read\n" * 20_000)
+        time.sleep(0.3)
+        started = time.monotonic()
+        sess.write("\x03")
+        time.sleep(0.5)  # the shell drops what is typed before it is back
+        self._run(sess, "true", "DONE_INT")
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_endless_input_is_refused(self) -> None:
+        sess = self._session()
+        with mock.patch.object(term, "INPUT_LIMIT", 1000):
+            self.assertFalse(sess.write("x" * 1001))
+            self.assertTrue(sess.write("x"))
 
     def test_close_terminates_the_shell(self) -> None:
         sess = self._session()

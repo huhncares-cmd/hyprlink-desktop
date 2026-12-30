@@ -11,10 +11,12 @@ import struct
 import subprocess
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from .. import common as qc
 from ..i18n import tr, tr_pc
+from . import keymap
 
 
 class UInput:
@@ -122,18 +124,29 @@ class UInput:
                 time.sleep(0.03)
             return ok
 
-    def key(self, key: str, modifiers: list[str] | None = None) -> bool:
-        mods = [m.strip().lower() for m in modifiers or [] if m.strip()]
+    def _strokes(self, key: str, *, shortcut: bool = False) -> list[keymap.Stroke]:
+        """The keys that type `key` with the layout of the desktop; without one, positions of the US layout."""
         name = key.strip().lower() if len(key.strip()) > 1 else key.lower()
+        char = {"minus": "-", "equal": "=", "space": " "}.get(name, key)
+        # Shortcuts with a digit mean the key in the number row, also where digits need Shift (French).
+        if len(char) == 1 and not (shortcut and char.isdigit()):
+            found = keymap.table().get(char)
+            if found:
+                return found
         if key in self.SHIFTED:
-            name = self.SHIFTED[key]
-            mods.append("shift")
-        elif len(key) == 1 and key.isupper():
-            mods.append("shift")
+            return [(self.KEYS[self.SHIFTED[key]], (keymap.LEFT_SHIFT,))]
         code = self.KEYS.get(name)
         if code is None:
-            return False
-        mod_codes = [self.KEYS[m] for m in dict.fromkeys(mods) if m in self.MODIFIERS and m in self.KEYS]
+            return []
+        return [(code, (keymap.LEFT_SHIFT,) if len(key) == 1 and key.isupper() else ())]
+
+    def key(self, key: str, modifiers: list[str] | None = None) -> bool:
+        mods = [m.strip().lower() for m in modifiers or [] if m.strip()]
+        held = [self.KEYS[m] for m in dict.fromkeys(mods) if m in self.MODIFIERS and m in self.KEYS]
+        strokes = self._strokes(key, shortcut=bool(held))
+        return bool(strokes) and all([self._stroke(code, [*held, *(m for m in own if m not in held)]) for code, own in strokes])
+
+    def _stroke(self, code: int, mod_codes: list[int]) -> bool:
         with self._lock:
             ok = self._emit([(self.EV_KEY, m, 1) for m in mod_codes]) if mod_codes else True
             ok = self._emit([(self.EV_KEY, code, 1)]) and ok
@@ -146,11 +159,27 @@ class UInput:
     MAX_TYPE_LEN = 2048
 
     def type_text(self, text: str) -> bool:
+        text = unicodedata.normalize("NFC", text.replace("\r\n", "\n"))[: self.MAX_TYPE_LEN]
+        names = {"\n": "enter", "\t": "tab"}
         ok = True
-        for ch in text[: self.MAX_TYPE_LEN]:
-            ok = self.key({"\n": "enter", "\t": "tab"}.get(ch, ch)) and ok
+        missing = ""  # characters no key has, such as emoji
+        for ch in text:
+            if ch not in names and not self._strokes(ch):
+                missing += ch
+                continue
+            ok = self._type_without_keys(missing) and ok
+            missing = ""
+            ok = self.key(names.get(ch, ch)) and ok
             time.sleep(0.005)
-        return ok
+        return self._type_without_keys(missing) and ok
+
+    @staticmethod
+    def _type_without_keys(text: str) -> bool:
+        """wtype brings a layout of its own that has exactly these characters."""
+        if not text:
+            return True
+        res = qc.run(["wtype", "-"], input=text, timeout=5)
+        return bool(res and res.returncode == 0)
 
 
 UINPUT = UInput()

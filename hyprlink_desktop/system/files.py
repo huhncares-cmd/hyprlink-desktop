@@ -17,14 +17,16 @@ from .. import clipboard as clip
 from .. import common as qc
 from .. import config
 
-_BLOCKED_OPEN_EXTS = frozenset({
-    ".desktop", ".directory", ".url", ".webloc",
-    ".sh", ".bash", ".zsh", ".fish", ".csh", ".ksh",
-    ".py", ".pyc", ".pl", ".rb", ".lua", ".php", ".js", ".mjs", ".cjs", ".jar", ".jnlp",
-    ".html", ".htm", ".xhtml", ".svg", ".mhtml",
-    ".appimage", ".run", ".bin", ".elf", ".deb", ".rpm", ".flatpakref", ".flatpakrepo",
-    ".exe", ".msi", ".bat", ".cmd", ".ps1",
-})
+# What the phone may open on the PC: files that are only shown or played. A list of what is dangerous
+# would never be complete, because every installed program adds types of its own.
+_OPEN_EXTS = frozenset("""
+    .pdf .epub .djvu .txt .md .log .csv .tsv .json .yaml .yml .toml .ini .conf .tex .srt .vtt .ics .vcf .eml
+    .doc .docx .odt .rtf .xls .xlsx .ods .ppt .pptx .odp .pages .numbers .key
+    .png .jpg .jpeg .gif .webp .avif .heic .heif .bmp .tif .tiff .ico .psd .xcf .kra .raw .dng .cr2 .nef .arw
+    .mp4 .m4v .mkv .webm .mov .avi .mpg .mpeg .3gp .ts .mp3 .m4a .aac .ogg .oga .opus .flac .wav .wma .mid
+    .zip .tar .gz .tgz .xz .bz2 .zst .7z .rar
+    .c .h .cc .cpp .hpp .rs .go .java .kt .swift .cs .css .scss .sql .dart .diff .patch .gpx .stl .ttf .otf
+""".split())
 
 
 def _bridge_state_roots() -> list[Path]:
@@ -102,24 +104,28 @@ def list_directory(raw_dir: str = "", *, show_hidden: bool = False) -> dict:
     }
 
 
-def save_incoming_file(filename: str, data: bytes) -> Path:
+def claim_incoming_name(filename: str) -> Path:
+    """Creates an empty file for something from the phone, under a name that is still free."""
     shared = config.shared_dir()
     shared.mkdir(parents=True, exist_ok=True)
-    name = qc.sanitize_filename(filename, f"upload_{int(time.time())}.bin")
+    base = shared / qc.sanitize_filename(filename, f"upload_{int(time.time())}.bin")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    base = shared / name
     candidates = [base, shared / f"{base.stem}_{int(time.time())}{base.suffix}"]
     for _ in range(12):
         candidates.append(shared / f"{base.stem}_{int(time.time())}_{secrets.token_hex(3)}{base.suffix}")
     for dest in candidates:
         try:
-            fd = os.open(dest, flags, 0o644)
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
+            os.close(os.open(dest, flags, 0o644))
             return dest
         except FileExistsError:
             continue
     raise OSError("Could not allocate unique destination filename")
+
+
+def save_incoming_file(filename: str, data: bytes) -> Path:
+    dest = claim_incoming_name(filename)
+    dest.write_bytes(data)
+    return dest
 
 
 def write_clipboard_media(data: bytes, mime: str, filename: str = "", *, source: str = "phone") -> dict:
@@ -195,7 +201,7 @@ def is_safe_open_target(target: str) -> bool:
     if p is None or not p.exists():
         return False
     if p.is_file():
-        if p.suffix.lower() in _BLOCKED_OPEN_EXTS:
+        if p.suffix.lower() not in _OPEN_EXTS:
             return False
         if os.access(p, os.X_OK):
             return False
@@ -221,6 +227,7 @@ def xdg_open(target: str) -> bool:
         stderr=subprocess.DEVNULL,
         env=qc.wayland_env(),
         start_new_session=True,
+        umask=qc.user_umask(),
     )
     return True
 

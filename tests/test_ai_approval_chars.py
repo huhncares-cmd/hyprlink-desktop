@@ -26,6 +26,13 @@ SPOOF_CHARS = {
     "first strong isolate": "⁨",
     "escape": "\x1b",
     "nul": "\x00",
+    "no-break space": "\u00a0",
+    "wide space": "\u3000",
+    "Hangul filler": "\u3164",
+    "empty Braille pattern": "\u2800",
+    "variation selector": "\ufe01",
+    "tag letter": "\U000e0061",
+    "more variation selectors": "\U000e0101",
 }
 
 
@@ -36,9 +43,13 @@ class UnsafeCommandCharsTests(unittest.TestCase):
                 self.assertTrue(ai_approval.contains_unsafe_command_chars(f"echo safe{ch}; id"))
 
     def test_regular_commands_stay_allowed(self):
-        for cmd in ("ls -la ~/Downloads", "printf 'a\\tb'\necho done", "echo 'Grüße 日本語 🙂'", "find . -name '*.py' | head"):
+        for cmd in ("ls -la ~/Downloads", "printf 'a\\tb'\necho done", "echo 'Grüße 日本語 🙂'", "notify-send '\u2764\ufe0f'", "find . -name '*.py' | head"):
             with self.subTest(cmd):
                 self.assertFalse(ai_approval.contains_unsafe_command_chars(cmd))
+
+    def test_emoji_marks_cannot_carry_a_hidden_text(self):
+        for cmd in ("echo \ufe0f", "echo \u2764\ufe0f\ufe0f\ufe0f"):
+            self.assertTrue(ai_approval.contains_unsafe_command_chars(cmd))
 
     def test_display_sanitizer_strips_the_same_characters(self):
         for name, ch in SPOOF_CHARS.items():

@@ -72,6 +72,20 @@ class SecurityRegressionTests(IsolatedEnvTestCase):
                     payload = {}
                 return exc.code, payload
 
+    def test_the_background_service_gets_the_ring_and_only_its_own(self) -> None:
+        from hyprlink_desktop.system import phone as phone_mod
+
+        phone_mod._queue_push(f"pending_ping@{self.dev_a['device_id']}", 7)
+        phone_mod._queue_push(f"pending_clipboard@{self.dev_a['device_id']}", "text")
+        path = "/api/v1/media/wait?timeout=1"
+        self.assertNotIn("ring", self._call("GET", path, token=self.dev_a["token"])[1])  # an older app fetches it itself
+        self.assertNotIn("ring", self._call("GET", f"{path}&push=-", token=self.dev_b["token"])[1])
+        code, first = self._call("GET", f"{path}&push=-", token=self.dev_a["token"])
+        self.assertEqual((code, first["ring"], bool(first["push"])), (200, True, True))
+        again = self._call("GET", f"{path}&push={first['push']}", token=self.dev_a["token"])[1]
+        self.assertEqual((again.get("ring"), again["push"]), (None, first["push"]))
+        self.assertEqual(self._call("GET", "/api/v1/live", token=self.dev_a["token"])[1]["desktop_push"], {"pending_clipboard": "text"})
+
     # 1. Strict Vault ("Lock Everything") must block EVERY functional endpoint without exception
     def test_strict_vault_overrides_all_individual_settings(self) -> None:
         for mod in config.DEFAULT_VAULT_MODULES:
@@ -589,6 +603,10 @@ class SecurityRegressionTests(IsolatedEnvTestCase):
         with mock.patch.object(ai_oauth, "CODEX_AUTH_PATH", bad_codex):
             st = ai_oauth.get_oauth_status()
             self.assertFalse(st["connected"])
+
+    def test_renewal_sas_deterministic_vector(self) -> None:
+        # Mirrored in the app (test/services_test.dart)
+        self.assertEqual(sec.compute_renewal_sas("test-salt", b"\x01\x02\x03\x04", b"\x05\x06\x07\x08", b"\x09\x0a\x0b\x0c"), "446 368")
 
     def test_pairing_sas_deterministic_vector(self) -> None:
         # Cross-platform test vector mirrored in Android Dart tests (test/services_test.dart)

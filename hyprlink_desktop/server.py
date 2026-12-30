@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import collections
+import contextlib
 import hashlib
 import http.client
 import http.server
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -19,15 +22,19 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 from pathlib import Path
+from typing import Callable
 
 from . import common as qc
 from . import config
 from . import desktop as desk
+from . import events
 from . import i18n
 from .i18n import tr, tr_pc
 from . import policy as pol
+from . import restart
 from . import routes as _routes
 from . import security as sec
 from . import terminal as term
@@ -61,6 +68,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     sys_version = ""
     timeout = 60
     _headers_sent = False
+    _unread = 0  # bytes of a raw body that the route has not read yet
 
     def log_message(self, *_args) -> None:
         pass
@@ -116,32 +124,54 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def send_json(self, code: int, payload: dict) -> None:
         self.send_bytes(code, desk.json_dumps(payload), "application/json; charset=utf-8")
 
-    def send_file(self, path: Path) -> None:
+    def _wanted_part(self, size: int, etag: str) -> int:
+        """First byte to send: apps continue a broken download with "Range: bytes=123-"."""
+        wanted = re.fullmatch(r"bytes=(\d{1,18})-", (self.headers.get("Range") or "").strip())
+        if not wanted or (self.headers.get("If-Range") or etag).strip() != etag:
+            return 0
+        start = int(wanted[1])
+        return start if start < size else 0
+
+    def send_file(self, path: Path) -> bool:
+        """True when the file was sent to its end."""
         # O_NONBLOCK: opening a FIFO must not park the handler thread waiting for a writer.
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(path, flags)
         except OSError:
             self.send_json(404, {"ok": False, "error": tr("This file is no longer available")})
-            return
+            return False
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 # FIFOs, sockets and device nodes are never served (hang / endless stream / info leak).
                 self.send_json(404, {"ok": False, "error": tr("This file is no longer available")})
-                return
+                return False
             os.set_blocking(fd, True)
-            self.send_response(200)
+            etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            start = self._wanted_part(st.st_size, etag)
+            self.send_response(206 if start else 200)
+            if start:
+                self.send_header("Content-Range", f"bytes {start}-{st.st_size - 1}/{st.st_size}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", etag)
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(st.st_size))
+            self.send_header("Content-Length", str(st.st_size - start))
             self.send_header("Content-Disposition", qc.content_disposition("attachment", path.name))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             with os.fdopen(fd, "rb") as fh:
                 fd = -1
-                while chunk := fh.read(256 * 1024):
+                fh.seek(start)
+                left = st.st_size - start
+                # A log that keeps growing must not send more than was announced.
+                while left and (chunk := fh.read(min(left, 256 * 1024))):
                     self.wfile.write(chunk)
+                    left -= len(chunk)
+            if left:  # it got shorter: the other side waits for bytes that never come
+                self.close_connection = True
+            return not left
         finally:
             if fd >= 0:
                 try:
@@ -172,12 +202,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {}
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or thousands of brackets
             data = {}
         return data if isinstance(data, dict) else {}
 
+    def body_chunks(self):
+        """The body of a raw_body route, piece by piece."""
+        while self._unread:
+            try:
+                chunk = self.rfile.read1(min(self._unread, 256 * 1024))
+            except OSError as exc:  # not to be mixed up with a problem of the disk
+                raise ConnectionAbortedError("upload interrupted") from exc
+            if not chunk:
+                raise ConnectionAbortedError("upload interrupted")
+            self._unread -= len(chunk)
+            yield chunk
+
+    def _raw_body_length(self) -> int | None:
+        length = self.headers.get("Content-Length") or ""
+        if (self.headers.get("Transfer-Encoding") or "").strip() or not re.fullmatch(r"\d{1,18}", length.strip()):
+            self.close_connection = True
+            self.send_json(411, {"ok": False, "error": "Content-Length is required."})
+            return None
+        return int(length)
+
     def _dispatch(self, method: str) -> None:
         self._headers_sent = False
+        self._unread = 0
         i18n.use_request(self.headers.get("Accept-Language"))
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
@@ -238,30 +289,78 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body_limit = MAX_PUBLIC_BODY
         else:
             body_limit = MAX_JSON_BODY
-        body = self._read_body(limit=body_limit) if method == "POST" else {}
+        if route_policy.raw_body:
+            length = self._raw_body_length()
+            if length is None:
+                return
+            self._unread, body = length, {}
+        else:
+            body = self._read_body(limit=body_limit) if method == "POST" else {}
         if body is None:
             return
 
         if route_policy.access != "public":
             deny = pol.check_module_and_vault(auth, route_policy, self.headers, body)
             if deny is not None:
+                self.close_connection = self.close_connection or bool(self._unread)
                 self.send_json(deny[0], deny[1])
                 return
 
         try:
-            result = fn(Request(self, query, body, auth, route_policy))
-        except (BrokenPipeError, ConnectionResetError):
+            with _working(parsed.path):
+                result = fn(Request(self, query, body, auth, route_policy))
+        except ConnectionError:
+            self.close_connection = True
             return
         except Exception as exc:
+            _log_route_error(method, parsed.path, exc)
             if not self._headers_sent:
-                logger.debug("Unhandled route error on %s %s: %s", method, parsed.path, exc)
                 self.send_json(500, {"ok": False, "error": tr("Something went wrong on the PC")})
             else:
                 self.close_connection = True
             return
+        if self._unread:
+            self.close_connection = True  # the rest of the body would look like the next request
         if result is not None:
             code, payload = result if isinstance(result, tuple) else (200, result)
             self.send_json(code, payload)
+
+
+_LOGGED: dict[tuple, float] = {}
+
+
+def _log_route_error(method: str, path: str, exc: Exception) -> None:
+    """With the place in the code, but the same error only every ten minutes: the app may ask once a second."""
+    last = traceback.extract_tb(exc.__traceback__)[-1]
+    key, now = (method, path, type(exc), last.filename, last.lineno), time.monotonic()
+    if now - _LOGGED.get(key, -math.inf) < 600:
+        return
+    _LOGGED[key] = now
+    logger.error("%s %s failed", method, path, exc_info=exc)
+
+
+_WORKING = 0
+_WORKING_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _working(path: str):
+    """Counts requests that a restart would break off. Long polls only wait."""
+    global _WORKING
+    counts = not path.endswith("/wait")
+    if counts:
+        with _WORKING_LOCK:
+            _WORKING += 1
+    try:
+        yield
+    finally:
+        if counts:
+            with _WORKING_LOCK:
+                _WORKING -= 1
+
+
+def _in_use() -> bool:
+    return _WORKING > 0 or term.in_use() or _routes.chat_busy()
 
 
 def _allowed_redirect_hosts(sock: socket.socket) -> tuple[set[str], str]:
@@ -326,23 +425,39 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self._ip_lock = threading.Lock()
         self._ip_counts: dict[str, int] = {}
         self._known_hosts: dict[str, float] = {}
-        self._unknown_conns: set[tuple] = set()
+        self._unknown_conns: dict[tuple, socket.socket | None] = {}  # oldest first
 
-    def _admit_locked(self, address: tuple) -> bool:
+    def _make_room_locked(self, ip: str) -> bool:
+        """All places for unknown hosts are taken: whoever has the most gives up the oldest one. So a
+        phone that wants to pair gets in, however many addresses somebody else fills them from."""
+        taken = collections.Counter(str(a[0]) for a in self._unknown_conns)
+        most = max(taken.values())
+        if taken[ip] >= most > 1:
+            return False
+        victim = next(a for a in self._unknown_conns if taken[str(a[0])] == most)
+        sock = self._unknown_conns.pop(victim)
+        try:
+            if sock is not None:
+                sock.shutdown(socket.SHUT_RDWR)  # its thread wakes up and cleans up
+        except OSError:
+            pass
+        return True
+
+    def _admit_locked(self, address: tuple, sock: socket.socket | None = None) -> bool:
         ip = str(address[0])
         if self._ip_counts.get(ip, 0) >= MAX_CONNS_PER_IP:
             return False
         if time.monotonic() - self._known_hosts.get(ip, float("-inf")) > KNOWN_HOST_TTL:
-            if len(self._unknown_conns) >= MAX_UNKNOWN_CONNS:
+            if len(self._unknown_conns) >= MAX_UNKNOWN_CONNS and not self._make_room_locked(ip):
                 return False
-            self._unknown_conns.add(address)
+            self._unknown_conns[address] = sock
         self._ip_counts[ip] = self._ip_counts.get(ip, 0) + 1
         return True
 
     def note_authenticated(self, address: tuple) -> None:
         """A paired phone signed in from this address: it no longer competes with unknown hosts."""
         with self._ip_lock:
-            self._unknown_conns.discard(address)
+            self._unknown_conns.pop(address, None)
             self._known_hosts.pop(str(address[0]), None)
             self._known_hosts[str(address[0])] = time.monotonic()
             while len(self._known_hosts) > MAX_KNOWN_HOSTS:
@@ -355,7 +470,7 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             return
         if ip and not is_loopback:
             with self._ip_lock:
-                admitted = self._admit_locked(client_address)
+                admitted = self._admit_locked(client_address, request)
             if not admitted:
                 self._conn_sem.release()
                 return
@@ -371,10 +486,14 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
                 _redirect_plain_http(request)
                 return
             try:
-                tls = self.ssl_ctx.wrap_socket(request, server_side=True)
+                tls = self.ssl_ctx.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
             except (ssl.SSLError, OSError):
                 return
+            with self._ip_lock:
+                if client_address in self._unknown_conns:
+                    self._unknown_conns[client_address] = tls  # `request` is only a shell from here on
             try:
+                tls.do_handshake()
                 Handler(tls, client_address, self)
             except OSError:
                 pass
@@ -386,7 +505,7 @@ class BridgeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         finally:
             if ip and not is_loopback:
                 with self._ip_lock:
-                    self._unknown_conns.discard(client_address)
+                    self._unknown_conns.pop(client_address, None)
                     rem = self._ip_counts.get(ip, 1) - 1
                     if rem <= 0:
                         self._ip_counts.pop(ip, None)
@@ -500,6 +619,7 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
     except OSError:
         return
     recent_ips: dict[str, float] = {}
+    own_ips: tuple[float, list[str]] = (float("-inf"), [])  # asking for them starts a program
     try:
         while True:
             try:
@@ -518,7 +638,8 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
                 recent_ips = {k: v for k, v in recent_ips.items() if now - v < 5.0}
             if src_ip:
                 recent_ips[src_ip] = now
-            advertised_ips = [udp_host] if udp_host != "0.0.0.0" else lan_ips()
+            if now - own_ips[0] > 10:
+                own_ips = (now, [udp_host] if udp_host != "0.0.0.0" else lan_ips())
             # Minimal LAN discovery payload (no username or capability dump)
             payload = {
                 "service": SERVICE_ID,
@@ -528,7 +649,7 @@ def _serve_udp_discovery(https_port: int, bind_host: str = "0.0.0.0") -> None:
                 "hostname": socket.gethostname(),
                 "port": https_port,
                 "cert_sha256": sec.ensure_tls()[2],
-                "ips": advertised_ips,
+                "ips": own_ips[1],
             }
             try:
                 sock.sendto(desk.json_dumps(payload), addr)
@@ -564,8 +685,19 @@ def warn_outdated_phones() -> None:
         )
 
 
+def _report_damaged_config(path: Path, locked: bool) -> None:
+    logger.warning("Settings file cannot be read: %s (%s)", path, "everything locked" if locked else "last readable state in use")
+    body = tr_pc("{file} is damaged. Nothing can be used from the phone until it is repaired or deleted.", file=path.name) if locked \
+        else tr_pc("{file} is damaged. Your last working settings stay active.", file=path.name)
+    qc.notify(tr_pc("HyprLink can't read its settings"), body)
+
+
 def serve(*, port_override: int | None = None, host_override: str | None = None) -> None:
+    config.on_damaged = _report_damaged_config
     cfg = sec.load_config()
+    if not cfg.get("enabled", True) and os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid()):
+        logger.warning("HyprLink is switched off. Switch it on in the app or with: hyprlink start")
+        return
     port = int(port_override if port_override is not None else cfg.get("port", sec.DEFAULT_PORT))
     host = host_override if host_override is not None else str(cfg.get("host", "0.0.0.0"))
     pid_file = qc.runtime_path("bridge.pid")
@@ -573,9 +705,16 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
     desk.UINPUT.warm_up()
 
     def watch_clipboard() -> None:
-        while True:
-            _clipboard_watch_tick()
-            time.sleep(1.0)
+        with events.CLIPBOARD.needed():
+            while True:
+                seen = events.CLIPBOARD_CHANGES.count
+                _clipboard_watch_tick()
+                if events.CLIPBOARD.alive:
+                    # Once a minute anyway: the module may have been switched on in the meantime.
+                    events.CLIPBOARD_CHANGES.wait(seen, 60.0)
+                    time.sleep(0.1)
+                else:
+                    time.sleep(1.0)
 
     threading.Thread(target=watch_clipboard, daemon=True).start()
     threading.Thread(target=_serve_udp_discovery, args=(port, host), daemon=True).start()
@@ -592,15 +731,26 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
 
     server = BridgeServer((host, port), sec.tls_context())
 
+    again = threading.Event()
+
     def stop(*_args):
         threading.Thread(target=server.shutdown, daemon=True).start()
 
+    def start_again() -> None:
+        again.set()
+        stop()
+
+    global restart_here
+    restart_here = start_again
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    restart.UpdateWatch(_in_use, start_again).start()
     try:
         server.serve_forever()
     finally:
         term.close_all()
+        events.stop_all()  # start_again() keeps the process
         if tray_obj is not None:
             try:
                 tray_obj.stop()
@@ -608,6 +758,25 @@ def serve(*, port_override: int | None = None, host_override: str | None = None)
                 logger.debug("Tray shutdown failed: %s", exc)
         server.server_close()
         pid_file.unlink(missing_ok=True)
+    if again.is_set():
+        restart.start_again()
+
+
+_UNIT = "hyprlink.service"
+#: Set while the service runs in this process, for the tray menu.
+restart_here: Callable[[], None] | None = None
+
+
+def _start_unit() -> bool:
+    """Lets systemd start the service if its unit is switched on: it starts it again after a crash."""
+    if any(os.environ.get(name) for name in ("HYPRLINK_CONFIG", "HYPRLINK_DATA_DIR", "HYPRLINK_RUNTIME_DIR")):
+        return False  # The unit does not know about these.
+    enabled = qc.run(["systemctl", "--user", "is-enabled", _UNIT])
+    if not enabled or enabled.returncode != 0:
+        return False
+    qc.run(["systemctl", "--user", "reset-failed", _UNIT])
+    started = qc.run(["systemctl", "--user", "start", _UNIT], timeout=15)
+    return bool(started and started.returncode == 0)
 
 
 def start_daemon(force: bool = False) -> dict:
@@ -618,12 +787,22 @@ def start_daemon(force: bool = False) -> dict:
     port = int(cfg.get("port", sec.DEFAULT_PORT))
     host = _local_connect_host(cfg)
     if cfg.get("enabled", True) and not is_running(port, host):
-        log = qc.runtime_path("bridge.log").open("ab")
-        env = qc.wayland_env()
-        pkg_root = str(PKG_DIR.parent)
-        existing_pp = env.get("PYTHONPATH", "")
-        if pkg_root not in existing_pp.split(os.pathsep):
-            env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
+        if not _start_unit():
+            _spawn_daemon()
+        for _ in range(30):
+            if is_running(port, host):
+                break
+            time.sleep(0.1)
+    return bridge_info()
+
+
+def _spawn_daemon() -> None:
+    env = qc.wayland_env()
+    pkg_root = str(PKG_DIR.parent)
+    existing_pp = env.get("PYTHONPATH", "")
+    if pkg_root not in existing_pp.split(os.pathsep):
+        env["PYTHONPATH"] = f"{pkg_root}{os.pathsep}{existing_pp}" if existing_pp else pkg_root
+    with qc.runtime_path("bridge.log").open("ab") as log:
         subprocess.Popen(
             [sys.executable, "-m", "hyprlink_desktop", "--serve"],
             stdout=log,
@@ -632,11 +811,6 @@ def start_daemon(force: bool = False) -> dict:
             start_new_session=True,
             env=env,
         )
-        for _ in range(30):
-            if is_running(port, host):
-                break
-            time.sleep(0.1)
-    return bridge_info()
 
 
 def is_bridge_process(pid: int) -> bool:

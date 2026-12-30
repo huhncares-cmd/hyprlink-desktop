@@ -157,7 +157,7 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
         for mine, other in ((self.dev_a, self.dev_b), (self.dev_b, self.dev_a)):
             self._call("GET", "/api/v1/live", token=mine["token"])
             with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="private text"), \
-                    mock.patch.object(phone_mod, "kde_push"), mock.patch.object(qc, "run", return_value=None):
+                    mock.patch.object(qc, "run", return_value=None):
                 phone_mod.phone_send_clipboard()
                 phone_mod.phone_share_file(str(shared))
                 phone_mod.phone_ping()
@@ -167,11 +167,29 @@ class NotificationDeviceTests(IsolatedEnvTestCase):
             self.assertEqual(set(got), allowed)
             self.assertEqual(got["pending_clipboard"], "private text")
 
+    def test_the_answer_says_whether_the_phone_is_there(self):
+        from hyprlink_desktop.system import phone as phone_mod
+
+        shared = self.tmp / "report.pdf"
+        shared.write_bytes(b"x")
+
+        def answers() -> list[tuple[bool, str]]:
+            with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="text"), mock.patch.object(phone_mod, "_adb_device", return_value={}):
+                sent = [phone_mod.phone_send_clipboard(), phone_mod.phone_share_file(str(shared)), phone_mod.phone_ping()]
+            return [(res["ok"], res["action_message"]) for res in sent]
+
+        self._call("GET", "/api/v1/live", token=self.dev_a["token"])
+        self.assertEqual(answers(), [(True, "Clipboard sent"), (True, "Sending report.pdf…"), (True, "Ringing your phone…")])
+        with mock.patch.object(phone_mod, "_RECENT_S", -1):
+            self.assertEqual(answers(), [(True, "Your phone is not connected right now. It gets this as soon as it is back.")] * 3)
+        sec.revoke_devices()
+        self.assertEqual(answers(), [(False, "This PC is not paired with a phone")] * 3)
+
     def test_nothing_is_parked_for_a_phone_that_is_paired_later(self):
         from hyprlink_desktop.system import phone as phone_mod
 
         sec.revoke_devices()
-        with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="old secret"), mock.patch.object(phone_mod, "kde_push"):
+        with mock.patch.object(phone_mod.clip, "read_clipboard", return_value="old secret"):
             phone_mod.phone_send_clipboard()
         later = pair_test_device("Phone C", "10.0.0.33")
         self.assertEqual(phone_mod.take_pending_pushes(device_id=later["device_id"]), {})

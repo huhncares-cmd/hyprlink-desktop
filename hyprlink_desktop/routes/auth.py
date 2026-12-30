@@ -61,6 +61,7 @@ def pair_complete(r: Request):
             ip=r.ip,
             device_key_hw=str(r.b("device_key_hw") or "unknown"),
             vault_key_hw=str(r.b("vault_key_hw") or "unknown"),
+            signature_version=r.b("signature_version", 1),
         )
     except PermissionError as exc:
         LIMITER.fail("pair_complete", ip=r.ip)
@@ -116,6 +117,7 @@ def auth_device_verify(r: Request):
         str(r.b("challenge_id") or ""),
         str(r.b("signature") or ""),
         purpose="device",
+        version=r.b("signature_version", 1),
     )
     if not ok:
         LIMITER.fail("device_auth", ip=r.ip, device_id=scoped_dev)
@@ -206,6 +208,25 @@ def vault_challenge(r: Request):
     return {"ok": True, **challenge}
 
 
+@route("POST", "/api/v1/vault/key", access="device", capability="vault.key", strict_exempt=True)
+def vault_key(r: Request):
+    """A paired phone whose Vault Key is gone brings a new one. Somebody has to allow it at the PC."""
+    if r.auth.is_local:
+        return 400, {"ok": False, "error": "Only for phones."}
+    if LIMITER.blocked("pair_complete", ip=r.ip, device_id=r.auth.device_id):
+        return 429, {"ok": False, "error": tr("Too many failed attempts. Try again later.")}
+    LIMITER.fail("pair_complete", ip=r.ip, device_id=r.auth.device_id)  # every request opens a window at the PC
+    try:
+        req = sec.submit_vault_key(r.auth.device_id, str(r.b("vault_public_key") or ""), r.ip, vault_key_hw=str(r.b("vault_key_hw") or "unknown"))
+    except (ValueError, TypeError) as exc:
+        return 400, {"ok": False, "error": tr("Pairing failed: {error}", error=exc)}
+    if req is None:
+        return 401, {"ok": False, "device_unknown": True, "error": tr("This phone is not paired")}
+    sec.audit(r.ip, "VAULT_KEY_REQUESTED", f"device={r.auth.device_id}")
+    desk.announce_pair_request(req["name"], req["code"], req["request_id"], renews=True)
+    return {"ok": True, **req}
+
+
 def _do_vault_unlock(r: Request):
     device_id = r.auth.device_id if not r.auth.is_local else str(r.b("device_id") or "")
     req_dev = str(r.b("device_id") or "").strip()
@@ -218,6 +239,7 @@ def _do_vault_unlock(r: Request):
         str(r.b("challenge_id") or ""),
         str(r.b("signature") or ""),
         purpose="vault",
+        version=r.b("signature_version", 1),
     )
     if not ok:
         LIMITER.fail("vault_unlock", ip=r.ip, device_id=device_id)
@@ -330,7 +352,6 @@ def status(r: Request):
         user={"username": sec.CURRENT_USER, "hostname": socket.gethostname()},
         device_id=r.auth.device_id,
         vault_unlocked=r.auth.vault_unlocked,
-        kde_devices=desk.kde_devices() if pol.feature_allowed(r.auth, "quick_actions") else [],
         theme=desk.theme_palette(),
         media=desk.media_state() if pol.feature_allowed(r.auth, "media") else {},
         lan_ips=lan_ips(),
@@ -350,6 +371,7 @@ def live(r: Request):
         charging={"1": True, "true": True, "0": False, "false": False}.get(charging),
         device_id=r.auth.device_id,
         app_version=r.q("app_version")[:16],
+        file_stream=r.q("file_stream") == "1",
     )
     if sec.list_devices() and pol.feature_allowed(r.auth, "scrcpy"):
         desk.maybe_autoconnect_adb(r.ip, trusted=True)
@@ -357,18 +379,7 @@ def live(r: Request):
     allow_media = pol.feature_allowed(r.auth, "media")
     allow_macro = pol.feature_allowed(r.auth, "macropad")
     allow_clip = pol.feature_allowed(r.auth, "clipboard")
-    allow_files = pol.feature_allowed(r.auth, "files")
-    allow_notifs = pol.feature_allowed(r.auth, "notifications")
     allow_ai = pol.feature_allowed(r.auth, "ai")
-
-    # Gate every desktop push key by its corresponding policy (prevents clipboard/file/notif leakage!)
-    allowed_push_keys: set[str] = {"pending_ping"}
-    if allow_clip:
-        allowed_push_keys.add("pending_clipboard")
-    if allow_files:
-        allowed_push_keys.add("pending_file")
-    if allow_notifs:
-        allowed_push_keys.update({"pending_reply", "pending_notif_action", "pending_dismiss"})
 
     live_state = qc.read_json(config.runtime_dir() / "ai-live.json", None) if (caps["ai"] and allow_ai) else None
     return {
@@ -384,5 +395,5 @@ def live(r: Request):
         "media": desk.media_state() if allow_media else {},
         "active_window": desk.active_window_brief() if allow_macro else {},
         "clipboard": desk.clipboard_live_state() if allow_clip else {"seq": 0, "kind": "text", "text": ""},
-        "desktop_push": desk.take_pending_pushes(allowed_push_keys, device_id="" if r.auth.is_local else r.auth.device_id),
+        "desktop_push": desk.take_pending_pushes(pol.allowed_pushes(r.auth), device_id="" if r.auth.is_local else r.auth.device_id),
     }

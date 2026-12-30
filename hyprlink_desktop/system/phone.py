@@ -1,20 +1,25 @@
-"""Phone presence, Wireless ADB, scrcpy mirroring, file push, pairing notifications, and KDE Connect fallback."""
+"""Phone presence, Wireless ADB, scrcpy mirroring, file push, and pairing notifications."""
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import logging
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import threading
 import time
-import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 
 from .. import clipboard as clip
 from .. import common as qc
 from .. import config
+from .. import events
 from .. import security as sec
 from .. import session_bus
 from ..i18n import tr, tr_pc
@@ -23,63 +28,9 @@ from .uinput import UINPUT_SETUP_CMD, uinput_status
 logger = logging.getLogger(__name__)
 _PHONE_LOCK = threading.Lock()
 _ADB_CONNECT_LOCK = threading.Lock()
-_ADB_CONNECT_LAST = 0.0
+_ADB_PAUSE_MIN, _ADB_PAUSE_MAX = 25.0, 600.0
+_ADB_TRIES: dict = {"ip": "", "asked": 0.0, "next": 0.0, "pause": _ADB_PAUSE_MIN}
 _ANDROID_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
-
-
-def kde_devices() -> list[dict]:
-    res = qc.run(["kdeconnect-cli", "-a"], timeout=1.5)
-    devices = []
-    for line in (res.stdout.splitlines() if res else []):
-        m = re.match(r"^- (.+?): (\S+) \((.*)\)$", line.strip())
-        if m:
-            status = m.group(3).lower()
-            devices.append({
-                "id": m.group(2),
-                "name": m.group(1),
-                "paired": "paired" in status,
-                "reachable": "reachable" in status,
-                "status": m.group(3),
-            })
-    return devices
-
-
-def kde_push(device_id: str = "", text: str = "", url: str = "", ping: str = "") -> dict:
-    if not shutil.which("kdeconnect-cli"):
-        return {"ok": False, "error": "kdeconnect-cli not installed"}
-    known = kde_devices()
-    if device_id:
-        clean_dev = device_id.strip()
-        if clean_dev.startswith("-") or not any(d["id"] == clean_dev for d in known):
-            return {"ok": False, "error": "Unknown or invalid KDE Connect device ID"}
-        dev = clean_dev
-    else:
-        reachable = [d["id"] for d in known if d["reachable"] and d["paired"]]
-        if len(reachable) > 1:
-            return {"ok": False, "error": "Several KDE Connect devices are reachable — choose one"}
-        dev = reachable[0] if reachable else ""
-    if not dev:
-        return {"ok": False, "error": "No reachable KDE Connect device"}
-    clean_url = (url or "").strip()
-    if clean_url:
-        parsed = urllib.parse.urlparse(clean_url)
-        if clean_url.startswith("-") or parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return {"ok": False, "error": "Only http:// and https:// URLs may be pushed via KDE Connect"}
-    # The same D-Bus calls kdeconnect-cli makes, without putting the text into its arguments.
-    errors = []
-    for plugin, method, signature, value in (
-        ("share", "shareUrls", "(as)", [clean_url] if clean_url else None),
-        ("share", "shareText", "(s)", text),
-        ("ping", "sendPing", "(s)", ping),
-    ):
-        if value:
-            error = session_bus.call(
-                "org.kde.kdeconnect", f"/modules/kdeconnect/devices/{dev}/{plugin}",
-                f"org.kde.kdeconnect.device.{plugin}", method, signature, (value,),
-            )
-            if error:
-                errors.append(error)
-    return {"ok": not errors, "device_id": dev, "errors": errors}
 
 
 def _phone_path() -> Path:
@@ -102,6 +53,7 @@ def update_phone(
     *,
     device_id: str = "",
     app_version: str = "",
+    file_stream: bool | None = None,
 ) -> None:
     with _PHONE_LOCK:
         st = _phone_state()
@@ -118,7 +70,9 @@ def update_phone(
         # HyprLink app version per paired device (strict x.y.z only), for the compatibility check.
         if device_id and device_id != "__local__" and _APP_VERSION_RE.match(app_version or ""):
             versions = st.get("app_versions") if isinstance(st.get("app_versions"), dict) else {}
-            versions[device_id] = {"version": app_version, "seen": int(time.time())}
+            if file_stream is None:  # only /live tells
+                file_stream = bool((versions.get(device_id) or {}).get("file_stream"))
+            versions[device_id] = {"version": app_version, "seen": int(time.time()), "file_stream": file_stream}
             # Bounded: keep the 8 most recently seen devices.
             st["app_versions"] = dict(sorted(versions.items(), key=lambda kv: -int(kv[1].get("seen", 0)))[:8])
         st["last_seen"] = int(time.time())
@@ -147,11 +101,61 @@ def _target_device() -> str:
     return max(sec.list_devices(), key=lambda d: int(d.get("last_used") or 0))["device_id"]
 
 
+# Released apps take one value per kind and poll, so everything behind the first one waits its turn.
+_PUSH_LIMIT = 50
+_RECENT_S = 45  # a connected app is heard of every 20 seconds, also while it waits
+_FILE_TTL = 12 * 3600
+_FILE_TRIES = 3
+_FILE_RETRY_S = 60.0
+_FILES_RUNNING: set[str] = set()  # ids that are being downloaded right now
+
+
+def _waiting(st: dict, key: str) -> list:
+    value = st.get(key)
+    return value if isinstance(value, list) else [value] if value else []
+
+
 def _queue_push(key: str, value) -> None:
     with _PHONE_LOCK:
         st = _phone_state()
-        st[key] = value
+        # Ringing once is enough, however often it was asked for.
+        st[key] = [value] if key.startswith("pending_ping") else [*_waiting(st, key), value][-_PUSH_LIMIT:]
         qc.write_json(_phone_path(), st)
+    events.CHANGES.notify()
+
+
+def _file_is_busy(item: dict, share: dict, now: float) -> bool:
+    return item["id"] in _FILES_RUNNING or now - float(share.get("announced") or 0) < _FILE_RETRY_S
+
+
+def _next_file(st: dict, key: str) -> dict | None:
+    """The next file to announce. It stays queued until it was downloaded, and is announced again if that failed."""
+    now = time.time()
+    shares = st.get("shared_files") if isinstance(st.get("shared_files"), dict) else {}
+    left, found = [], None
+    for item in _waiting(st, key):
+        share = shares.get(item.get("id")) if isinstance(item, dict) else None
+        if not share or share.get("expires", 0) < now:
+            continue
+        busy = _file_is_busy(item, share, now)
+        if not busy and share.get("tries", 0) >= _FILE_TRIES:
+            continue
+        left.append(item)
+        if found is None and not busy:
+            found = item
+            share.update(announced=now, tries=int(share.get("tries", 0)) + 1)
+    st[key] = left
+    return found
+
+
+def _take_next(st: dict, key: str):
+    if key.startswith("pending_file"):
+        return _next_file(st, key)
+    waiting = _waiting(st, key)
+    if not waiting:
+        return None
+    st[key] = waiting[1:]
+    return waiting[0]
 
 
 _PUSH_KEYS = (
@@ -175,15 +179,38 @@ def take_pending_pushes(allowed_keys: set[str] | frozenset[str] | None = None, *
         return {}
     with _PHONE_LOCK:
         st = _phone_state()
-        pushes = {k: st.pop(k) for k in keys if st.get(k)}
-        if device_id:
-            for k in keys:
-                scoped = st.pop(f"{k}@{device_id}", None)
-                if scoped:
-                    pushes[k] = scoped
-        if pushes:
+        queues = [q for k in keys for q in ((f"{k}@{device_id}", k) if device_id else (k,)) if st.get(q)]
+        pushes: dict = {}
+        for queue in queues:
+            kind = queue.partition("@")[0]
+            if kind not in pushes and (value := _take_next(st, queue)):
+                pushes[kind] = value
+        if queues:
+            for queue in queues:
+                if not st.get(queue):
+                    st.pop(queue, None)
             qc.write_json(_phone_path(), st)
         return pushes
+
+
+def pushes_waiting(allowed_keys: set[str] | frozenset[str], *, device_id: str = "") -> str:
+    """A short name for what take_pending_pushes() would hand over now, "" for nothing. Takes nothing out."""
+    now = time.time()
+    with _PHONE_LOCK:
+        st = _phone_state()
+    shares = st.get("shared_files") if isinstance(st.get("shared_files"), dict) else {}
+    ready = []
+    for key in _PUSH_KEYS:
+        if key not in allowed_keys:
+            continue
+        for item in [i for queue in ((f"{key}@{device_id}", key) if device_id else (key,)) for i in _waiting(st, queue)]:
+            if key == "pending_file":
+                share = shares.get(item.get("id")) if isinstance(item, dict) else None
+                if not share or share.get("expires", 0) < now or share.get("tries", 0) >= _FILE_TRIES or _file_is_busy(item, share, now):
+                    continue
+                item = [item["id"], share.get("tries", 0)]
+            ready.append([key, item])
+    return hashlib.sha256(json.dumps(ready, sort_keys=True, default=str).encode()).hexdigest()[:12] if ready else ""
 
 
 def pushed_file(file_id: str) -> Path | None:
@@ -193,6 +220,23 @@ def pushed_file(file_id: str) -> Path | None:
         return None
     path = Path(entry["path"])
     return path if path.is_file() else None
+
+
+@contextlib.contextmanager
+def pushed_file_transfer(file_id: str):
+    """Around the download of a queued file: only one that went through takes it out of the queue."""
+    transfer = SimpleNamespace(done=False)
+    with _PHONE_LOCK:
+        _FILES_RUNNING.add(file_id)
+    try:
+        yield transfer
+    finally:
+        with _PHONE_LOCK:
+            _FILES_RUNNING.discard(file_id)
+            st = _phone_state()
+            for key in [k for k in st if k.startswith("pending_file")]:
+                st[key] = [i for i in _waiting(st, key) if not (transfer.done and i.get("id") == file_id)]
+            qc.write_json(_phone_path(), st)
 
 
 def _adb_cache_path() -> Path:
@@ -312,20 +356,31 @@ def _connect_wireless_adb_sync(phone_ip: str = "") -> str:
 
 
 def maybe_autoconnect_adb(phone_ip: str = "", *, trusted: bool = False) -> None:
-    global _ADB_CONNECT_LAST
+    """Connects to wireless debugging if the phone has it on.
+
+    Most of the time it is off. Then every try is for nothing, and the later ones come less often until
+    the phone gets another address or was away for a while.
+    """
     if not trusted or not shutil.which("adb"):
         return
     now = time.monotonic()
     with _ADB_CONNECT_LOCK:
-        if now - _ADB_CONNECT_LAST < 25.0:
+        returned = phone_ip != _ADB_TRIES["ip"] or now - _ADB_TRIES["asked"] > 120.0
+        _ADB_TRIES.update(ip=phone_ip, asked=now)
+        if returned:
+            _ADB_TRIES["pause"] = _ADB_PAUSE_MIN
+        elif now < _ADB_TRIES["next"]:
             return
-        _ADB_CONNECT_LAST = now
+        _ADB_TRIES["next"] = now + _ADB_TRIES["pause"]
 
     def _work() -> None:
+        serial = ""
         try:
-            _connect_wireless_adb_sync(phone_ip)
+            serial = _connect_wireless_adb_sync(phone_ip)
         except Exception as exc:
             logger.debug("Wireless ADB autoconnect failed: %s", exc)
+        with _ADB_CONNECT_LOCK:
+            _ADB_TRIES["pause"] = 60.0 if serial else min(_ADB_TRIES["pause"] * 2, _ADB_PAUSE_MAX)
 
     threading.Thread(target=_work, daemon=True).start()
 
@@ -345,10 +400,11 @@ def dismiss_pair_notification(request_id: str = "") -> None:
             toast.cancel(close=True)
 
 
-def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
+def announce_pair_request(name: str, code: str, request_id: str = "", *, renews: bool = False) -> None:
     """Shows an interactive pairing notification (works standalone) and opens custom pair UI if configured."""
     safe_name = "".join(ch for ch in str(name or "Smartphone") if ch >= " " and ch != "\x7f").strip()[:60] or "Smartphone"
     safe_code = "".join(ch for ch in str(code or "") if ch.isdigit() or ch == " ").strip()[:16]
+    title = tr_pc("{name} wants to unlock with a new key", name=safe_name) if renews else tr_pc("{name} wants to pair", name=safe_name)
 
     def work() -> None:
         ui_cmd = config.pair_ui_cmd()
@@ -356,7 +412,7 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
             qc.run(ui_cmd, timeout=5)
         if request_id:
             toast = session_bus.Toast(
-                tr_pc("{name} wants to pair", name=safe_name),
+                title,
                 tr_pc("Code {code}. Only allow this if your phone shows the same code.", code=safe_code),
                 icon="phone", urgency="critical",
                 actions=[("approve", tr_pc("Allow")), ("deny", tr_pc("Deny"))],
@@ -373,14 +429,17 @@ def announce_pair_request(name: str, code: str, request_id: str = "") -> None:
                 res = sec.decide_pair_request(request_id, approve=True)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_APPROVED", request_id)
-                    qc.notify(tr_pc("Phone paired"), tr_pc("{name} can now use this PC", name=safe_name))
+                    if renews:
+                        qc.notify(tr_pc("New key allowed"), tr_pc("{name} can unlock the Vault again", name=safe_name))
+                    else:
+                        qc.notify(tr_pc("Phone paired"), tr_pc("{name} can now use this PC", name=safe_name))
             elif chosen == "deny":
                 res = sec.decide_pair_request(request_id, approve=False)
                 if res.get("ok"):
                     sec.audit("desktop-notif", "PAIR_DENIED", request_id)
         else:
             session_bus.Toast(
-                tr_pc("{name} wants to pair", name=safe_name),
+                title,
                 tr_pc("Code {code}. Allow it with: hyprlink pair approve", code=safe_code),
                 icon="phone", urgency="critical",
             ).show()
@@ -424,8 +483,8 @@ def pair_wireless_adb(host_port: str, code: str) -> dict:
     if not re.match(r"^\d{6}$", pin):
         return {"ok": False, "error": tr("Enter the 6-digit code shown on your phone"), "action_message": tr("Enter the 6-digit code shown on your phone")}
     qc.run(["adb", "start-server"], timeout=3.0)
-    res = qc.run(["adb", "pair", addr, pin], timeout=12.0)
-    out = ((res.stdout or "") + " " + (res.stderr or "")).strip() if res else ""
+    res = qc.run(["adb", "pair", addr], input=pin + "\n", timeout=12.0)  # not as an argument, which every user can read
+    out = ((res.stdout or "") + " " + (res.stderr or "")).replace("Enter pairing code:", "").strip() if res else ""
     if not res or res.returncode != 0 or "successfully paired" not in out.lower():
         msg = out[:160] or tr("Pairing failed. Check the address and the code.")
         return {"ok": False, "error": msg, "action_message": msg}
@@ -446,11 +505,10 @@ def clear_phone_state() -> None:
 def phone_status(message: str = "") -> dict:
     has_paired = bool(sec.list_devices())
     st = _phone_state() if has_paired else {}
-    app_recent = has_paired and (time.time() - st.get("last_seen", 0) < 45)
+    app_recent = has_paired and (time.time() - st.get("last_seen", 0) < _RECENT_S)
     has_app_bat = app_recent and st.get("battery") is not None and int(st.get("battery", -1)) >= 0
     adb = _adb_device(include_battery=not has_app_bat)
-    kde = next((d for d in kde_devices() if d["reachable"]), None) if has_paired else None
-    modes = [m for m, on in (("HyprLink", app_recent), ("ADB", bool(adb)), ("KDE Connect", bool(kde))) if on]
+    modes = [m for m, on in (("HyprLink", app_recent), ("ADB", bool(adb))) if on]
     battery = st.get("battery", -1) if has_app_bat else (adb.get("battery") if adb.get("battery") is not None else (-1 if not has_paired else st.get("battery", -1)))
     charging = bool(st.get("charging", False) if has_app_bat else adb.get("charging", st.get("charging", False) if has_paired else False))
     if has_paired and not has_app_bat and adb.get("battery") is not None:
@@ -464,7 +522,7 @@ def phone_status(message: str = "") -> dict:
         "ok": True,
         "paired": has_paired,
         "connected": bool(modes),
-        "name": (st.get("name") or adb.get("name") or (kde["name"] if kde else "")) if (has_paired or adb) else "",
+        "name": (st.get("name") or adb.get("name") or "") if (has_paired or adb) else "",
         "ip": (st.get("ip") or adb.get("ip", "")) if (has_paired or adb) else "",
         "battery": battery if (battery is not None and (has_paired or adb)) else -1,
         "charging": charging if (has_paired or adb) else False,
@@ -482,6 +540,15 @@ def phone_status(message: str = "") -> dict:
     }
 
 
+def _on_its_way(device_id: str, message: str) -> dict:
+    """The answer after something was queued for the phone. `message` would be wrong if it is away."""
+    if not device_id:
+        return {**phone_status(tr("This PC is not paired with a phone")), "ok": False}
+    if time.time() - _phone_state().get("last_seen", 0) >= _RECENT_S:
+        message = tr("Your phone is not connected right now. It gets this as soon as it is back.")
+    return phone_status(message)
+
+
 def phone_send_clipboard() -> dict:
     clip_text = clip.read_clipboard()
     if not clip_text.strip():
@@ -489,50 +556,71 @@ def phone_send_clipboard() -> dict:
     device_id = _target_device()
     if device_id:
         _queue_push(f"pending_clipboard@{device_id}", clip_text)
-    kde_push(text=clip_text)
-    return phone_status(tr("Clipboard sent"))
+    return _on_its_way(device_id, tr("Clipboard sent"))
+
+
+_OLD_APP_FILE_LIMIT = 64 * 1024 * 1024  # apps up to 3.3 keep a file in memory and drop bigger ones silently
+
+
+def _pick_files() -> list[str]:
+    for picker in (
+        ["zenity", "--file-selection", "--multiple", "--separator=\n", "--title=" + tr_pc("Send file to phone")],
+        ["kdialog", "--getopenfilename", str(qc.HOME), "--multiple", "--separate-output"],
+    ):
+        if shutil.which(picker[0]):
+            res = qc.run(picker, timeout=300)
+            return res.stdout.splitlines() if res and res.returncode == 0 else []
+    return []
 
 
 def phone_share_file(path: str = "") -> dict:
-    chosen = path.strip()
-    if not chosen:
-        for picker in (["zenity", "--file-selection", "--title=" + tr_pc("Send file to phone")], ["kdialog", "--getopenfilename", str(qc.HOME)]):
-            if shutil.which(picker[0]):
-                res = qc.run(picker, timeout=300)
-                chosen = res.stdout.strip() if res and res.returncode == 0 else ""
-                break
-    src = Path(chosen).expanduser().resolve() if chosen else None
-    if not src or not src.is_file():
+    sources = []
+    for chosen in [path.strip()] if path.strip() else _pick_files():
+        with contextlib.suppress(OSError, RuntimeError):
+            src = Path(chosen).expanduser().resolve()
+            if chosen and src.is_file():
+                sources.append((src, src.stat().st_size))
+    if not sources:
         return phone_status(tr("No file selected"))
-    file_id = secrets.token_urlsafe(12)
     device_id = _target_device()
     with _PHONE_LOCK:
         st = _phone_state()
-        shares = {k: v for k, v in st.get("shared_files", {}).items() if v.get("expires", 0) > time.time()}
-        shares[file_id] = {"path": str(src), "expires": time.time() + 900}
-        st["shared_files"] = shares
-        if device_id:
-            st[f"pending_file@{device_id}"] = {"id": file_id, "name": src.name, "size": src.stat().st_size}
-        qc.write_json(_phone_path(), st)
-    adb = _adb_device()
-    if adb.get("serial") and not adb.get("ambiguous"):
-        qc.run(["adb", "-s", adb["serial"], "push", str(src), f"/sdcard/Download/HyprLink/{src.name}"], timeout=60)
-    return phone_status(tr("Sending {name}…", name=src.name))
+        app = (st.get("app_versions") or {}).get(device_id)
+        if app and not app.get("file_stream") and any(size > _OLD_APP_FILE_LIMIT for _src, size in sources):
+            too_big = True
+        else:
+            too_big = False
+            now = time.time()
+            shares = {k: v for k, v in st.get("shared_files", {}).items() if v.get("expires", 0) > now}
+            waiting = _waiting(st, f"pending_file@{device_id}")
+            for src, size in sources:
+                file_id = secrets.token_urlsafe(12)
+                shares[file_id] = {"path": str(src), "expires": now + _FILE_TTL}
+                waiting = [*waiting, {"id": file_id, "name": src.name, "size": size}]
+            st["shared_files"] = shares
+            if device_id:
+                st[f"pending_file@{device_id}"] = waiting[-_PUSH_LIMIT:]
+            qc.write_json(_phone_path(), st)
+    if too_big:
+        return {**phone_status(tr("The app on your phone is too old for files over 64 MB. Update HyprLink on the phone.")), "ok": False}
+    if len(sources) > 1:
+        return _on_its_way(device_id, tr("Sending {count} files…", count=len(sources)))
+    return _on_its_way(device_id, tr("Sending {name}…", name=sources[0][0].name))
 
 
 def phone_ping() -> dict:
     device_id = _target_device()
     if device_id:
         _queue_push(f"pending_ping@{device_id}", int(time.time()))
-    kde_push(ping=tr_pc("Your PC is looking for this phone"))
     adb = _adb_device()
     if adb.get("serial") and not adb.get("ambiguous"):
         qc.run(["adb", "-s", adb["serial"], "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
-        qc.run([
-            "adb", "-s", adb["serial"], "shell", "cmd", "notification", "post",
-            "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", tr_pc("Your PC is looking for this phone"),
-        ])
-    return phone_status(tr("Ringing your phone…"))
+        # One argument: the shell on the phone would take the text apart otherwise.
+        qc.run(["adb", "-s", adb["serial"], "shell", shlex.join([
+            "cmd", "notification", "post", "-S", "bigtext", "-t", "HyprLink", "hyprlink_ping", tr_pc("Your PC is looking for this phone"),
+        ])])
+        return phone_status(tr("Ringing your phone…"))
+    return _on_its_way(device_id, tr("Ringing your phone…"))
 
 
 def _ensure_adb_serial() -> str:

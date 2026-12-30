@@ -30,6 +30,7 @@ STRICT_EXEMPT_CAPABILITIES = frozenset({
     "auth.me",
     "vault.challenge",
     "vault.unlock",
+    "vault.key",
     "vault.lock",
     "vault.state",
 })
@@ -44,6 +45,7 @@ class RoutePolicy:
     capability: str = ""
     strict_exempt: bool = False
     max_body: int | None = None
+    raw_body: bool = False  # the route reads the body itself, piece by piece; the Vault token has to be in the header
 
     def __post_init__(self) -> None:
         if self.access not in ("public", "device", "vault_always", "module"):
@@ -210,6 +212,18 @@ def check_module_and_vault(
             "error": tr("Locked. Unlock with your fingerprint first."),
         }
     return None
+
+
+def allowed_pushes(auth: AuthContext) -> set[str]:
+    """What the PC may hand to this phone unasked. Every kind follows the rules of its module."""
+    kinds = {"pending_ping"}
+    if feature_allowed(auth, "clipboard"):
+        kinds.add("pending_clipboard")
+    if feature_allowed(auth, "files"):
+        kinds.add("pending_file")
+    if feature_allowed(auth, "notifications"):
+        kinds.update({"pending_reply", "pending_notif_action", "pending_dismiss"})
+    return kinds
 
 
 def is_stream_authorized(auth: AuthContext, policy: RoutePolicy) -> bool:

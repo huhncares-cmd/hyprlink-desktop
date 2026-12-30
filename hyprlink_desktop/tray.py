@@ -306,13 +306,14 @@ class HyprLinkTray:
                 _launch_gui("--send-file")
             elif item_id == 13:
                 res = desk.phone_send_clipboard()
-                qc.notify("HyprLink", res.get("action_message") or tr("Clipboard sent"))
+                qc.notify("HyprLink", res["action_message"])
             elif item_id == 14:
                 res = desk.launch_scrcpy()
                 if not res.get("ok"):
                     _launch_gui()
             elif item_id == 15:
-                desk.phone_ping()
+                res = desk.phone_ping()
+                qc.notify("HyprLink", res["action_message"])
             elif item_id == 24:
                 sec.create_pairing_session()
                 _launch_gui("--page=overview")
@@ -331,6 +332,8 @@ class HyprLinkTray:
             elif item_id == 23:
                 config.set_module_enabled("notifications", not config.phone_notifications_enabled())
                 self._bump_layout()
+            elif item_id == 31 and srv.restart_here:
+                srv.restart_here()
             elif item_id == 31:
                 exe = shutil.which("hyprlink")
                 cmd = [exe, "restart"] if exe else [sys.executable, "-m", "hyprlink_desktop", "--restart"]

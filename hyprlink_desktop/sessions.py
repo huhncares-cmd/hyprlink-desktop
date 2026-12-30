@@ -45,9 +45,11 @@ def _load_store() -> dict[str, dict]:
         raw = {}
     dev = raw.get("device_sessions")
     vlt = raw.get("vault_sessions")
+    seen = raw.get("last_seen")
     return {
         "device_sessions": dev if isinstance(dev, dict) else {},
         "vault_sessions": vlt if isinstance(vlt, dict) else {},
+        "last_seen": seen if isinstance(seen, dict) else {},  # per phone, outlives its sessions
     }
 
 
@@ -56,22 +58,30 @@ def _save_store(store: dict[str, dict]) -> None:
     qc.write_json(_sessions_path(), store, indent=2)
 
 
+def _over(rec: dict, now: float) -> bool:
+    """Expired, or made in the future: the clock was set back, which must not make it last longer."""
+    return rec.get("expires", 0) <= now or rec.get("created", 0) > now + 300
+
+
 def _prune(store: dict[str, dict], now: float, valid_devices: set[str]) -> bool:
     changed = False
     for h in list(store["device_sessions"].keys()):
         rec = store["device_sessions"][h]
-        if not isinstance(rec, dict) or rec.get("expires", 0) <= now or rec.get("device_id") not in valid_devices:
+        if not isinstance(rec, dict) or _over(rec, now) or rec.get("device_id") not in valid_devices:
             store["device_sessions"].pop(h, None)
             changed = True
     for h in list(store["vault_sessions"].keys()):
         rec = store["vault_sessions"][h]
         if (
             not isinstance(rec, dict)
-            or rec.get("expires", 0) <= now
+            or _over(rec, now)
             or rec.get("device_id") not in valid_devices
         ):
             store["vault_sessions"].pop(h, None)
             changed = True
+    for gone in store["last_seen"].keys() - valid_devices:
+        store["last_seen"].pop(gone)
+        changed = True
     return changed
 
 
@@ -118,12 +128,12 @@ def verify_device_session(token: str) -> dict | None:
         rec = store["device_sessions"].get(h)
         if not isinstance(rec, dict):
             return None
-        if rec.get("expires", 0) <= now or rec.get("device_id") not in devices:
+        if _over(rec, now) or rec.get("device_id") not in devices:
             store["device_sessions"].pop(h, None)
             _save_store(store)
             return None
         if now - rec.get("last_seen", 0) >= _TOUCH_INTERVAL:
-            rec["last_seen"] = now
+            rec["last_seen"] = store["last_seen"][rec["device_id"]] = now
             _save_store(store)
         return dict(rec)
 
@@ -185,7 +195,7 @@ def verify_vault_session(token: str, *, device_id: str | None = None) -> dict | 
         rec_dev = rec.get("device_id")
         if device_id and rec_dev != device_id:
             return None
-        expired = rec.get("expires", 0) <= now
+        expired = _over(rec, now)
         epoch_stale = int(rec.get("policy_epoch", 0)) < cur_epoch
         if expired or epoch_stale or rec_dev not in devices:
             store["vault_sessions"].pop(h, None)
@@ -250,5 +260,8 @@ def active_counts_by_device() -> dict[str, dict[str, int | bool]]:
                 v.get("device_id") == dev_id and int(v.get("policy_epoch", 0)) >= cur_epoch
                 for v in store["vault_sessions"].values()
             )
-            out[dev_id] = {"sessions": sess_count, "vault_unlocked": vlt_open}
+            seen = store["last_seen"].get(dev_id)
+            out[dev_id] = {
+                "sessions": sess_count, "vault_unlocked": vlt_open, "last_seen": int(seen) if isinstance(seen, (int, float)) else 0,
+            }
         return out

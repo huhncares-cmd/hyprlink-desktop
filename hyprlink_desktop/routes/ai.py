@@ -8,7 +8,6 @@ import threading
 import time
 
 from .. import config
-from .. import desktop as desk
 from .. import i18n
 from ..i18n import tr
 from .. import policy as pol
@@ -39,7 +38,6 @@ def chat(r: Request):
     if session_id and not is_valid_session_id(session_id):
         return 400, {"ok": False, "error": "Invalid session id."}
     args = ["--send-stdin"] + ([f"--session={session_id}"] if session_id else [])
-    notify_kde = bool(r.b("kde_notify", False)) and pol.feature_allowed(r.auth, "quick_actions")
 
     lang = i18n.language()  # work() may run in a thread that does not know the request
 
@@ -47,12 +45,9 @@ def chat(r: Request):
         with CHAT_LOCK:
             set_chat_busy(True)
             try:
-                res = run_agent(args, timeout=240, stdin_data=prompt, lang=lang)
+                return run_agent(args, timeout=240, stdin_data=prompt, lang=lang)
             finally:
                 set_chat_busy(False)
-        if notify_kde and res.get("history"):
-            desk.kde_push(str(r.b("kde_device") or ""), text=res["history"][-1].get("text", "")[:1500])
-        return res
 
     if r.b("async", False):
         if chat_busy():

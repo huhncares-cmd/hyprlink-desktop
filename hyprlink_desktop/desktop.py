@@ -15,6 +15,7 @@ from .system.files import (
     write_clipboard_media,
     xdg_open,
 )
+from .system.uploads import NoSpace, finished_upload, receive_upload, upload_offset, valid_upload  # noqa: F401
 from .system.hyprland import (
     _fast_grim_scale,  # noqa: F401
     active_window_brief,
@@ -39,7 +40,6 @@ from .system.media import (
 )
 from .system.notifications import (
     clear_phone_notifications,
-    extract_otp,
     forget_phone_notification,
     handle_phone_notification,
     phone_notifications,
@@ -57,8 +57,6 @@ from .system.phone import (
     adb_pairing_services,
     announce_pair_request,
     dismiss_pair_notification,
-    kde_devices,
-    kde_push,
     launch_scrcpy,
     maybe_autoconnect_adb,
     pair_wireless_adb,
@@ -68,6 +66,8 @@ from .system.phone import (
     phone_share_file,
     phone_status,
     pushed_file,
+    pushed_file_transfer,
+    pushes_waiting,
     take_pending_pushes,
     update_phone,
 )
@@ -87,6 +87,7 @@ read_clipboard = clip.read_clipboard
 write_clipboard = clip.write_clipboard
 clipboard_history = clip.clipboard_history
 clipboard_action = clip.clipboard_action
+select_clipboard_entry = clip.select_clipboard_entry
 clipboard_media_file = clip.clipboard_media_file
 clipboard_media_meta = clip.clipboard_media_meta
 safe_media_response_headers = clip.safe_media_response_headers
@@ -111,13 +112,10 @@ __all__ = [
     "delete_macro",
     "dismiss_pair_notification",
     "forget_phone_notification",
-    "extract_otp",
     "handle_phone_notification",
     "hypr_windows",
     "is_safe_open_target",
     "json_dumps",
-    "kde_devices",
-    "kde_push",
     "launch_scrcpy",
     "list_directory",
     "list_macros",
@@ -134,6 +132,7 @@ __all__ = [
     "phone_share_file",
     "phone_status",
     "pushed_file",
+    "pushed_file_transfer",
     "queue_phone_action",
     "queue_phone_dismiss",
     "queue_phone_open",
@@ -150,6 +149,7 @@ __all__ = [
     "setup_uinput_permission",
     "start_desktop_audio_stream",
     "system_info",
+    "pushes_waiting",
     "take_pending_pushes",
     "theme_palette",
     "top_processes",
@@ -158,6 +158,7 @@ __all__ = [
     "wait_for_media_change",
     "wait_phone_commands",
     "window_action",
+    "select_clipboard_entry",
     "write_clipboard",
     "write_clipboard_media",
     "xdg_open",

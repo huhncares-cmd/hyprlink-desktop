@@ -197,7 +197,6 @@
    },
    "device_id": "text",
    "vault_unlocked": "yes or no",
-   "kde_devices": "list",
    "theme": {
     "mode": "text",
     "seed": "text",

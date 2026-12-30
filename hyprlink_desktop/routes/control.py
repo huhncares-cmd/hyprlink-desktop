@@ -32,6 +32,8 @@ def media(r: Request):
 
 @route("GET", "/api/v1/media/wait", access="device", capability="media.wait")
 def media_wait(r: Request):
+    # With `push` the app also wants to hear about pushes: what it was told last, "-" for nothing yet.
+    push = r.q("push")[:32]
     battery, charging = r.q("battery"), r.q("charging").lower()
     if battery.isdigit() or charging in ("1", "true", "0", "false") or r.q("model") or r.q("app_version"):
         desk.update_phone(
@@ -54,16 +56,36 @@ def media_wait(r: Request):
         clip_seq = -1
     allow_media = pol.feature_allowed(r.auth, "media")
     allow_clip = pol.feature_allowed(r.auth, "clipboard")
+    seen_at = time.monotonic()
+
+    def still_here() -> bool:
+        nonlocal seen_at
+        if time.monotonic() - seen_at > 20.0:
+            seen_at = time.monotonic()
+            desk.update_phone(device_id=r.auth.device_id)
+        return pol.is_stream_authorized(r.auth, r.policy)
+
+    device_id = "" if r.auth.is_local else r.auth.device_id
+
+    def waiting() -> str:
+        return desk.pushes_waiting(pol.allowed_pushes(r.auth), device_id=device_id)
+
     res = desk.wait_for_media_change(
         r.q("since")[:32],
         timeout,
         clip_seq,
         include_media=allow_media,
         include_clipboard=allow_clip,
-        is_authorized=lambda: pol.is_stream_authorized(r.auth, r.policy),
+        is_authorized=still_here,
+        pushes=waiting if push else None,
+        push_seen=push,
     )
     if res.get("revoked"):
         return 401, {"ok": False, "error": tr("This phone is no longer signed in")}
+    if push and desk.take_pending_pushes({"pending_ping"}, device_id=device_id):
+        # The background service rings by itself, also when the app is closed.
+        res["ring"] = True
+        res["push"] = waiting()
     return res
 
 

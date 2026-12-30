@@ -2,7 +2,7 @@
 
 Every local user can read the arguments of every process in /proc/<pid>/cmdline. Phone
 notifications carry messages and 2FA codes, so they must not be passed to `notify-send`
-or `kdeconnect-cli` as arguments. The session bus is only reachable for the desktop user.
+as arguments. The session bus is only reachable for the desktop user.
 """
 
 from __future__ import annotations
@@ -50,26 +50,6 @@ def _connect(Gio):
 def _text(raw) -> str:
     """D-Bus strings must be valid UTF-8 without NUL."""
     return str(raw or "").replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
-
-
-def call(name: str, path: str, interface: str, method: str, signature: str, args: tuple) -> str:
-    """Calls one method on the session bus. Returns "" on success, otherwise the error text."""
-    gi = _gi()
-    if gi is None:
-        return "python-gobject is not installed"
-    Gio, GLib = gi
-    if not GLib.Variant.is_object_path(path):
-        return "Invalid device ID"
-    try:
-        conn = _connect(Gio)
-        try:
-            conn.call_sync(name, path, interface, method, GLib.Variant(signature, args), None,
-                           Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None)
-        finally:
-            conn.close_sync(None)
-    except GLib.Error as exc:
-        return exc.message or f"{method} failed"
-    return ""
 
 
 def _notify_without_content() -> None:

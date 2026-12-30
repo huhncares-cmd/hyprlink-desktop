@@ -14,7 +14,10 @@ from . import config
 from . import desktop as desk
 from . import security as sec
 from . import server as srv
+from .i18n import tr_pc
 from .version import VERSION
+
+_LOG_FORMAT = "%(asctime)s %(name)s [%(levelname)s] %(message)s"
 
 
 def _out(data) -> None:
@@ -110,8 +113,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ai-enable", action="store_true", help="enable desktop AI assistant integration")
     p.add_argument("--ai-disable", action="store_true", help="disable desktop AI assistant integration")
     p.add_argument("--ai-toggle", action="store_true", help="toggle desktop AI assistant integration")
-    p.add_argument("--kde-pair", nargs="?", const="", help="send the web app link to a KDE Connect device")
-    p.add_argument("--kde-ask", help="ask the assistant and push the answer via KDE Connect")
     p.add_argument("--clipboard-list", action="store_true")
     p.add_argument("--clipboard-select")
     p.add_argument("--clipboard-pin")
@@ -141,6 +142,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _handle_daemon_cmd(a: argparse.Namespace) -> bool:
     if a.serve:
+        logging.basicConfig(level=logging.WARNING, format=_LOG_FORMAT)  # no effect after HYPRLINK_DEBUG
         srv.serve(port_override=a.port, host_override=a.host)
     elif a.daemon:
         _out(srv.start_daemon())
@@ -160,12 +162,6 @@ def _handle_daemon_cmd(a: argparse.Namespace) -> bool:
     elif a.ai_enable or a.ai_disable or a.ai_toggle:
         new_val = True if a.ai_enable else False if a.ai_disable else (not config.ai_enabled())
         _out(_phone_bundle(config.set_ai_enabled(new_val)))
-    elif a.kde_pair is not None:
-        info = srv.start_daemon()
-        _out({**info, "kde_push": desk.kde_push(a.kde_pair, url=info["base_url"], ping="HyprLink ready")})
-    elif a.kde_ask:
-        reply = (srv.run_agent(["--send-stdin"], timeout=240, stdin_data=a.kde_ask).get("history") or [{}])[-1].get("text", "")
-        _out({"ok": True, "reply": reply, "kde_push": desk.kde_push(text=reply[:1800], ping="Reply from assistant")})
     else:
         return False
     return True
@@ -175,9 +171,7 @@ def _handle_clipboard_cmd(a: argparse.Namespace) -> bool:
     if a.clipboard_list:
         _out({"ok": True, "text": desk.read_clipboard(), "history": desk.clipboard_history()})
     elif a.clipboard_select:
-        entry = next((e for e in desk.clipboard_history() if e["id"] == a.clipboard_select), None)
-        if entry:
-            desk.write_clipboard(entry["text"])
+        desk.select_clipboard_entry(a.clipboard_select)
         _out({"ok": True, "history": desk.clipboard_history()})
     elif a.clipboard_pin or a.clipboard_delete or a.clipboard_clear:
         action = "pin" if a.clipboard_pin else "delete" if a.clipboard_delete else "clear"
@@ -225,7 +219,7 @@ def _handle_phone_cmd(a: argparse.Namespace) -> bool:
             dev, phone_key = desk.resolve_notification_target(key, caller_device="", is_local=True) or ("", key)
             res = desk.queue_phone_reply(phone_key, text, device_id=dev)
         if res.get("ok"):
-            qc.notify("Reply sent", text[:120])
+            qc.notify(tr_pc("Reply sent"), text[:120])
         _out(res)
     else:
         return False
@@ -274,7 +268,7 @@ def _handle_vault_cmd(a: argparse.Namespace) -> bool:
 
 def main(argv: list[str] | None = None) -> None:
     if os.environ.get("HYPRLINK_DEBUG", "").strip().lower() in ("1", "true", "yes"):
-        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(name)s [%(levelname)s] %(message)s")
+        logging.basicConfig(level=logging.DEBUG, format=_LOG_FORMAT)
     raw = list(sys.argv[1:] if argv is None else argv)
     a = _build_parser().parse_args(_translate_subcommand(raw))
 

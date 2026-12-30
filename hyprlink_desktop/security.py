@@ -64,13 +64,12 @@ def load_config() -> dict:
             "enabled": True,
             "host": "0.0.0.0",
             "port": DEFAULT_PORT,
-            "default_kde_device": "",
         }
         for key, value in defaults.items():
             if key not in cfg:
                 cfg[key] = value
                 changed = True
-        for dead in ("api_token", "pin", "auth_mode", "username", "hmac_secret", "vault_secret"):
+        for dead in ("api_token", "pin", "auth_mode", "username", "hmac_secret", "vault_secret", "default_kde_device"):
             if cfg.pop(dead, None) is not None:
                 changed = True
         ucfg = config.load_user_config()
@@ -154,6 +153,9 @@ def verify_local_token(token: str) -> bool:
 # ---------------------------------------------------------------------------
 # Scoped Rate Limiter (per-operation, per-IP, per-device — ZERO global lockout)
 # ---------------------------------------------------------------------------
+MAX_ID = 80  # "address:device", which anybody can send
+
+
 class RateLimiter:
     """Sliding-window rate limiter isolated by (operation, ip) and (operation, device_id).
 
@@ -194,7 +196,8 @@ class RateLimiter:
 
     def blocked(self, op: str, *, ip: str = "", device_id: str = "") -> bool:
         limit, window = self._rule(op)
-        now = time.time()
+        now = time.monotonic()  # setting the clock must not give new attempts
+        device_id = device_id[:MAX_ID]
         with self._lock:
             if ip:
                 ip_key = (f"{op}:ip", ip)
@@ -217,7 +220,8 @@ class RateLimiter:
             return False
 
     def fail(self, op: str, *, ip: str = "", device_id: str = "") -> None:
-        now = time.time()
+        now = time.monotonic()
+        device_id = device_id[:MAX_ID]
         with self._lock:
             if ip:
                 self._buckets.setdefault((f"{op}:ip", ip), []).append(now)
@@ -226,6 +230,7 @@ class RateLimiter:
             self._evict_if_needed()
 
     def reset(self, op: str, *, ip: str = "", device_id: str = "") -> None:
+        device_id = device_id[:MAX_ID]
         with self._lock:
             if ip:
                 self._buckets.pop((f"{op}:ip", ip), None)
@@ -330,6 +335,45 @@ def compute_pairing_sas(pair_token: str, device_der: bytes, vault_der: bytes, ce
     return f"{raw[:3]} {raw[3:]}"
 
 
+def compute_renewal_sas(salt: str, device_der: bytes, vault_der: bytes, cert_der: bytes) -> str:
+    """Like compute_pairing_sas, for a phone that is already paired and brings a new Vault Key."""
+    digest = hashlib.sha256(b"hyprlink-vault-key-v1:" + salt.encode() + device_der + vault_der + cert_der).digest()
+    raw = f"{int.from_bytes(digest[:4], 'big') % 1_000_000:06d}"
+    return f"{raw[:3]} {raw[3:]}"
+
+
+def submit_vault_key(device_id: str, vault_public_key_b64: str, ip: str, *, vault_key_hw: str = "unknown") -> dict | None:
+    """A paired phone asks to replace its Vault Key. None: this phone is not paired.
+
+    Android deletes that key when the screen lock is removed. Someone at the PC has to allow the new
+    one like a new phone: whoever holds an unlocked phone must not get into the Vault this way.
+    """
+    _, vault_der = _load_public_key(vault_public_key_b64)
+    with _PAIR_LOCK, qc.file_lock(_devices_path()), qc.file_lock(_pair_requests_path()):
+        device = _devices().get(device_id or "")
+        if not device:
+            return None
+        _, device_der = _load_public_key(device["device_public_key"])
+        if vault_der in (device_der, base64.b64decode(device.get("vault_public_key") or "")):
+            raise ValueError("The Vault Key has to be a new one.")
+        salt, request_id, poll_secret = secrets.token_urlsafe(16), secrets.token_urlsafe(12), secrets.token_urlsafe(24)
+        code = compute_renewal_sas(salt, device_der, vault_der, tls_cert_der())
+        requests = {k: v for k, v in _pair_requests().items() if v.get("renew_device_id") != device_id}
+        requests[request_id] = {
+            "name": device.get("name") or "Smartphone",
+            "renew_device_id": device_id,
+            "vault_public_key": vault_public_key_b64,
+            "vault_key_hw": _clean_hw_level(vault_key_hw),
+            "code": code,
+            "ip": ip,
+            "created": time.time(),
+            "status": "pending",
+            "poll_secret_hash": hashlib.sha256(poll_secret.encode("utf-8")).hexdigest(),
+        }
+        _write_pair_requests(requests)
+    return {"request_id": request_id, "poll_secret": poll_secret, "salt": salt, "code": code, "name": requests[request_id]["name"], "expires_in": PAIR_TTL}
+
+
 def create_pairing_session(*, urls: list[str] | None = None) -> dict:
     """Creates a fresh short-lived, single-use QR pairing session on the desktop."""
     _, _, fp = ensure_tls()
@@ -410,6 +454,7 @@ def submit_qr_pairing(
     *,
     device_key_hw: str = "unknown",
     vault_key_hw: str = "unknown",
+    signature_version: object = 1,
 ) -> dict:
     """Consumes a single-use QR pair_token and registers a pending desktop-approval request."""
     clean_tok = (pair_token or "").strip()
@@ -449,6 +494,7 @@ def submit_qr_pairing(
             "vault_public_key": vault_public_key_b64,
             "device_key_hw": _clean_hw_level(device_key_hw),
             "vault_key_hw": _clean_hw_level(vault_key_hw),
+            "signature_version": SIGNATURE_VERSION if signature_version == SIGNATURE_VERSION else 1,
             "code": sas_code,
             "ip": ip,
             "created": now,
@@ -475,6 +521,7 @@ def pending_pair_requests() -> list[dict]:
             "ip": v.get("ip", ""),
             "device_key_hw": v.get("device_key_hw", "unknown"),
             "vault_key_hw": v.get("vault_key_hw", "unknown"),
+            "renews": bool(v.get("renew_device_id")),
             "expires_in": int(max(0, PAIR_TTL - (time.time() - v["created"]))),
         }
         for k, v in _pair_requests().items()
@@ -488,7 +535,16 @@ def decide_pair_request(request_id: str, approve: bool) -> dict:
         req = requests.get(request_id or "")
         if not req or req.get("status") != "pending":
             return {"ok": False, "error": tr("The pairing request has expired")}
-        if approve:
+        if approve and req.get("renew_device_id"):
+            device_id = req["renew_device_id"]
+            devices = _devices()
+            if device_id not in devices:  # removed in the meantime
+                return {"ok": False, "error": tr("The pairing request has expired")}
+            devices[device_id].update(vault_public_key=req["vault_public_key"], vault_key_hw=req.get("vault_key_hw", "unknown"))
+            qc.write_json(_devices_path(), devices, indent=2)
+            sessions.lock_vault(device_id=device_id)  # opened with the key that is gone
+            req.update(status="approved", device_id=device_id, token_issued=True)  # it is signed in already
+        elif approve:
             device_id = secrets.token_hex(8)
             devices = _devices()
             devices[device_id] = {
@@ -497,6 +553,7 @@ def decide_pair_request(request_id: str, approve: bool) -> dict:
                 "vault_public_key": req["vault_public_key"],
                 "device_key_hw": req.get("device_key_hw", "unknown"),
                 "vault_key_hw": req.get("vault_key_hw", "unknown"),
+                "signature_version": req.get("signature_version", 1),
                 "created": int(time.time()),
                 "last_used": int(time.time()),
             }
@@ -551,6 +608,17 @@ def poll_pair_status(request_id: str, poll_secret: str) -> dict:
 # ---------------------------------------------------------------------------
 # Separate Device Auth & Vault Auth Challenge-Response (purpose-bound!)
 # ---------------------------------------------------------------------------
+SIGNATURE_VERSION = 2
+
+
+def signed_message(purpose: str, device_id: str, nonce: bytes, version: int = SIGNATURE_VERSION) -> bytes:
+    """What the phone signs. Version 1 is the bare nonce, so the answer to one PC also fits another one
+    that passed its nonce on. Version 2 says which PC (its certificate, as the phone sees it) and what for."""
+    if version < 2:
+        return nonce
+    return b"\0".join([b"hyprlink-auth-v2", purpose.encode(), device_id.encode(), hashlib.sha256(tls_cert_der()).digest() + nonce])
+
+
 def new_challenge(device_id: str, purpose: str = "vault") -> dict | None:
     if purpose not in ("device", "vault"):
         raise ValueError(f"Unsupported challenge purpose: {purpose!r}")
@@ -561,7 +629,7 @@ def new_challenge(device_id: str, purpose: str = "vault") -> dict | None:
     key_field = "device_public_key" if purpose == "device" else "vault_public_key"
     if not dev.get(key_field):
         return None
-    now = time.time()
+    now = time.monotonic()
     with _CHALLENGE_LOCK:
         for cid in [k for k, v in _CHALLENGES.items() if now - v["created"] > CHALLENGE_TTL]:
             _CHALLENGES.pop(cid, None)
@@ -588,12 +656,15 @@ def new_challenge(device_id: str, purpose: str = "vault") -> dict | None:
         "challenge_id": challenge_id,
         "purpose": purpose,
         "nonce": base64.b64encode(nonce).decode(),
+        "signature_version": SIGNATURE_VERSION,
         "expires_in": CHALLENGE_TTL,
     }
 
 
-def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purpose: str = "vault") -> bool | None:
+def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purpose: str = "vault", version: object = 1) -> bool | None:
     """Verifies a single-use EC P-256 signature strictly bound to (device_id, purpose).
+
+    Released apps sign in `version` 1. A phone that has used 2 once can never go back.
 
     Returns:
       True  -> valid signature with the exact key for `purpose`
@@ -617,8 +688,11 @@ def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purp
             not challenge
             or challenge["device_id"] != device_id
             or challenge["purpose"] != purpose
-            or time.time() - challenge["created"] > CHALLENGE_TTL
+            or time.monotonic() - challenge["created"] > CHALLENGE_TTL
         ):
+            return False
+        version = SIGNATURE_VERSION if version == SIGNATURE_VERSION else 1
+        if version < int(dev.get("signature_version") or 1):
             return False
         key_field = "device_public_key" if purpose == "device" else "vault_public_key"
         pub_b64 = dev.get(key_field) or ""
@@ -627,10 +701,11 @@ def verify_challenge(device_id: str, challenge_id: str, signature_b64: str, purp
         try:
             pub_key, _ = _load_public_key(pub_b64)
             sig_bytes = base64.b64decode(signature_b64, validate=True)
-            pub_key.verify(sig_bytes, challenge["nonce"], ec.ECDSA(hashes.SHA256()))
+            pub_key.verify(sig_bytes, signed_message(purpose, device_id, challenge["nonce"], version), ec.ECDSA(hashes.SHA256()))
         except (InvalidSignature, ValueError, TypeError):
             return False
         dev["last_used"] = int(time.time())
+        dev["signature_version"] = version
         qc.write_json(_devices_path(), devices, indent=2)
         return True
 
@@ -647,7 +722,8 @@ def list_devices() -> list[dict]:
                 "device_id": k,
                 "name": v.get("name", "Smartphone"),
                 "created": v.get("created", 0),
-                "last_used": v.get("last_used", 0),
+                # A login is good for days, so its time alone says little.
+                "last_used": max(int(v.get("last_used") or 0), int(meta.get("last_seen", 0))),
                 "device_key_hw": v.get("device_key_hw", "unknown"),
                 "vault_key_hw": v.get("vault_key_hw", "unknown"),
                 "active_sessions": int(meta.get("sessions", 0)),
@@ -699,7 +775,7 @@ def _rotate_audit_log(path: Path) -> None:
 
 
 def audit(ip: str, event: str, detail: str = "", exit_code: int = 0) -> None:
-    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ip={ip} exit={exit_code} {event} {detail!r}\n"
+    line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ip={ip} exit={exit_code} {event} {detail[:500]!r}\n"
     path = qc.data_path("shell-audit.log")
     _rotate_audit_log(path)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
