@@ -128,7 +128,9 @@
     "policy_epoch": "number",
     "auth_protocol": "number",
     "discovery": "yes or no",
-    "modules": "object"
+    "modules": "object",
+    "vault_key_renewal": "yes or no",
+    "file_stream": "yes or no"
    },
    "media": {
     "ok": "yes or no",
@@ -289,7 +291,9 @@
     "policy_epoch": "number",
     "auth_protocol": "number",
     "discovery": "yes or no",
-    "modules": "object"
+    "modules": "object",
+    "vault_key_renewal": "yes or no",
+    "file_stream": "yes or no"
    }
   },
   "media": {
@@ -395,7 +399,9 @@
     "policy_epoch": "number",
     "auth_protocol": "number",
     "discovery": "yes or no",
-    "modules": "object"
+    "modules": "object",
+    "vault_key_renewal": "yes or no",
+    "file_stream": "yes or no"
    }
   },
   "--phone-status": {
